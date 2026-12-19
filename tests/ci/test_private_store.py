@@ -1,5 +1,5 @@
 """Store format 10: paths the rules mark private ("?pattern", --private) are backed up in the
-store's private part, <store>/private/store, a store of its own under the same snapshot
+store's private section, <store>/private/store, a store of its own under the same snapshot
 numbers. The game folder's logs/ and crash-reports/ are private by default. Restores,
 verify, delete, find, remove and rewrite cover both; a copy of the store without private/
 restores everything else and says so."""
@@ -50,7 +50,7 @@ def restored(store, tmp_path, version, name):
     return out, proc
 
 
-def test_logs_and_crash_reports_go_to_the_private_part(tmp_path):
+def test_logs_and_crash_reports_go_to_the_private_section(tmp_path):
     env, copies = backed_up(tmp_path)
     assert (env / 'private' / 'store' / 'store.db').is_file()
     found = json.loads(cli('--store', str(env), 'find', NAME, '--json').stdout)['matches']
@@ -65,7 +65,7 @@ def test_logs_and_crash_reports_go_to_the_private_part(tmp_path):
     assert cli('--store', str(env), 'verify', 'all', '--deep').returncode == 0
 
 
-def test_the_private_part_takes_the_snapshot_numbers_and_diffs_its_own_versions(tmp_path):
+def test_the_private_section_takes_the_snapshot_numbers_and_diffs_its_own_versions(tmp_path):
     import sqlite3
     env, _ = backed_up(tmp_path, steps=3)
     private = env / 'private' / 'store'
@@ -76,7 +76,7 @@ def test_the_private_part_takes_the_snapshot_numbers_and_diffs_its_own_versions(
     assert rows[0] == (0, 0) and all(d == 1 for _, d in rows[1:]), 'the log only grew: append diffs after the first'
 
 
-def test_a_copy_without_the_private_part_restores_the_rest(tmp_path):
+def test_a_copy_without_the_private_section_restores_the_rest(tmp_path):
     env, copies = backed_up(tmp_path)
     copy = tmp_path / 'shared-store'
     shutil.copytree(env, copy, ignore=shutil.ignore_patterns('private'))
@@ -101,9 +101,9 @@ def test_rule_order_for_private_paths(tmp_path):
     assert tree(out) == tree(copies[0])
 
 
-def test_deleting_a_snapshot_deletes_its_private_part(tmp_path):
+def test_deleting_a_snapshot_deletes_its_private_section(tmp_path):
     """Also when the delete was cut short right after the snapshot's manifest and private
-    file went: deleting it again deletes its private part as a delete that ran through."""
+    file went: deleting it again deletes its private section as a delete that ran through."""
     env, copies = backed_up(tmp_path, steps=3)
     assert cli('--store', str(tmp_path / 'dragon_backups' / 'world'), 'delete', '1').returncode == 0
     whole = tmp_path / 'whole'
@@ -134,7 +134,7 @@ def rows(db):
         conn.close()
 
 
-def test_remove_and_rewrite_reach_the_private_part(tmp_path):
+def test_remove_and_rewrite_reach_the_private_section(tmp_path):
     env, copies = backed_up(tmp_path)
     write(tmp_path / 'game', {'config/names.cfg': f'admin={NAME}\n'})
     proc = cli('--store', str(tmp_path / 'dragon_backups' / 'world'), 'backup', str(tmp_path / 'world'),
@@ -146,7 +146,7 @@ def test_remove_and_rewrite_reach_the_private_part(tmp_path):
     out, _ = restored(env, tmp_path, 2, 'out')
     new = out.joinpath('config', 'names.cfg').read_text().split('=')[1].strip()
     assert new != NAME and len(new) == len(NAME)
-    assert f'{new}[/10.0.0.0:5000]' in out.joinpath('logs', 'latest.log').read_text(), 'the same replacement in both parts'
+    assert f'{new}[/10.0.0.0:5000]' in out.joinpath('logs', 'latest.log').read_text(), 'the same replacement in both sections'
 
     result = json.loads(cli('--store', str(env), 'remove', '--path', 'crash-reports/', '--json').stdout)
     assert result['removed'], result
@@ -163,7 +163,7 @@ def bytes_tree(root):
 
 
 def private_keys(store):
-    """The paths the private part's latest snapshot lists."""
+    """The paths the private section's latest snapshot lists."""
     import sqlite3
     conn = sqlite3.connect(store / 'private' / 'store' / 'store.db')
     keys = {row[0] for row in conn.execute('SELECT DISTINCT path FROM files')}
@@ -230,8 +230,8 @@ def _dim1(world):
 
 def test_chunk_range_backups_and_chunk_restores_of_a_private_dimension(tmp_path):
     """A chunk range backup of a private dimension takes a chunk range backup in the private
-    part too; one elsewhere names the previous private part. restore-chunks finds a private
-    dimension, and refuses one when the store was copied without its private part."""
+    section too; one elsewhere names the previous private section. restore-chunks finds a private
+    dimension, and refuses one when the store was copied without its private section."""
     from compare_worlds import _chunks
     from test_chunk_range_backup import in_range, listing
     from test_chunk_restore import VERSION
@@ -273,7 +273,7 @@ def test_chunk_range_backups_and_chunk_restores_of_a_private_dimension(tmp_path)
     for name in ('r.0.0.mca', 'r.1.0.mca'):
         assert _chunks(old / 'DIM1' / 'region' / name) == _chunks(out / 'DIM1' / 'region' / name)
 
-    # Deleting snapshot 1 keeps its private part, which snapshot 2 names.
+    # Deleting snapshot 1 keeps its private section, which snapshot 2 names.
     assert json.loads(cli('--store', str(store), 'delete', '1', '--json').stdout)['deleted'] == [1]
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     again = tmp_path / 'again'
@@ -283,10 +283,10 @@ def test_chunk_range_backups_and_chunk_restores_of_a_private_dimension(tmp_path)
     copy = tmp_path / 'shared'
     shutil.copytree(store, copy, ignore=shutil.ignore_patterns('private'))
     proc = cli('--store', str(copy), 'restore-chunks', '2', str(old), '--from', '30,0', '--to', '35,1', '--dimension', 'DIM1/region')
-    assert proc.returncode != 0 and 'private part' in proc.stdout + proc.stderr
+    assert proc.returncode != 0 and 'private section' in proc.stdout + proc.stderr
 
 
-def test_imports_back_up_private_files_in_the_private_part(tmp_path):
+def test_imports_back_up_private_files_in_the_private_section(tmp_path):
     from test_chunk_restore import VERSION
     from test_end_to_end import write_world
     copies = []
@@ -331,10 +331,10 @@ def test_several_world_folders_use_each_folders_private_rules(tmp_path):
     assert tree(again) == tree(server)
 
 
-def test_a_private_part_belongs_to_its_store(tmp_path):
-    """Both parts carry the store's identity. A store made again beside an old private/
-    folder (or a private part from another store) is refused before anything is written,
-    so its snapshots never number over the old private ones; a private part from before
+def test_a_private_section_belongs_to_its_store(tmp_path):
+    """Both sections carry the store's identity. A store made again beside an old private/
+    folder (or a private section from another store) is refused before anything is written,
+    so its snapshots never number over the old private ones; a private section from before
     identities takes its store's."""
     import sqlite3
 
@@ -351,7 +351,7 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
     old_private = tmp_path / 'old-private'
     shutil.copytree(env / 'private' / 'store', old_private)
 
-    # Made again beside the old private part: refused, and the old part is untouched.
+    # Made again beside the old private section: refused, and the old section is untouched.
     fresh = tmp_path / 'fresh'
     shutil.copytree(env, fresh)
     for name in ('store.db', 'store.db-wal', 'store.db-shm'):
@@ -365,7 +365,7 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
     assert {k: v for k, v in after.items() if not k.startswith('store.db')} == \
         {k: v for k, v in before.items() if not k.startswith('store.db')}
 
-    # The other way round: this store with another store's private part.
+    # The other way round: this store with another store's private section.
     other, _ = backed_up(tmp_path / 'other', steps=1)
     shutil.rmtree(env / 'private' / 'store')
     shutil.copytree(other / 'private' / 'store', env / 'private' / 'store')
@@ -373,7 +373,7 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
         proc = cli('--store', str(env), *args)
         assert proc.returncode != 0 and 'belongs to another store' in proc.stdout + proc.stderr, args
 
-    # A private part from before identities takes its store's.
+    # A private section from before identities takes its store's.
     shutil.rmtree(env / 'private' / 'store')
     shutil.copytree(old_private, env / 'private' / 'store')
     conn = sqlite3.connect(env / 'private' / 'store' / 'store.db')
@@ -389,7 +389,7 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
 
 
 def test_reading_a_store_leaves_no_database_log_files(tmp_path):
-    """Verify, find and restore open the private part only to read it, and no writer keeps it
+    """Verify, find and restore open the private section only to read it, and no writer keeps it
     open meanwhile: closing must still remove SQLite's store.db-wal and store.db-shm, as a
     copy of the store would otherwise carry them (empty, but looking like unsaved changes)."""
     env, copies = backed_up(tmp_path)

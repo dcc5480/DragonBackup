@@ -36,7 +36,7 @@ public final class Verifier {
         public final AtomicLong hashUnhashed = new AtomicLong();
         public final List<String> missing = Collections.synchronizedList(new ArrayList<>());
         public final List<String> mismatches = Collections.synchronizedList(new ArrayList<>());
-        /** Not problems with the snapshot: its private files could not be checked (no private part). */
+        /** Not problems with the snapshot: its private files could not be checked (no private section). */
         public final List<String> notes = Collections.synchronizedList(new ArrayList<>());
 
         Result(int version) {
@@ -56,7 +56,7 @@ public final class Verifier {
     private final Set<String> checked = ConcurrentHashMap.newKeySet();
     /** The private store and its verifier, once a snapshot names a private snapshot. */
     private BackupStore privateStore;
-    private Verifier privatePart;
+    private Verifier privateSection;
 
     /** Told each snapshot's number of regions and files as its check starts (for a progress meter); may be null. */
     public java.util.function.IntConsumer onSnapshotEntries;
@@ -79,10 +79,10 @@ public final class Verifier {
     }
 
     public void close() {
-        if (privatePart != null) {
-            privatePart.close();
+        if (privateSection != null) {
+            privateSection.close();
             privateStore.close();
-            privatePart = null;
+            privateSection = null;
         }
         synchronized (readers) {
             for (BackupStore r : readers) {
@@ -101,8 +101,8 @@ public final class Verifier {
     }
 
     /**
-     * Checks only the paths a predicate accepts, deep, and not the snapshot's private part:
-     * what the store editing tools wrote (edit.PartMover).
+     * Checks only the paths a predicate accepts, deep, and not the snapshot's private section:
+     * what the store editing tools wrote (edit.SectionMover).
      */
     public Result verifyPaths(int version, java.util.function.Predicate<String> paths) throws IOException {
         return verify(version, true, paths);
@@ -159,30 +159,30 @@ public final class Verifier {
             pool.shutdownNow();
         }
         if (paths == null) {
-            verifyPrivatePart(manifest, deep, result);
+            verifyPrivateSection(manifest, deep, result);
         }
         return result;
     }
 
     /** The snapshot's private files, in the private store's snapshot it names, counted in with its own. */
-    private void verifyPrivatePart(Map<String, Object> manifest, boolean deep, Result result) throws IOException {
+    private void verifyPrivateSection(Map<String, Object> manifest, boolean deep, Result result) throws IOException {
         Object meta = manifest.get("metadata");
         Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
         if (!(version instanceof Number)) {
             return;
         }
-        if (privatePart == null) {
+        if (privateSection == null) {
             java.nio.file.Path path = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
             if (!java.nio.file.Files.isDirectory(path)) {
-                result.notes.add("private files not checked: the store has no private part");
+                result.notes.add("private files not checked: the store has no private section");
                 return;
             }
             privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store);
-            privatePart = new Verifier(privateStore, threads);
+            privateSection = new Verifier(privateStore, threads);
         }
         Result r;
         try {
-            r = privatePart.verify(((Number) version).intValue(), deep);
+            r = privateSection.verify(((Number) version).intValue(), deep);
         } catch (IOException e) {
             result.missing.add("private snapshot " + version + ": " + e.getMessage());
             return;

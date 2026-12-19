@@ -21,28 +21,28 @@ public final class EditGuard {
     }
 
     /**
-     * The store's missing snapshots, and its private part's (when store is a store, not a
-     * private part), less allowed, for people; null if there are none.
+     * The store's missing snapshots, and its private section's (when store is a store, not a
+     * private section), less allowed, for people; null if there are none.
      */
     public static String missing(BackupStore store, Set<Integer> allowed) throws IOException {
         TreeSet<Integer> main = store.missingSnapshots();
         main.removeAll(allowed);
-        TreeSet<Integer> part = new TreeSet<>();
+        TreeSet<Integer> privateMissing = new TreeSet<>();
         if (!PrivateData.isPrivateStore(store.root) && Files.isRegularFile(PrivateData.store(store.root).resolve(BackupStore.DB_FILENAME))) {
             try (BackupStore priv = PrivateData.openReadOnly(store)) {
-                part = priv.missingSnapshots();
+                privateMissing = priv.missingSnapshots();
             }
-            part.removeAll(allowed);
+            privateMissing.removeAll(allowed);
         }
-        if (main.isEmpty() && part.isEmpty()) {
+        if (main.isEmpty() && privateMissing.isEmpty()) {
             return null;
         }
         boolean own = PrivateData.isPrivateStore(store.root);
         String what = (main.isEmpty() ? "" : (own ? "Private snapshot(s) " : "Snapshot(s) ") + main)
-                + (main.isEmpty() || part.isEmpty() ? "" : " and ")
-                + (part.isEmpty() ? "" : (main.isEmpty() ? "Private snapshot(s) " : "private snapshot(s) ") + part);
+                + (main.isEmpty() || privateMissing.isEmpty() ? "" : " and ")
+                + (privateMissing.isEmpty() ? "" : (main.isEmpty() ? "Private snapshot(s) " : "private snapshot(s) ") + privateMissing);
         TreeSet<Integer> all = new TreeSet<>(main);
-        all.addAll(part);
+        all.addAll(privateMissing);
         return what + " of this store are missing: their manifests are gone from " + (main.isEmpty() ? PrivateData.DIR + "/store/" : "")
                 + "snapshots/, but Dragon Backup never deleted them, so what they hold is still in the store. Put the files back"
                 + " (from a mirror, or from where the store was copied), or rebuild them with recover --missing-snapshots;"

@@ -1,7 +1,7 @@
 # What is backed up
 
 This page explains what Dragon Backup backs up and what it leaves out, and how to change
-that with rules. It also covers the private part of your backups, which keeps personal
+that with rules. It also covers the private section of your backups, which keeps personal
 details out of sight, and what to think about before you share your backups or restore
 someone else's.
 
@@ -78,7 +78,7 @@ Rules use the syntax of `.gitignore` files: one pattern per line.
 | `/logs/` | Leave out `logs/` at the top only |
 | `*.zip` | Leave out files by name |
 | `!backups/keep-me.txt` | Back up this, even though an earlier rule leaves it out |
-| `?config/chatmod/history/` | Back this up in the [private part](#the-private-part) |
+| `?config/chatmod/history/` | Back this up in the [private section](#the-private-section) |
 | `!?path` | Back this up in the store itself, even though an earlier rule makes it private |
 | `>region` | Back up what this symbolic link leads to ([links](#symbolic-links)) |
 | `# text` | A comment |
@@ -88,7 +88,7 @@ file, then the world's own `backup.txt`, each from top to bottom, so a `!` or `?
 overrides the rules before it. For example, `?logs/` near the top and `logs/` further down
 leave logs out altogether; the other way round, they are backed up privately. Unlike in Git,
 a `!` rule can take back a file inside a folder an earlier rule leaves out. A `!` rule after
-a `?` rule takes the path back without changing which part it goes to, and a name that
+a `?` rule takes the path back without changing which section it goes to, and a name that
 really starts with `?` is written `\?`. (The command-line tool adds its own options after
 these: [rule order](command-line.md#rule-order).)
 
@@ -103,7 +103,7 @@ config/somemod/cache/
 # Keep this file even though another rule leaves its folder out
 !backups/keep-me.txt
 
-# Back up a mod's chat history, but in the private part
+# Back up a mod's chat history, but in the private section
 ?config/chatmod/history/
 ```
 
@@ -128,7 +128,7 @@ logins, Dragon Backup's settings and permission levels, a world's `dragonbackup/
 rules and levels), and, for environment restores, every world. Dragon Backup's settings are
 backed up, so older ones can be looked at, but a restore keeps the current ones.
 
-## The private part
+## The private section
 
 Each store has a `private/` folder holding what is not needed to restore the world but is
 best not shared:
@@ -136,9 +136,9 @@ best not shared:
 - the folders on this computer each backup came from (which often name your account), who
   asked for each backup, and where imported backups were downloaded from;
 - the store's logs;
-- the private part of the backups (`private/store`): the files `?` rules choose.
+- the private section of the backups (`private/store`): the files `?` rules choose.
 
-By default the private part takes what a world or game folder works without that names
+By default the private section takes what a world or game folder works without that names
 players, holds their addresses or describes this computer:
 
 - logs anywhere (`*.log`, `logs/`, `crash-reports/`);
@@ -157,7 +157,7 @@ Symbolic links (and Windows junctions) are backed up as links, not followed: wha
 leads to is not in the backup. Each backup with links names them in its log, and operators
 see a link in chat when it first appears or changes, so a folder kept elsewhere through a
 link (a world's `region/` on another drive, say) is noticed. Links are kept in the private
-part, since they often name folders by full path.
+section, since they often name folders by full path.
 
 **Restoring links.** A restore makes a link again if it leads inside the restored folder.
 Links leading elsewhere need a choice, since a link from someone else's store could point
@@ -221,10 +221,10 @@ remove it, since no backup is ever deleted automatically:
 - **Login sessions in crash logs:** when Java itself crashes it writes `hs_err_pid<n>.log`
   into the game folder, with the command the game was started with. On a client that
   includes the account name and an access token that signs in as that account until it
-  expires (usually within a day). These are logs, so they go to the private part; never
+  expires (usually within a day). These are logs, so they go to the private section; never
   share `private/` or a copy of the game folder with them in it.
 
-Most of this goes to the [private part](#the-private-part); a world's chunks and
+Most of this goes to the [private section](#the-private-section); a world's chunks and
 `level.dat` stay in the store itself.
 
 If you run a server, these backups are personal data you keep, and privacy laws (such as the
@@ -258,7 +258,7 @@ yours to judge:
 
 The [command-line tool](command-line.md#removing-files-from-backups) can take files out of
 every backup (`remove`), replace a player's UUID or name (`rewrite`), and move files backed
-up before a `?` rule named them into the private part (`move-private`, `apply-private-rules`).
+up before a `?` rule named them into the private section (`move-private`, `apply-private-rules`).
 
 ## Safety
 

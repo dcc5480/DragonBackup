@@ -81,7 +81,7 @@ def listing(store):
 
 
 def main_stores(folder):
-    """The stores in folder, not their private parts (private/store)."""
+    """The stores in folder, not their private sections (private/store)."""
     return sorted(p.parent for p in folder.rglob('store.db') if 'private' not in p.relative_to(folder).parts)
 
 

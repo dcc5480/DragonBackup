@@ -6,7 +6,7 @@ For players and server operators:
 - [Using Dragon Backup](guide.md): commands, who can use them, backing up, scheduling,
   restoring
 - [Settings](settings.md): every setting and its default
-- [What is backed up](what-is-backed-up.md): what is left out, rules, the private part,
+- [What is backed up](what-is-backed-up.md): what is left out, rules, the private section,
   links, personal data, sharing backups, safety
 - [Where backups are kept](storage.md): space, other drives, network drives and synced
   folders, mirrors, a nearly full disk, deleting backups

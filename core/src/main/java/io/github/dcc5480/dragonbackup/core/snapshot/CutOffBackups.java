@@ -26,9 +26,9 @@ import java.util.Map;
  * have marked removed is not known, so nothing is. Restores refuse it unless asked, as any
  * partial snapshot.
  *
- * <p>A backup takes the private part first, under the same number: cut off during the main
- * part, its private snapshot is whole, and the partial snapshot names it; cut off during the
- * private part, nothing of the main part was written, and those rows are deleted.
+ * <p>A backup takes the private section first, under the same number: cut off during the main
+ * section, its private snapshot is whole, and the partial snapshot names it; cut off during the
+ * private section, nothing of the main section was written, and those rows are deleted.
  */
 public final class CutOffBackups {
     /** store_meta: the snapshot a backup is writing (JSON: its manifest without regions and files). */
@@ -73,10 +73,10 @@ public final class CutOffBackups {
             } else {
                 long n = store.deleteVersionRows(version);
                 if (n > 0) {
-                    boolean privatePart = io.github.dcc5480.dragonbackup.core.store.PrivateData.isPrivateStore(store.root);
+                    boolean privateSection = io.github.dcc5480.dragonbackup.core.store.PrivateData.isPrivateStore(store.root);
                     Log.info("A backup was cut off before snapshot " + version + " was written: " + n + " row(s) it wrote"
-                            + (privatePart ? " in its private part" : "") + " deleted"
-                            + (privatePart ? "" : " (keepCutOffBackups keeps them as a partial snapshot)"));
+                            + (privateSection ? " in its private section" : "") + " deleted"
+                            + (privateSection ? "" : " (keepCutOffBackups keeps them as a partial snapshot)"));
                 }
             }
         }
@@ -198,7 +198,7 @@ public final class CutOffBackups {
         partial.put("files_written", counts[1]);
         partial.put("listed_as_before_from", prevVersion == null ? null : (long) (int) prevVersion);
         meta.put(Manifests.PARTIAL_KEY, partial);
-        // Its private part: whole if the cut came after it (a snapshot under this number), else the one before's.
+        // Its private section: whole if the cut came after it (a snapshot under this number), else the one before's.
         Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         boolean privateWhole = false;
         if (Files.isDirectory(privateStore)) {

@@ -74,7 +74,7 @@ public final class StoreEditor {
         this(store, ScanPolicy.compilePatterns(patterns)::excludes, patterns, selected, note, compact);
     }
 
-    /** Removes the paths selects accepts (keys as in the manifests); PartMover's, whose edit notes it changes. */
+    /** Removes the paths selects accepts (keys as in the manifests); SectionMover's, whose edit notes it changes. */
     StoreEditor(BackupStore store, java.util.function.Predicate<String> selects, List<String> patterns, Set<Integer> selected, String note,
                 boolean compact) {
         this.store = store;
@@ -89,7 +89,7 @@ public final class StoreEditor {
     String action = "removed";
     final Map<String, Object> noteDetails = new LinkedHashMap<>();
 
-    /** Removes the paths from the chosen snapshots, in the store and in its private part (same numbers). */
+    /** Removes the paths from the chosen snapshots, in the store and in its private section (same numbers). */
     public Result remove(boolean dryRun) throws IOException {
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
@@ -100,7 +100,7 @@ public final class StoreEditor {
     }
 
     /**
-     * remove, with the store's write lock held: in both parts; refused while snapshots are
+     * remove, with the store's write lock held: in both sections; refused while snapshots are
      * missing (EditGuard). Not a dry run, another edit cut short is finished first (this same one is finished by this run), and this one is
      * recorded until it is done (UnfinishedEdit).
      */
@@ -137,7 +137,7 @@ public final class StoreEditor {
                 result.sizeBefore += r.sizeBefore;
                 result.sizeAfter += r.sizeAfter;
                 for (String w : r.warnings) {
-                    result.warnings.add("private part: " + w);
+                    result.warnings.add("private section: " + w);
                 }
             }
         }

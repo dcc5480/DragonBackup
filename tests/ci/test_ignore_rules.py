@@ -39,7 +39,7 @@ def test_environment_rules_choose_what_is_backed_up(tmp_path):
     files = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server')
     assert {'server.properties', 'config/mod.cfg'} <= files
     assert not any(f.startswith(('logs/', 'saves/', 'crash-reports/')) for f in files), files
-    # Crash reports are private by default: the one taken back goes to the private part.
+    # Crash reports are private by default: the one taken back goes to the private section.
     private = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server' / 'private' / 'store')
     assert private == {'crash-reports/crash-1.txt'}
 
@@ -99,7 +99,7 @@ def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
     assert backed_up_files(stores / '_environments' / 'game') == {
         'config/somemod/cache/settings.bin', 'xaero/world-map/My World/null/dimension_config.txt',
         'xaero/minimap/My World/dim%0/waypoints.txt'}
-    # VoxelMap's explored map names servers by address: all of it in the private part.
+    # VoxelMap's explored map names servers by address: all of it in the private section.
     assert backed_up_files(stores / '_environments' / 'game' / 'private' / 'store') == {
         'config/dragonbackup/dragonbackup.json',
         'xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip',

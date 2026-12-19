@@ -65,7 +65,7 @@ def write_world(root, step, player=PLAYER, name='Alex'):
 
 
 # The logs and the player's file stay in the store itself ("!?"), where these tests look;
-# test_private_store checks that the editing commands reach the private part too.
+# test_private_store checks that the editing commands reach the private section too.
 PUBLIC = '!?*.log\n!?*.log.gz\n!?/playerdata/\n'
 
 

@@ -31,8 +31,8 @@ import java.util.Map;
  * <p>Safety checks (skipped with force): chunks saved by a newer Minecraft version than
  * the world are refused, as are 1.7.10 Forge worlds whose block/item id maps conflict.
  *
- * <p>Region files the rules made private are read from the snapshot's private part, as a
- * whole restore reads them; a store copied without its private part refuses to restore
+ * <p>Region files the rules made private are read from the snapshot's private section, as a
+ * whole restore reads them; a store copied without its private section refuses to restore
  * a folder it then has no listing for, instead of removing its chunks.
  */
 public final class ChunkRestorer {
@@ -42,7 +42,7 @@ public final class ChunkRestorer {
     public static final String[] RELATED_FOLDERS = {"entities", "poi"};
 
     /**
-     * A snapshot's listing with its private part's (see SnapshotCreator.backUpPrivateFiles),
+     * A snapshot's listing with its private section's (see SnapshotCreator.backUpPrivateFiles),
      * and the store each key is read from.
      */
     private static final class Parts implements java.io.Closeable {
@@ -51,7 +51,7 @@ public final class ChunkRestorer {
         final Map<String, Object> otherFiles = new LinkedHashMap<>();
         final java.util.Set<String> privateKeys = new HashSet<>();
         BackupStore privateStore;
-        /** The snapshot names a private part that the store does not have. */
+        /** The snapshot names a private section that the store does not have. */
         boolean privateMissing;
 
         @SuppressWarnings("unchecked")
@@ -100,7 +100,7 @@ public final class ChunkRestorer {
         }
     }
 
-    /** The region files a snapshot lists, its private part's included (what restore-chunks can restore). */
+    /** The region files a snapshot lists, its private section's included (what restore-chunks can restore). */
     public static Map<String, Object> allRegions(BackupStore store, Map<String, Object> manifest) throws IOException {
         return new Parts(store, manifest, false).regions;
     }
@@ -358,7 +358,7 @@ public final class ChunkRestorer {
 
         String base = regionDir.replaceAll("/+$", "");
         if (parts.privateMissing && regions.keySet().stream().noneMatch(k -> k.startsWith(base + "/"))) {
-            throw new IOException("The snapshot has no region files in " + base + " and its private part (" + PrivateData.DIR
+            throw new IOException("The snapshot has no region files in " + base + " and its private section (" + PrivateData.DIR
                     + "/store) is missing, as when the store was copied without " + PrivateData.DIR + "/; they may be there");
         }
         List<String> folders = new ArrayList<>();

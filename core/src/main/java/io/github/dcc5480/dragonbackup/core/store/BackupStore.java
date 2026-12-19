@@ -198,7 +198,7 @@ public final class BackupStore implements AutoCloseable {
                 // file: the database is read as it is. Elsewhere the connection could write but
                 // is held to reading (query_only): a connection opened read-only creates the
                 // log's files but cannot remove them as it closes (that takes a write lock), so
-                // a store read last that way (a verification of a private part, which no writer
+                // a store read last that way (a verification of a private section, which no writer
                 // keeps open) was left with an empty store.db-wal and a store.db-shm.
                 boolean writable = Files.isWritable(this.root);
                 java.util.Properties props = new java.util.Properties();
@@ -265,7 +265,7 @@ public final class BackupStore implements AutoCloseable {
      */
     public static final int DEFAULT_PAGE_SIZE = 65536;
     /**
-     * The private part's page size (see PrivateData.store): it holds files (logs, player
+     * The private section's page size (see PrivateData.store): it holds files (logs, player
      * files), seldom chunks, and with 64 KiB pages its empty tables alone took 1.2 MB.
      */
     static final int PRIVATE_PAGE_SIZE = 4096;
@@ -351,7 +351,7 @@ public final class BackupStore implements AutoCloseable {
                 st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
             }
             if (!PrivateData.isPrivateStore(root)) {
-                // A private part takes its store's (PrivateData.open).
+                // A private section takes its store's (PrivateData.open).
                 st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('store_id', '" + java.util.UUID.randomUUID() + "')");
             }
         }
@@ -900,8 +900,8 @@ public final class BackupStore implements AutoCloseable {
 
     /**
      * The store's identity, a random UUID set when it is made or first written to by a
-     * version that records one; a private part has its store's (PrivateData.open). Null if
-     * none (a store last written by an older version, or a private part not yet opened by it).
+     * version that records one; a private section has its store's (PrivateData.open). Null if
+     * none (a store last written by an older version, or a private section not yet opened by it).
      */
     public String storeId() {
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'store_id'")) {
@@ -911,7 +911,7 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** Records the store's identity (a private part's: its store's). */
+    /** Records the store's identity (a private section's: its store's). */
     public void setStoreId(String id) {
         try (PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('store_id', ?)")) {
             ps.setString(1, id);
@@ -1240,7 +1240,7 @@ public final class BackupStore implements AutoCloseable {
     /**
      * Copies every stored version of a file (with the large-file parts its versions name) or
      * of a region file (its chunks, timestamp tables and re-saved values) from another store,
-     * as stored: same versions, same bytes (the other part of the same store, whose versions
+     * as stored: same versions, same bytes (the other section of the same store, whose versions
      * are numbered by the same snapshots). A row this store has already must hold the same
      * data (one copied by an interrupted move), else nothing more is copied. One transaction.
      * Returns the rows copied.
@@ -1317,7 +1317,7 @@ public final class BackupStore implements AutoCloseable {
                     try (ResultSet here = existing.executeQuery()) {
                         if (here.next()) {
                             // A part is named by its raw bytes' hash: the same, however each store keeps it.
-                            // A jar's row is stored whole where it was moved (PartMover).
+                            // A jar's row is stored whole where it was moved (SectionMover).
                             if (!table.equals("file_parts") && !(table.equals("files") && rs.getInt("encoding") == FileEncoding.JAR)
                                     && !Arrays.equals(here.getBytes(1), rs.getBytes("data"))) {
                                 throw new IOException(table + " row of " + from + " (" + rs.getObject(dataColumns.length + 1)

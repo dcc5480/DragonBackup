@@ -1,7 +1,7 @@
 """The progress file the mods read (--progress-file): each phase's files and work (lengths plus
 a cost per file) done and in total. Every phase ends with its work done equal to its
 total, so the mods' estimate reaches the end, and a restore's totals include the store's
-private part, which the restore writes too."""
+private section, which the restore writes too."""
 import json
 
 from conftest import cli
@@ -38,13 +38,13 @@ def test_a_backup_and_its_check_end_with_all_their_work_done(tmp_path):
     state = progress(file)
     files = len(WORLD) + len(GAME)
     length = sum(map(len, WORLD.values())) + sum(map(len, GAME.values()))
-    # Private files (player data, logs) count too: the backup reads them into the private part.
+    # Private files (player data, logs) count too: the backup reads them into the private section.
     assert_complete(state, 'backup', files, length)
     assert_complete(state, 'validation', files, length)
     assert state['restore_work_total'] == -1
 
 
-def test_a_restore_counts_its_private_part(tmp_path):
+def test_a_restore_counts_its_private_section(tmp_path):
     world, store = tmp_path / 'world', tmp_path / 'store'
     write(world, WORLD)
     assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0

@@ -24,9 +24,9 @@ Look at a store:
 
 Edit a store:
   remove           Remove files or folders from snapshots and erase them from the store
-  move-private     Move files or folders into the store's private part, in every snapshot
-  move-main        Move files or folders out of the private part, into the store itself
-  apply-private-rules  Put every stored path in the part the rules choose, in every snapshot
+  move-private     Move files or folders into the store's private section, in every snapshot
+  move-main        Move files or folders out of the private section, into the store itself
+  apply-private-rules  Put every stored path in the section the rules choose, in every snapshot
   rewrite          Replace a player's UUID or a text in every stored version
   delete           Delete snapshots and what only they hold
   recompress-jars  Store the content of jar entries backups kept as they are (smaller),
@@ -156,8 +156,8 @@ Usage: PROG --store STORE move-private --path PATTERN [--path PATTERN ...] [--le
 
 move-private moves the files and folders the patterns select (as in a rules file: "logs/",
 "config/somemod/accounts.json", "!" to keep one) from the store itself into its private
-part (private/store), in every snapshot that holds them; move-main moves them back. For a
-file that belonged in the private part but was backed up before a "?" rule named it, or
+section (private/store), in every snapshot that holds them; move-main moves them back. For a
+file that belonged in the private section but was backed up before a "?" rule named it, or
 the other way round. Region files move whole.
 
 move-private is refused, before anything changes, when a path that stays in the store
@@ -171,15 +171,15 @@ the store itself too.
 
 The stored versions move as they are, so nothing is computed again and every snapshot
 restores exactly as before. They are checked where they now are before anything is taken
-out of where they were; the part moved from then loses them as with "remove" (overwritten,
+out of where they were; the section moved from then loses them as with "remove" (overwritten,
 and compacted if its disk has room). Each changed snapshot records the move, how many
 paths and the note. Interrupted, the store stays consistent (at worst a file is in both
-parts), and running the same command again finishes it. Backups of the store wait until
+sections), and running the same command again finishes it. Backups of the store wait until
 it is done.
 
 Later backups still put each path where the rules say: change the rules too ("?" for
-move-private), or the next backup stores it in the old part again. move-private needs the
-store's private part when its snapshots name one (it refuses a store copied without
+move-private), or the next backup stores it in the old section again. move-private needs the
+store's private section when its snapshots name one (it refuses a store copied without
 private/).
 
 Patterns (as in a rules file or .gitignore), matched against paths in the world or game
@@ -200,7 +200,7 @@ Options:
   --leave-copies   move-private even when paths that stay hold the same content (see above)
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be moved
-  --no-compact     Do not rebuild the part moved from afterwards (see remove)
+  --no-compact     Do not rebuild the section moved from afterwards (see remove)
   --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
   --no-mirror      Bring no mirror up to date (see remove)
   --json           Print the result as JSON
@@ -215,10 +215,10 @@ Usage: PROG --store STORE apply-private-rules [--last-backup-rules] [--rules FIL
        [--private PATTERN ...] [--leave-copies] [--note TEXT] [--dry-run] [--no-compact]
        [--json]
 
-Puts every path the store holds in the part the rules choose, in every snapshot: paths a
-"?" rule names into the private part, the others out of it, as move-private and move-main
+Puts every path the store holds in the section the rules choose, in every snapshot: paths a
+"?" rule names into the private section, the others out of it, as move-private and move-main
 do (stored versions move as they are, are checked where they now are, and only then leave
-the part they were in). For after a change of rules, so that earlier backups follow them.
+the section they were in). For after a change of rules, so that earlier backups follow them.
 
 The rules, in this order whatever order they are typed in (the last matching rule
 decides), at least one of:
@@ -227,19 +227,19 @@ decides), at least one of:
   --rules FILE         a rule file, such as config/dragonbackup/rules/world-backup.txt or a
                        world's dragonbackup/rules/backup.txt (repeat for more; in the
                        order given, so give the shared file before a world's own)
-  --private PATTERN    a path for the private part, as a "?" rule (repeat for more)
+  --private PATTERN    a path for the private section, as a "?" rule (repeat for more)
 Without --last-backup-rules, the defaults of this version for the store's kind come first.
 Only "?" and "!?" rules matter here; rules that leave paths out change nothing (nothing is
-removed). Moving into the private part is refused when a path that stays holds what would
+removed). Moving into the private section is refused when a path that stays holds what would
 move (see move-private), unless --leave-copies.
 
 Later backups use the rules they are given: make the rule files say the same.
 
 Options:
-  --leave-copies   Move into the private part even when paths that stay hold the same content
+  --leave-copies   Move into the private section even when paths that stay hold the same content
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be moved
-  --no-compact     Do not rebuild the parts moved from afterwards (see remove)
+  --no-compact     Do not rebuild the sections moved from afterwards (see remove)
   --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
   --no-mirror      Bring no mirror up to date (see remove)
   --json           Print both moves' results as JSON
@@ -388,7 +388,7 @@ Usage: PROG --store STORE recover [--force] [--missing-snapshots]
 
 For a store whose database (store.db) is damaged: by a failing disk, a copy or download
 cut short, or a crash mid-write on a disk that does not keep its promises. SQLite checks
-the database (and the private part's); a damaged one is rebuilt from every row that can
+the database (and the private section's); a damaged one is rebuilt from every row that can
 still be read; the damaged file is kept, unchanged, as store.db.damaged-TIME. Then every
 snapshot is checked as verify all --deep does, and the incomplete ones are listed with
 what they lack. Exits with status 1 if any snapshot is incomplete.
@@ -489,7 +489,7 @@ WORLD, in place, and leaves the rest of the world as it is now. Close the world 
 the server) first. Matching entity and point-of-interest data (1.17+) is restored with the
 blocks, and the region files it changes are copied to
 <WORLD>.chunk-restore-backup-<time>/ first. SNAPSHOT is a snapshot number or "latest".
-A dimension the rules made private is restored from the store's private part.
+A dimension the rules made private is restored from the store's private section.
 
 It refuses chunks saved by a newer Minecraft version than the world (the game cannot
 read them), and on Forge 1.7.10 chunks whose block ids mean other blocks in the world,
@@ -542,7 +542,7 @@ Options:
   --dimension D            The dimension of --from and --to (as for restore-chunks)
   --exclude P              Leave out paths matching P (gitignore syntax; repeatable)
   --include P              Keep paths matching P that another rule leaves out
-  --private P              Back up paths matching P in the store's private part
+  --private P              Back up paths matching P in the store's private section
                            (private/store), as a "?P" rule does; a store copied
                            without private/ restores without them
   --policy-file F          More rules from file F; the world's own rules,

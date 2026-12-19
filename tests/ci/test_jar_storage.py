@@ -620,7 +620,7 @@ def test_damage_in_a_group_is_reported_not_restored(tmp_path):
     assert not (out / 'a.jar').exists() or hashes(out).get('a.jar') != hashes(world)['a.jar']
 
 
-def test_jars_move_between_the_store_and_its_private_part(tmp_path):
+def test_jars_move_between_the_store_and_its_private_section(tmp_path):
     world = tmp_path / 'world'
     (world / 'mods').mkdir(parents=True)
     (world / 'level.dat').write_bytes(b'a world')
@@ -784,7 +784,7 @@ def test_the_store_total_a_mod_backup_reports_counts_jar_entries(tmp_path):
     after = recorded(env)  # (a store this small frees no whole page: it need not shrink)
     files = sum(f.stat().st_size for f in env.rglob('*') if f.is_file() and not f.name.startswith('store.db'))
     used = 0
-    for store in (env, env / 'private' / 'store'):  # the database's pages in use, the private part's too
+    for store in (env, env / 'private' / 'store'):  # the database's pages in use, the private section's too
         if (store / 'store.db').exists():
             with db(store) as c:
                 used += (c.execute('PRAGMA page_count').fetchone()[0] - c.execute('PRAGMA freelist_count').fetchone()[0]) \

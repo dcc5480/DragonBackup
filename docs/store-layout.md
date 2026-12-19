@@ -135,7 +135,7 @@ Index `files_by_content` on `files` (format 8): full versions by content hash, t
 The forms rows take, by table (from `files.is_diff`, `files.encoding`, `files.parts` and
 a diff's first byte; for jar entries, from each group's `meta`).
 
-| Table | Form | world | environment | private part | mirror | First in | What it is |
+| Table | Form | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|---|
 | `chunks` | whole | ✓ |  |  | ✓ |  | a chunk as the region file holds it (compressed) |
 | `chunks` | diff | ✓ |  |  | ✓ |  | a diff against an earlier version, with the compression to rebuild it in |
@@ -183,18 +183,18 @@ format added.
 ## Kinds of store
 
 A **world** store (`dragon_backups/<world>`) and an **environment** store
-(`dragon_backups/_environments/<game folder>`) each have a **private part**
+(`dragon_backups/_environments/<game folder>`) each have a **private section**
 (`private/store`, a store of its own under the same snapshot numbers) for files the rules
-keep private. A **mirror** is a whole copy of a store and its private part, kept by the
+keep private. A **mirror** is a whole copy of a store and its private section, kept by the
 sync. The world and environment stores of one backup name each other in their snapshots.
 
 ### store_meta keys
 
-| Key | world | environment | private part | mirror | First in | What it is |
+| Key | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|
 | `format_version` | ✓ | ✓ | ✓ | ✓ |  | The format the store was last written in (BackupStore.STORE_FORMAT_VERSION). |
 | `created_format_version` | ✓ | ✓ | ✓ | ✓ |  | The format it was created in; below BackupStore.OLDEST_FORMAT it is refused. |
-| `store_id` | ✓ | ✓ | ✓ | ✓ |  | The store's identity; its private part and its mirrors have the same. |
+| `store_id` | ✓ | ✓ | ✓ | ✓ |  | The store's identity; its private section and its mirrors have the same. |
 | `next_version` | ✓ |  | ✓ | ✓ |  | The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again. |
 | `snapshots` | ✓ | ✓ | ✓ | ✓ |  | The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots). |
 | `writing_snapshot` | ✓ | ✓ | ✓ | ✓ |  | The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it. |
@@ -204,14 +204,14 @@ sync. The world and environment stores of one backup name each other in their sn
 | `mirror_of` |  |  |  | ✓ |  | A mirror's: the store_id of the store it mirrors. |
 | `mirror_state` |  |  |  | ✓ |  | A mirror's: what its last whole sync reached (change mark, format, highest rowid of each table). |
 | `mirror_verified` |  |  |  | ✓ |  | A mirror's: when its rolling check last ended a pass through all of it, and what the pass found. |
-| `mirror_check` |  |  |  | ✓ |  | A mirror's: where its rolling check is (the region file or file each cursor last checked, the main part's and the private part's), the keys to check again after a sync repaired them, and the pass's start and problems so far. |
+| `mirror_check` |  |  |  | ✓ |  | A mirror's: where its rolling check is (the region file or file each cursor last checked, the main section's and the private section's), the keys to check again after a sync repaired them, and the pass's start and problems so far. |
 
 ### Snapshot summaries
 
 `snapshots/<time>_<number>.json`. `stats.*` is about 90 counts, sizes and times; `[]`, each
 object of a list.
 
-| Key | world | environment | private part | mirror | First in | What it is |
+| Key | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|
 | `created_at` | ✓ | ✓ | ✓ | ✓ |  | when it was taken (ISO 8601) |
 | `data_version` | ✓ | ✓ | ✓ | ✓ |  | level.dat's DataVersion, if any |
@@ -235,7 +235,7 @@ object of a list.
 | `metadata.linked_world_store` |  | ✓ |  | ✓ |  | an environment snapshot's: the world store, as linked_environment_store |
 | `metadata.policy_patterns` | ✓ | ✓ |  | ✓ |  | the rules given on the command line (--exclude and the others) |
 | `metadata.primary_world_root_name` | ✓ | ✓ |  | ✓ |  | the main world folder's name |
-| `metadata.private_snapshot` | ✓ | ✓ |  | ✓ |  | the private part's snapshot holding its private files |
+| `metadata.private_snapshot` | ✓ | ✓ |  | ✓ |  | the private section's snapshot holding its private files |
 | `metadata.source_size` | ✓ | ✓ |  | ✓ |  | the size of what was backed up, in bytes |
 | `metadata.world_root_names` | ✓ | ✓ |  | ✓ |  | the world folders' names (a Bukkit server's several) |
 | `minecraft_version` | ✓ | ✓ | ✓ | ✓ |  | the Minecraft version level.dat names, if any |
@@ -253,7 +253,7 @@ object of a list.
 | `world_name` | ✓ | ✓ | ✓ | ✓ |  | the world's name |
 | `metadata.note` | ✓ | ✓ |  | ✓ | named, with a note | its note (backup --note, the note command) |
 | `payload_delta_of` | ✓ |  | ✓ | ✓ | chunk in a .mcc file | the full payload its payload is a delta of |
-| `empty_dirs` | ✓ |  |  | ✓ | link and empty folder | ["path", ...], the folders with nothing backed up in them, which a restore makes again (in each part, its own; see SourceScan.emptyDirs) (format 12) |
+| `empty_dirs` | ✓ |  |  | ✓ | link and empty folder | ["path", ...], the folders with nothing backed up in them, which a restore makes again (in each section, its own; see SourceScan.emptyDirs) (format 12) |
 | `chunk_range` | ✓ |  |  | ✓ | chunk range | a chunk range backup's range (ChunkRange) |
 | `chunk_range.base_snapshot` | ✓ |  |  | ✓ | chunk range | the snapshot the rest of the world is listed as |
 | `chunk_range.from` | ✓ |  |  | ✓ | chunk range | one corner, in chunks |
@@ -291,7 +291,7 @@ place, `_`-keys about the file) and each other file. A chunk or file names the v
 that holds it (see [value forms](#value-forms)); the payload may be a delta against an
 earlier full one.
 
-| Key | world | environment | private part | mirror | First in | What it is |
+| Key | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|
 | `other_files` | ✓ | ✓ | ✓ | ✓ |  | every other file, by path |
 | `other_files.<path>.mode` | ✓ | ✓ | ✓ | ✓ |  | its permission bits (none on Windows) |
@@ -319,10 +319,10 @@ earlier full one.
 
 ### Private snapshot data
 
-`private/snapshots/<time>_<number>.json`: what stays on this computer. A private part has
+`private/snapshots/<time>_<number>.json`: what stays on this computer. A private section has
 none of its own.
 
-| Key | world | environment | private part | mirror | First in | What it is |
+| Key | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|
 | `environment_root` |  | ✓ |  | ✓ |  | an environment snapshot's: the game folder, in full |
 | `environment_store` |  | ✓ |  | ✓ |  | an environment snapshot's: its own store, in full |
@@ -359,7 +359,7 @@ How payloads name versions: a reference is a snapshot number N, or a string of t
 with each number as N). A version is read from the snapshot that stored it; a diff is
 applied to its base, which may itself be a diff.
 
-| Where | Form | world | environment | private part | mirror | First in | What it is |
+| Where | Form | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|---|
 | chunk | `N` | ✓ |  |  | ✓ |  | stored whole in snapshot N |
 | chunk | `D:N:N` | ✓ |  |  | ✓ |  | a diff stored in snapshot N against the version of snapshot B (D:N:B) |
@@ -395,10 +395,10 @@ dragon_backups/                                      the backup folder (setting 
         private/                                     what stays on this computer
             copy-index.json                          what the last backup read, so the next skips unchanged files
             logs/
-                dragonbackup-<year>-<month>.log      each command run for this store, a backup's environment part too
+                dragonbackup-<year>-<month>.log      each command run for this store (a world backup logs its environment store's run here too)
             snapshots/
                 <time>_<number>.json                 full paths, rules, who asked
-            store/                                   the private part: a store of its own
+            store/                                   the private section: a store of its own
                 snapshots/                           under the same numbers
                     <time>_<number>.json
                     payloads/
@@ -421,8 +421,8 @@ Files only the edge cases made:
 | Path | First in | What it is |
 |---|---|---|
 | `dragon_backups/<world>/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz` | paths removed | the payload of a snapshot an edit changed (remove, rewrite), written beside the one it replaces |
-| `dragon_backups/<world>/private/store/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz` | text rewritten | the private part's payload of a snapshot an edit changed |
-| `dragon_backups/<world>/private/store/store.db.damaged-<time>` | recover | the private part's database recover replaced |
+| `dragon_backups/<world>/private/store/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz` | text rewritten | the private section's payload of a snapshot an edit changed |
+| `dragon_backups/<world>/private/store/store.db.damaged-<time>` | recover | the private section's database recover replaced |
 | `dragon_backups/<world>/store.db.damaged-<time>` | recover | the database recover replaced, kept unchanged (with its -wal and -shm files) |
 | `dragon_backups/<world>/private/logs/partial-snapshot-<number>.json` | import of a cut-off zip | what a cut-off zip held, for its partial snapshot |
 

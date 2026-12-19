@@ -52,7 +52,7 @@ public final class Manifests {
      *  c.&lt;x&gt;.&lt;z&gt;.mcc file beside it; stored like any chunk, written back as that file. */
     public static final String EXTERNAL_KEY = "_ext";
     /** Store format 12. Top level: ["path", ...], the folders with nothing backed up in them,
-     *  which a restore makes again (in each part, its own; see SourceScan.emptyDirs). */
+     *  which a restore makes again (in each section, its own; see SourceScan.emptyDirs). */
     public static final String EMPTY_DIRS_KEY = "empty_dirs";
     /** Store format 12. Top level: when the snapshot's files were read where they change (for
      *  the mods' temporary copies, when the copy began), ISO 8601; files modified since the

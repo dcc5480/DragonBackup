@@ -365,7 +365,7 @@ def main():
                 remove(restored)
                 restore_seconds = cli('restore', str(index), str(restored))
                 # Files the ignore rules left out (e.g. mods' own backup/ folders) are not restored.
-                # Private files (player data, by default) are held in the store's private part.
+                # Private files (player data, by default) are held in the store's private section.
                 stored = stored_paths(store, index)
                 # (Oversized chunks' c.<x>.<z>.mcc files are stored as chunks of their region.)
                 ignored = [p.relative_to(world).as_posix() for p in sensitive.files(world)

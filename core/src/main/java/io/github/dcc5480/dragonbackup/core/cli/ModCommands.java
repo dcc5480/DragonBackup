@@ -153,8 +153,8 @@ final class ModCommands {
         return total;
     }
 
-    /** What a snapshot's private part added (0 if it has none). */
-    private static long privatePartNewSize(BackupStore store, Map<String, Object> manifest) throws IOException {
+    /** What a snapshot's private section added (0 if it has none). */
+    private static long privateSectionNewSize(BackupStore store, Map<String, Object> manifest) throws IOException {
         Map<String, Object> privateManifest = Restorer.privateManifest(store, manifest);
         return privateManifest == null ? 0 : snapshotTotalNewSize(privateManifest);
     }
@@ -775,11 +775,11 @@ final class ModCommands {
             }
 
             long srcSize = worldSourceSize;
-            long added = snapshotTotalNewSize(manifest) + privatePartNewSize(store, manifest);
+            long added = snapshotTotalNewSize(manifest) + privateSectionNewSize(store, manifest);
             long storeTotal = storeTotalSize(store);
             Long envSourceSize = environmentSourceSize;
             Long envAdded = environmentManifest != null
-                    ? snapshotTotalNewSize(environmentManifest) + privatePartNewSize(environmentStore, environmentManifest) : null;
+                    ? snapshotTotalNewSize(environmentManifest) + privateSectionNewSize(environmentStore, environmentManifest) : null;
             Long envStoreTotal = environmentStore != null ? storeTotalSize(environmentStore) : null;
 
             Path cleanup = tempCopyRoot != null ? tempCopyRoot : restorePath;
@@ -1453,7 +1453,7 @@ final class ModCommands {
         Map<String, Object> counts = new LinkedHashMap<>();
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
-            // What a restore of it writes, its private part's files included.
+            // What a restore of it writes, its private section's files included.
             long[] c = Restorer.restoreSize(store, manifest);
             counts.put("snapshot_kind", String.valueOf(manifest.getOrDefault("snapshot_kind", "world")));
             counts.put("region_file_count", c[0]);
@@ -1575,7 +1575,7 @@ final class ModCommands {
         Long keepFree = Main.keepFree(a);
         List<String> regions;
         List<String> files;
-        long bytes = 0;  // what they restore to (the private part's other files not counted)
+        long bytes = 0;  // what they restore to (the private section's other files not counted)
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
             regions = matchingKeys((Map<String, Object>) manifest.get("regions"), patterns);

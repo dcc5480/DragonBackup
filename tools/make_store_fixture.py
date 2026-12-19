@@ -29,7 +29,7 @@ UUID = '0e8b1e9c-1f2a-4c3b-9d4e-5f6a7b8c9d0e'
 
 def write_world(root: Path, index: int) -> None:
     """Version index of the world: the corpus series' chunks, level.dat, a player file (the
-    private part from format 10 on) and a log that grows (an append diff from format 8 on)."""
+    private section from format 10 on) and a log that grows (an append diff from format 8 on)."""
     groups = defaultdict(dict)
     for i, path in enumerate(sorted((CORPUS / 'series').glob(f'*.{index}.bin'))):
         folder = 'entities' if path.name.startswith('entities_') else 'region'

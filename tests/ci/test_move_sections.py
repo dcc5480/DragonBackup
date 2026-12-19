@@ -1,5 +1,5 @@
-"""Moving files and region files between a store's two parts afterwards: `move-private`
-takes paths the patterns select out of the store itself into its private part, in every
+"""Moving files and region files between a store's two sections afterwards: `move-private`
+takes paths the patterns select out of the store itself into its private section, in every
 snapshot, and `move-main` takes them back. The stored versions move as they are (same
 numbers, same diffs), are checked where they now are, and only then go from where they
 were; every snapshot restores exactly as before."""
@@ -56,14 +56,14 @@ def restore_all(store, tmp_path, label):
     return out
 
 
-def test_moving_files_and_a_region_file_into_the_private_part_and_back(tmp_path):
+def test_moving_files_and_a_region_file_into_the_private_section_and_back(tmp_path):
     store, copies = backed_up_public(tmp_path, steps=3, write=write_nether)
     moving = ['logs/2026-10-01-1.log.gz', 'logs/latest.log', 'DIM-1/region/r.0.0.mca', PLAYER_FILE]
     assert PLAYER_FILE.encode() in stored_bytes(store)
 
     result = move(store, 'move-private', '--path', 'logs/', '--path', 'playerdata/', '--path', 'DIM-1/', '--note', 'belongs there')
     assert result['moved'] == {str(i): sorted(moving) for i in range(3)}
-    assert result['stored_whole_moved'] == 0 and result['private_snapshots_made'] == 3, 'no snapshot had a private part'
+    assert result['stored_whole_moved'] == 0 and result['private_snapshots_made'] == 3, 'no snapshot had a private section'
     for index in range(3):
         assert not set(moving) & (set(payload(store, index)['regions']) | set(payload(store, index)['other_files']))
         assert manifest(store, index)['edits'][-1] == {**manifest(store, index)['edits'][-1], 'action': 'moved', 'to': 'private',
@@ -87,7 +87,7 @@ def test_moving_files_and_a_region_file_into_the_private_part_and_back(tmp_path)
 
 
 def test_a_path_whose_history_alternates_between_the_parts(tmp_path):
-    """The rules changed back and forth, so the log was kept in one part, then the other."""
+    """The rules changed back and forth, so the log was kept in one section, then the other."""
     world, store = tmp_path / 'world', tmp_path / 'store'
     world.mkdir()
     public = tmp_path / 'public.txt'
@@ -118,9 +118,9 @@ def test_a_path_whose_history_alternates_between_the_parts(tmp_path):
     assert restore_all(store, tmp_path, 'main') == before
 
 
-def test_a_snapshot_sharing_a_private_part_gets_its_own(tmp_path):
-    """A chunk range backup names the previous snapshot's private part; once a path moves
-    into the private part, it has its own, which starts as a copy of that one."""
+def test_a_snapshot_sharing_a_private_section_gets_its_own(tmp_path):
+    """A chunk range backup names the previous snapshot's private section; once a path moves
+    into the private section, it has its own, which starts as a copy of that one."""
     from storeinfo import metadata
     from test_chunk_restore import VERSION
     from test_end_to_end import write_world as write_chunks
@@ -152,13 +152,13 @@ def test_a_snapshot_sharing_a_private_part_gets_its_own(tmp_path):
     assert {'region/r.0.0.mca', 'region/r.1.0.mca'} <= set(shared['regions'])
     assert restore_all(store, tmp_path, 'own') == before
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
-    # The region file is the private part's now, so a chunk range backup there takes one there.
+    # The region file is the private section's now, so a chunk range backup there takes one there.
     proc = cli('--store', str(store), 'backup', str(world), '--from', '32,0', '--to', '33,1')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert metadata(store, 2)['private_snapshot'] == 2 and 'region/r.1.0.mca' not in payload(store, 2)['regions']
     assert 'region/r.1.0.mca' in payload(private(store), 2)['regions']
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
-    # Snapshot 0's own private part is untouched by snapshot 1's: deleting 1 leaves 0 whole.
+    # Snapshot 0's own private section is untouched by snapshot 1's: deleting 1 leaves 0 whole.
     assert json.loads(cli('--store', str(store), 'delete', '1', '--json').stdout)['deleted'] == [1]
     assert restore_all(store, tmp_path, 'deleted')[0] == before[0]
 
@@ -188,9 +188,9 @@ def test_two_moves_within_a_second(tmp_path):
     assert cli('--store', s, 'verify', 'all', '--deep').returncode == 0
 
 
-def test_moving_needs_the_private_part_the_snapshots_name(tmp_path):
+def test_moving_needs_the_private_section_the_snapshots_name(tmp_path):
     store, copies = backed_up_public(tmp_path, steps=2)
-    assert not private(store).exists(), 'nothing private: no private part yet'
+    assert not private(store).exists(), 'nothing private: no private section yet'
     copy = tmp_path / 'copy'
     shutil.copytree(store, copy)
     move(copy, 'move-private', '--path', 'notes.txt')
@@ -262,8 +262,8 @@ def test_a_move_leaving_copies_behind_is_refused_unless_asked(tmp_path):
 
 
 def test_an_interrupted_move_is_finished_by_moving_again(tmp_path):
-    """Stopped after the private part named the moved versions but before the store itself
-    lost them, the path is in both parts; moving again finishes the job."""
+    """Stopped after the private section named the moved versions but before the store itself
+    lost them, the path is in both sections; moving again finishes the job."""
     world, store = tmp_path / 'world', tmp_path / 'store'
     world.mkdir()
     copies = []

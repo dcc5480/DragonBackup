@@ -31,7 +31,7 @@ public final class ScanPolicy {
     // rules travel with the world. Restores keep the current one; see Preserve.)
 
     /**
-     * What goes to the private part by default ("?"): files that name players, hold their
+     * What goes to the private section by default ("?"): files that name players, hold their
      * addresses or describe the computer, and that a world or game folder works without.
      * They come first, so the rules after them (other backups, the stores and their own
      * logs) still leave paths out. Logs anywhere (a mod's own, the JVM's hs_err_pid*.log).
@@ -360,7 +360,7 @@ public final class ScanPolicy {
         boolean negated = t.startsWith("!");
         String body = negated ? t.substring(1) : t;
         if (body.startsWith("?")) {
-            return option + " " + pattern + ": a leading \"?\" marks a rule for the private part in a rule file, not in "
+            return option + " " + pattern + ": a leading \"?\" marks a rule for the private section in a rule file, not in "
                     + option + " (" + (option.endsWith("-private") ? "the option already means that" : option.equals("--path")
                     ? "--path takes paths only" : "--private is for that") + "); write \\? for a name that starts with ?";
         }

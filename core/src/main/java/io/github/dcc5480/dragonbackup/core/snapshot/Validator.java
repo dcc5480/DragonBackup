@@ -85,7 +85,7 @@ public final class Validator {
             return new List[]{chunkErrors, regionErrors, fileErrors, nbtErrors, binErrors, filesMissingInOriginal};
         }
 
-        /** Another result (a snapshot's private part) counted in. */
+        /** Another result (a snapshot's private section) counted in. */
         void add(Result other) {
             AtomicLong[] mine = counters();
             AtomicLong[] theirs = other.counters();
@@ -164,10 +164,10 @@ public final class Validator {
      */
     public boolean onlyChunkRange;
     /** A partial snapshot (Manifests.PARTIAL_KEY): what the source lacks was listed as in the
-     *  snapshot before, so it is not looked for (set from the manifest; the private part's from its snapshot's). */
+     *  snapshot before, so it is not looked for (set from the manifest; the private section's from its snapshot's). */
     private boolean partial;
 
-    /** Paths (regions and files) the backup did not read again, and those of its private part: not read (see above). */
+    /** Paths (regions and files) the backup did not read again, and those of its private section: not read (see above). */
     public java.util.Set<String> notReadAgain = Collections.emptySet();
     /**
      * Files the backup's copy left out as unchanged (CopyIndex), so absent from the source:
@@ -272,16 +272,16 @@ public final class Validator {
         if (!onlyChunkRange) {
             validateLinks(manifest, source, result);
         }
-        validatePrivatePart(manifest, source, maxErrors, result);
+        validatePrivateSection(manifest, source, maxErrors, result);
         return result;
     }
 
     /**
      * The snapshot's private files, in the private store's snapshot it names, against the
-     * same source. Checking only a chunk range backup's range, a private part it shares with
+     * same source. Checking only a chunk range backup's range, a private section it shares with
      * the snapshot before (the range touched no private region file) was checked then.
      */
-    private void validatePrivatePart(Map<String, Object> manifest, Path source, int maxErrors, Result result) throws IOException {
+    private void validatePrivateSection(Map<String, Object> manifest, Path source, int maxErrors, Result result) throws IOException {
         Object meta = manifest.get("metadata");
         Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
         java.nio.file.Path path = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);

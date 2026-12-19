@@ -10,7 +10,7 @@ By default backups are in `dragon_backups/` in the game folder (singleplayer) or
 folder: one folder per world, `dragon_backups/<world>/`, and the game folder's own backups
 in `dragon_backups/_environments/<game folder>/`. Each of these folders is a **store**: a
 database of every backup of that world, and a `private/` folder beside it
-([the private part](what-is-backed-up.md#the-private-part)).
+([the private section](what-is-backed-up.md#the-private-section)).
 
 Backups inside the game folder go with it: a launcher's "Delete Pack", or a reinstall that
 clears the folder, deletes them too. The first time a world opens with the backups there,
@@ -50,7 +50,9 @@ An hour of play usually adds well under 1% of the world.
 
 One example, a modded 1.7.10 server over six and a half years: 431 backups of an 8.5 GiB
 world, 2,380 GiB of world data in all, fit in a 6.9 GiB store, smaller than the world
-itself. Most of that store (92%) is chunks stored the first time they appeared, as the world
+itself. With the rest of the server folder, Dragon Backup's stores take 7.6 GiB; the
+server's rsnapshot backups of the same folder, which store each unchanged file only once,
+took 354 GiB. Most of the world store (92%) is chunks stored the first time they appeared, as the world
 was explored; the changes in all 431 backups took 5%
 ([details](java-engine.md#six-years-of-a-modded-server)).
 
@@ -114,7 +116,7 @@ or give `backup --mirror <folder>` on the command line. Each folder holds the mi
 out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`, in a
 folder per game folder (`<folder>/<pack name>/<world>`) when the folder is outside the game
 folder, as for `backupStore`. A mirror
-holds the private parts and the logs too, so keep it where only you can read it, as the
+holds the private sections and the logs too, so keep it where only you can read it, as the
 store itself ([files and folders](files.md#mirrors)). The logs, with the status files of
 backups and restores that failed, are there to find out what happened if the store is lost.
 
@@ -198,7 +200,7 @@ scheduled backups are skipped until space is freed.
 
 Dragon Backup keeps every backup; it never deletes one by itself. To delete all of a world's
 backups, delete its folder in `dragon_backups/`, `private/` included: a store made again
-beside an old `private/` folder refuses to back up, since that private part belongs to the
+beside an old `private/` folder refuses to back up, since that private section belongs to the
 old store. The [command-line tool](command-line.md) deletes chosen backups (`delete`) or
 chosen files from every backup (`remove`).
 

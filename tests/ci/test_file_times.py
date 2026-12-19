@@ -1,5 +1,5 @@
 """Store format 12: backups record each file's and region file's modification time, a macOS
-Finder alias's flag (the only extended attribute kept, the alias going to the private part)
+Finder alias's flag (the only extended attribute kept, the alias going to the private section)
 and empty folders; restores set them again. Files unchanged in size and time since the last
 backup are not read again, except as the safeguards say."""
 import json
@@ -126,7 +126,7 @@ def test_a_finder_alias_stays_an_alias(tmp_path):
     xattr_write(unflagged, finder_info(b'TEXT', b'ttxt', 0))
     backup(store, source)
 
-    # The alias (its target's full path) and bookmark-like data go to the private part.
+    # The alias (its target's full path) and bookmark-like data go to the private section.
     entries = payload(store, 0)['other_files']
     assert 'Saves alias' not in entries and 'bookmark-like' not in entries
     assert 'attrs' not in entries['notes.txt']

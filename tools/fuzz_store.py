@@ -3,9 +3,9 @@
     python3 tools/fuzz_store.py [--cases 300] [--seed N] [--workers 4] [--out DIR]
 
 Backs up three versions of a small world (the test corpus's chunks, a growing log, a
-copied file, a player file in the private part), then makes damaged copies of that store,
+copied file, a player file in the private section), then makes damaged copies of that store,
 one change each: bytes changed, cut short or swapped in store.db, the manifests, payloads
-or the private part; a stored row's data replaced (flipped bytes, cut short, another row's,
+or the private section; a stored row's data replaced (flipped bytes, cut short, another row's,
 or a stream that inflates to a gigabyte); a row's numbers set to extremes; a manifest's path
 replaced by one leading out of the folder. On each copy it runs list, verify --deep, a
 restore, and one of restore-files, find, stats, remove, rewrite or delete, with a small

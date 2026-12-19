@@ -1,5 +1,5 @@
 """Writes docs/store-layout.md, for developers: the store database's tables (a Mermaid diagram),
-the store format history, what each kind of store keeps (world, environment, private part,
+the store format history, what each kind of store keeps (world, environment, private section,
 mirror), the snapshot files' keys, the forms their values and the rows take, and the backup
 folder's layout.
 
@@ -118,7 +118,7 @@ RELATIONS = [
 META = {
     'format_version': 'The format the store was last written in (BackupStore.STORE_FORMAT_VERSION).',
     'created_format_version': 'The format it was created in; below BackupStore.OLDEST_FORMAT it is refused.',
-    'store_id': "The store's identity; its private part and its mirrors have the same.",
+    'store_id': "The store's identity; its private section and its mirrors have the same.",
     'next_version': 'The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again.',
     'snapshots': 'The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots).',
     'writing_snapshot': 'The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it.',
@@ -128,7 +128,7 @@ META = {
     'mirror_of': "A mirror's: the store_id of the store it mirrors.",
     'mirror_state': "A mirror's: what its last whole sync reached (change mark, format, highest rowid of each table).",
     'mirror_verified': "A mirror's: when its rolling check last ended a pass through all of it, and what the pass found.",
-    'mirror_check': "A mirror's: where its rolling check is (the region file or file each cursor last checked, the main part's and the private part's), the keys to check again after a sync repaired them, and the pass's start and problems so far.",
+    'mirror_check': "A mirror's: where its rolling check is (the region file or file each cursor last checked, the main section's and the private section's), the keys to check again after a sync repaired them, and the pass's start and problems so far.",
 }
 # Paths in the backup folder and the mirror, with names made general (see general()).
 PATHS = {
@@ -144,10 +144,10 @@ PATHS = {
     'dragon_backups/<world>/private/': 'what stays on this computer',
     'dragon_backups/<world>/private/copy-index.json': 'what the last backup read, so the next skips unchanged files',
     'dragon_backups/<world>/private/logs/': '',
-    'dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log': "each command run for this store, a backup's environment part too",
+    'dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log': "each command run for this store (a world backup logs its environment store's run here too)",
     'dragon_backups/<world>/private/snapshots/': '',
     'dragon_backups/<world>/private/snapshots/<time>_<number>.json': "full paths, rules, who asked",
-    'dragon_backups/<world>/private/store/': 'the private part: a store of its own',
+    'dragon_backups/<world>/private/store/': 'the private section: a store of its own',
     'dragon_backups/<world>/private/store/store.db': '',
     'dragon_backups/<world>/private/store/write.lock': '',
     'dragon_backups/<world>/private/store/snapshots/': 'under the same numbers',
@@ -164,11 +164,11 @@ PATHS = {
     'dragon_backups/<world>/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz':
         'the payload of a snapshot an edit changed (remove, rewrite), written beside the one it replaces',
     'dragon_backups/<world>/private/store/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz':
-        "the private part's payload of a snapshot an edit changed",
+        "the private section's payload of a snapshot an edit changed",
     'dragon_backups/<world>/store.db.damaged-<time>': 'the database recover replaced, kept unchanged (with its -wal and -shm files)',
     'dragon_backups/<world>/store.db.damaged-<time>-shm': '',
     'dragon_backups/<world>/store.db.damaged-<time>-wal': '',
-    'dragon_backups/<world>/private/store/store.db.damaged-<time>': "the private part's database recover replaced",
+    'dragon_backups/<world>/private/store/store.db.damaged-<time>': "the private section's database recover replaced",
     'dragon_backups/<world>/private/store/store.db.damaged-<time>-shm': '',
     'dragon_backups/<world>/private/store/store.db.damaged-<time>-wal': '',
     'dragon_backups/<world>/private/logs/partial-snapshot-<number>.json': 'what a cut-off zip held, for its partial snapshot',
@@ -231,7 +231,7 @@ NOTES = {
     'summary|metadata.dragonbackup_mod_runtime': 'its jar, by name',
     'summary|metadata.dragonbackup_engine': '"java"',
     'summary|metadata.source_size': 'the size of what was backed up, in bytes',
-    'summary|metadata.private_snapshot': "the private part's snapshot holding its private files",
+    'summary|metadata.private_snapshot': "the private section's snapshot holding its private files",
     'summary|metadata.partial.reason': '"cut-off backup" or "cut-off zip"',
     'summary|metadata.partial.name': "the cut-off backup's name",
     'summary|metadata.partial.chunks_written': 'chunks the cut-off backup had written',
@@ -364,7 +364,7 @@ GENERAL = [
     (r'damaged-\d{8}-\d{6}', 'damaged-<time>'),
     (r'partial-snapshot-\d+\.json', 'partial-snapshot-<number>.json'),
 ]
-KINDS = ('world', 'environment', 'private part', 'mirror')
+KINDS = ('world', 'environment', 'private section', 'mirror')
 XZ = re.compile(r'^-?\d+,-?\d+$')
 JAR_FORMS = {0: 'stored', 253: 'pending', 254: 'erased', 255: 'verbatim'}
 
@@ -453,8 +453,8 @@ def make_stores(work: Path) -> dict:
             raise SystemExit(f'store_layout: the mirror of {store.name} is not the same: only in the store '
                              f'{sorted(mine - theirs)}, only in the mirror {sorted(theirs - mine)}')
     return {
-        'stores': [('world', world_store), ('private part', world_store / 'private' / 'store'),
-                   ('environment', env_store), ('private part', env_store / 'private' / 'store'),
+        'stores': [('world', world_store), ('private section', world_store / 'private' / 'store'),
+                   ('environment', env_store), ('private section', env_store / 'private' / 'store'),
                    ('mirror', mirror / 'world'), ('mirror', mirror / '_environments' / 'server')],
         'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
         'names': {'world': '<world>', 'server': '<game folder>'},
@@ -488,9 +488,9 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     backups = game / 'dragon_backups'
     store, env, imported, mirror = backups / 'edge', backups / '_environments' / 'game', backups / 'imported', work / 'mirror'
     sample = {
-        'stores': [('world', store), ('private part', store / 'private' / 'store'),
-                   ('environment', env), ('private part', env / 'private' / 'store'),
-                   ('world', imported), ('private part', imported / 'private' / 'store'),
+        'stores': [('world', store), ('private section', store / 'private' / 'store'),
+                   ('environment', env), ('private section', env / 'private' / 'store'),
+                   ('world', imported), ('private section', imported / 'private' / 'store'),
                    ('mirror', mirror / 'edge'), ('mirror', mirror / '_environments' / 'game')],
         'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
         'names': {'edge': '<world>', 'imported': '<world>', 'game': '<game folder>'},
@@ -1047,9 +1047,9 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('## Kinds of store')
     w('')
     w('A **world** store (`dragon_backups/<world>`) and an **environment** store')
-    w('(`dragon_backups/_environments/<game folder>`) each have a **private part**')
+    w('(`dragon_backups/_environments/<game folder>`) each have a **private section**')
     w('(`private/store`, a store of its own under the same snapshot numbers) for files the rules')
-    w('keep private. A **mirror** is a whole copy of a store and its private part, kept by the')
+    w('keep private. A **mirror** is a whole copy of a store and its private section, kept by the')
     w('sync. The world and environment stores of one backup name each other in their snapshots.')
     w('')
     w('### store_meta keys')
@@ -1078,7 +1078,7 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('')
     w('### Private snapshot data')
     w('')
-    w('`private/snapshots/<time>_<number>.json`: what stays on this computer. A private part has')
+    w('`private/snapshots/<time>_<number>.json`: what stays on this computer. A private section has')
     w('none of its own.')
     w('')
     key_table('private')

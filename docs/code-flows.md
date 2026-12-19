@@ -76,7 +76,7 @@ Tests: `test_fabric_server.py`, `test_bukkit_server.py`, `test_commands_singlepl
 
 ## A backup, in the engine
 
-[Backing up](java-engine.md#backing-up), [the private part](java-engine.md#the-private-part),
+[Backing up](java-engine.md#backing-up), [the private section](java-engine.md#the-private-section),
 [cut-off backups](java-engine.md#cut-off-backups),
 [the check after a backup](java-engine.md#the-check-after-a-backup).
 
@@ -84,7 +84,7 @@ Tests: `test_fabric_server.py`, `test_bukkit_server.py`, `test_commands_singlepl
 flowchart TD
     start(["mod-backup or backup"]) --> lock["the store's write lock<br>(SnapshotCreator.create)"]
     lock --> settle["a backup cut off before: rolled back,<br>or kept as a partial snapshot (CutOffBackups.settle)"]
-    settle --> priv["files the rules mark private: a snapshot<br>of the private part first (backUpPrivateFiles)"]
+    settle --> priv["files the rules mark private: a snapshot<br>of the private section first (backUpPrivateFiles)"]
     priv --> scan["the source listed with the rules (SourceScan)"]
     scan --> regions["region files: workers read, hash and diff<br>each chunk (processRegion)"]
     regions --> files["other files: workers read, hash and diff<br>(processFile), jar entries grouped (JarGroups)"]
@@ -155,7 +155,7 @@ flowchart TD
     mm["mod-mirror (MirrorSync.sync), each mirror"] --> refuse{"the folder is this store's<br>mirror, or empty?"}
     refuse -- "no: refused, reported" --> done
     refuse -- "yes" --> rec["an edit cut short: the store's record copied first"]
-    rec --> privpart["the private part first, as a store of its own"]
+    rec --> privpart["the private section first, as a store of its own"]
     privpart --> mark{"the store's change_mark<br>as at the last sync?"}
     mark -- "yes" --> newer["only rows numbered above the last highest"]
     mark -- "no (an edit)" --> whole["every row compared: one that fails its check<br>is not copied over the mirror's"]
@@ -175,7 +175,7 @@ Tests: `test_jar_storage.py`, `test_mirrors.py`, `test_mirror_singleplayer.py`.
 
 [Editing a store](java-engine.md#editing-a-store).
 
-`remove` and `delete`; `rewrite`, the moves between the parts and `apply-private-rules`
+`remove` and `delete`; `rewrite`, the moves between the sections and `apply-private-rules`
 share the write lock, the record, the check for missing manifests, the change mark and the
 end (`EditFinish`).
 
@@ -194,7 +194,7 @@ flowchart TD
     compact -- "no" --> vacuum["VACUUM INTO a new file, which replaces the store"]
     compact -- "yes" --> done(["done"])
     vacuum --> done
-    done --> unrecord["the record deleted (UnfinishedEdit.end),<br>once the private part is done too"]
+    done --> unrecord["the record deleted (UnfinishedEdit.end),<br>once the private section is done too"]
     unrecord --> mirrors{"--dry-run or --no-mirror?"}
     mirrors -- "no" --> sync(["each --mirror DIR, and each existing mirror the game's<br>settings list (GameMirrors), synced (MirrorSync.sync)"])
     mirrors -- "yes" --> left(["mirrors left to the next backup"])
@@ -204,9 +204,9 @@ Cut short anywhere, the store is consistent and every snapshot it lists restores
 the same command again finishes the job (`delete` takes the numbers already gone as such a
 run, `deleteSelection`), and so does the next backup or edit, from the record (with
 `rewrite --random`'s seed, so the same replacements). A `rewrite` stores its rows in one
-transaction per part, recording what changed just before the commit.
+transaction per section, recording what changed just before the commit.
 
-Tests: `test_store_editing.py`, `test_private_store.py`, `test_move_parts.py`,
+Tests: `test_store_editing.py`, `test_private_store.py`, `test_move_sections.py`,
 `test_missing_manifests.py`.
 
 ## The checks

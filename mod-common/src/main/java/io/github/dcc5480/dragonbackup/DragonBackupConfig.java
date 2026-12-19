@@ -164,7 +164,7 @@ public class DragonBackupConfig {
         + "# desktop.ini (the system's folder views), and a restore does not carry them over:\n"
         + "# the game and the system make them again.\n";
     private static final String PRIVATE_SYNTAX =
-        "# A line starting with \"?\" backs a path up in the store's private part instead\n"
+        "# A line starting with \"?\" backs a path up in the store's private section instead\n"
         + "# (private/store, beside the store's other private data): a copy of the store without\n"
         + "# private/ restores everything else. \"!?\" backs it up in the store itself again; a\n"
         + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n";

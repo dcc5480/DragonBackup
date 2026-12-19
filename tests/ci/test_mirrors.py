@@ -79,7 +79,7 @@ def test_a_mirror_is_a_whole_store_kept_up_to_date(tmp_path):
         proc = backup(store, world, [mirrors])
         assert 'copied' in proc.stdout and 'compared whole' not in proc.stdout, proc.stdout
         same_store(store, mirror)
-    # The private part (the player file, the log) is mirrored too, and restores from the mirror.
+    # The private section (the player file, the log) is mirrored too, and restores from the mirror.
     assert (mirror / 'private' / 'store' / 'store.db').exists()
     for i in range(3):
         assert restored(mirror, i, tmp_path) == restored(store, i, tmp_path)

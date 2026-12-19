@@ -10,7 +10,7 @@ import java.util.stream.Stream;
 
 /**
  * How much room a store takes: the database's pages in use (its free pages left out, as the
- * next backup reuses them), the snapshots' manifests, the store's logs, and its private part
+ * next backup reuses them), the snapshots' manifests, the store's logs, and its private section
  * the same way. Recorded in each snapshot's stats as "store_total_size" (the store just after
  * that backup) and shown by the mods after a backup and by their info command. Cheap: the
  * database's page counts and a listing of two folders, nothing read row by row.

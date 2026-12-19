@@ -35,8 +35,8 @@ import java.util.regex.Pattern;
  * ("Partial: manifest lost"), which restores refuse without --allow-partial.</li>
  * </ul>
  *
- * Both are marked in their metadata (REBUILT_KEY). The private part's missing snapshots are
- * rebuilt first, so a main snapshot rebuilt from rows names its own private part when that is
+ * Both are marked in their metadata (REBUILT_KEY). The private section's missing snapshots are
+ * rebuilt first, so a main snapshot rebuilt from rows names its own private section when that is
  * there.
  */
 public final class SnapshotRebuild {
@@ -49,7 +49,7 @@ public final class SnapshotRebuild {
     }
 
     /**
-     * Rebuilds the missing snapshots of the store at root and of its private part, with the
+     * Rebuilds the missing snapshots of the store at root and of its private section, with the
      * store's write lock held. Returns a line for people per snapshot rebuilt.
      */
     public static List<String> rebuildMissing(Path root) throws IOException {
@@ -58,7 +58,7 @@ public final class SnapshotRebuild {
         if (Files.isRegularFile(privateStore.resolve(BackupStore.DB_FILENAME))) {
             try (BackupStore main = BackupStore.openReadOnly(root); BackupStore priv = PrivateData.open(main)) {
                 for (String line : rebuild(priv)) {
-                    out.add("Private part: " + line);
+                    out.add("Private section: " + line);
                 }
             }
         }
@@ -179,7 +179,7 @@ public final class SnapshotRebuild {
         rebuilt.put("created_at_estimated", estimated);
         meta.put(REBUILT_KEY, rebuilt);
         if (payload != null) {
-            // Its private part: under its own number if the private part has one.
+            // Its private section: under its own number if the private section has one.
             Path privateStore = PrivateData.store(store.root);
             if (!PrivateData.isPrivateStore(store.root) && Files.isRegularFile(privateStore.resolve(BackupStore.DB_FILENAME))) {
                 try (BackupStore priv = PrivateData.openReadOnly(store)) {

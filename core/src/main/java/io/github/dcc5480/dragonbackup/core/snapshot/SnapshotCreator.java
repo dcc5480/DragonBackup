@@ -93,13 +93,13 @@ public final class SnapshotCreator {
          * may hold just those); everything else is listed as in the previous snapshot.
          */
         public ChunkRange range;
-        /** This is the private part of a snapshot (see backUpPrivateFiles): nothing is split off. */
-        public boolean privatePart;
-        /** The snapshot's number, if not the store's next (a private part takes its snapshot's). */
+        /** This is the private section of a snapshot (see backUpPrivateFiles): nothing is split off. */
+        public boolean privateSection;
+        /** The snapshot's number, if not the store's next (a private section takes its snapshot's). */
         public Integer version;
         /** The snapshot it follows (a chunk range backup's listing), if not the one before it; -1 for none. */
         public Integer previous;
-        /** Which paths go to the private part, if not as the policy's "?" rules say (several world folders: each one's). */
+        /** Which paths go to the private section, if not as the policy's "?" rules say (several world folders: each one's). */
         public java.util.function.Predicate<String> privately;
         /**
          * Bytes kept free on the store's disk, checked before and while writing (SpaceGuard);
@@ -205,12 +205,12 @@ public final class SnapshotCreator {
     private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
     /** The paths not read again (regions and files), for the validation after (Validator.notReadAgain). */
     public final Set<String> notReadAgain = Collections.synchronizedSet(new HashSet<>());
-    /** Those of the private part. */
+    /** Those of the private section. */
     public Set<String> privateNotReadAgain = Collections.emptySet();
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
-    /** Stores this backup's changed jars by entries; null for a private part or a chunk range. */
+    /** Stores this backup's changed jars by entries; null for a private section or a chunk range. */
     private JarWriter jars;
     /** Changed chunks so far, and whether one did not compress again to its own bytes (see checkCompression). */
     private final java.util.concurrent.atomic.AtomicLong changedChunks = new java.util.concurrent.atomic.AtomicLong();
@@ -266,7 +266,7 @@ public final class SnapshotCreator {
         try {
             // Snapshots whose manifests went missing: said at every backup until they are back
             // (or given up), and no edit runs meanwhile, so nothing of theirs is erased.
-            String missing = opt.privatePart ? null : io.github.dcc5480.dragonbackup.core.edit.EditGuard.missing(store,
+            String missing = opt.privateSection ? null : io.github.dcc5480.dragonbackup.core.edit.EditGuard.missing(store,
                     java.util.Collections.<Integer>emptySet());
             if (missing != null) {
                 Map<String, Object> edit = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.read(store.root);
@@ -319,13 +319,13 @@ public final class SnapshotCreator {
             if (opt.readAt == null) {
                 opt.readAt = System.currentTimeMillis();
             }
-            if (!opt.privatePart && "1".equals(store.meta(READ_ALL_NEXT))) {
+            if (!opt.privateSection && "1".equals(store.meta(READ_ALL_NEXT))) {
                 opt.readAll = true;
             }
-            CutOffBackups.settle(store, opt.keepCutOff && !opt.privatePart);
+            CutOffBackups.settle(store, opt.keepCutOff && !opt.privateSection);
             backUpPrivateFiles(source.toAbsolutePath().normalize());
             int created = createLocked(source);
-            if (!opt.privatePart && store.meta(READ_ALL_NEXT) != null) {
+            if (!opt.privateSection && store.meta(READ_ALL_NEXT) != null) {
                 store.setMeta(READ_ALL_NEXT, null);
                 store.flush();
             }
@@ -344,7 +344,7 @@ public final class SnapshotCreator {
      * taking it) is deleted first.
      */
     private void backUpPrivateFiles(Path source) throws IOException {
-        if (opt.privatePart || !Files.isDirectory(source)) {
+        if (opt.privateSection || !Files.isDirectory(source)) {
             return;
         }
         if (opt.range != null) {
@@ -364,22 +364,22 @@ public final class SnapshotCreator {
                 for (Path p : list) {
                     if (opt.carried.files.containsKey(SourceScan.relative(source, p))) {
                         throw new IOException(SourceScan.relative(source, p) + " was left out of the copy as unchanged, but the rules"
-                                + " now keep it in the private part, which needs it read");
+                                + " now keep it in the private section, which needs it read");
                     }
                 }
             }
         }
         opt.scan = split[0];
         if (!split[1].isEmpty()) {
-            createPrivatePart(source, split[1], null);
+            createPrivateSection(source, split[1], null);
         }
     }
 
     /**
      * A chunk range backup keeps the previous snapshot's private files: it names that
-     * snapshot's private part, unless the range touches a private region file; then the
-     * private store takes a chunk range backup of its own from that part. A region file
-     * stays in the part that held it (the rules place only new ones), so a change of rules
+     * snapshot's private section, unless the range touches a private region file; then the
+     * private store takes a chunk range backup of its own from that section. A region file
+     * stays in the section that held it (the rules place only new ones), so a change of rules
      * waits for the next whole backup instead of splitting a region file's chunks.
      */
     @SuppressWarnings("unchecked")
@@ -397,7 +397,7 @@ public final class SnapshotCreator {
         if (previousPart != null) {
             Path path = PrivateData.store(store.root);
             if (!Files.isDirectory(path)) {
-                throw new IOException("snapshot " + prevVersion + " has a private part, but the store's (" + PrivateData.DIR
+                throw new IOException("snapshot " + prevVersion + " has a private section, but the store's (" + PrivateData.DIR
                         + "/store) is missing; a chunk range backup lists the rest of the world as in that snapshot");
             }
             try (BackupStore priv = PrivateData.openReadOnly(store)) {
@@ -418,7 +418,7 @@ public final class SnapshotCreator {
             touched |= opt.range.touches(SourceScan.relative(split[1].root, path));
         }
         if (touched) {
-            createPrivatePart(source, split[1], previousPart == null ? -1 : previousPart);
+            createPrivateSection(source, split[1], previousPart == null ? -1 : previousPart);
         } else if (previousPart != null) {
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) previousPart);
             try (BackupStore priv = PrivateData.open(store)) {
@@ -429,10 +429,10 @@ public final class SnapshotCreator {
 
     /**
      * Store format 12: macOS Finder aliases (bookmark data, FileAttrs.isBookmark) among the files
-     * the rules keep in the main part. An alias holds its target's full path, often with the
-     * account's name, so it goes to the private part, as links' targets go to the private
+     * the rules keep in the main section. An alias holds its target's full path, often with the
+     * account's name, so it goes to the private section, as links' targets go to the private
      * data. Only on macOS, where aliases are made, and only small files, by their first bytes;
-     * not those still as the previous snapshot listed them in the main part (checked then).
+     * not those still as the previous snapshot listed them in the main section (checked then).
      */
     @SuppressWarnings("unchecked")
     private Set<String> aliases(SourceScan scan, java.util.function.Predicate<String> rules) throws IOException {
@@ -473,7 +473,7 @@ public final class SnapshotCreator {
             }
         }
         if (!out.isEmpty()) {
-            Log.info(out.size() + " macOS alias(es) backed up in the private part (they hold their targets' full paths): "
+            Log.info(out.size() + " macOS alias(es) backed up in the private section (they hold their targets' full paths): "
                     + some(out, 5));
         }
         return out;
@@ -498,7 +498,7 @@ public final class SnapshotCreator {
                 .delete(false);
     }
 
-    /** Which paths go to the private part (null: none). */
+    /** Which paths go to the private section (null: none). */
     private java.util.function.Predicate<String> privateRule(Path source) throws IOException {
         if (opt.privately != null || opt.policy == null) {
             return opt.privately;
@@ -508,7 +508,7 @@ public final class SnapshotCreator {
     }
 
     /** Backs up scan in the private store under this snapshot's number (see backUpPrivateFiles). */
-    private void createPrivatePart(Path source, SourceScan scan, Integer previous) throws IOException {
+    private void createPrivateSection(Path source, SourceScan scan, Integer previous) throws IOException {
         Options p = new Options();
         p.enableDiffs = opt.enableDiffs;
         p.diffThreshold = opt.diffThreshold;
@@ -524,7 +524,7 @@ public final class SnapshotCreator {
         p.scan = scan;
         p.range = opt.range;
         p.previous = previous;
-        p.privatePart = true;
+        p.privateSection = true;
         p.readAll = opt.readAll;
         p.readAt = opt.readAt;
         p.partial = opt.partial;
@@ -563,7 +563,7 @@ public final class SnapshotCreator {
         }
         // Environments too: a world left in a server folder keeps chunk-level storage.
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
-        if (opt.policy != null && !opt.privatePart && (opt.metadata == null || !opt.metadata.containsKey(Manifests.POLICY_RULES_KEY))) {
+        if (opt.policy != null && !opt.privateSection && (opt.metadata == null || !opt.metadata.containsKey(Manifests.POLICY_RULES_KEY))) {
             if (opt.metadata == null) {
                 opt.metadata = new LinkedHashMap<>();
             }
@@ -792,7 +792,7 @@ public final class SnapshotCreator {
                 }
             }
             files.sort(SourceScan::compareParts);
-            jars = opt.privatePart || range != null ? null : new JarWriter(store, opt.enableDiffs, prevFiles, opt.threads);
+            jars = opt.privateSection || range != null ? null : new JarWriter(store, opt.enableDiffs, prevFiles, opt.threads);
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
@@ -2298,7 +2298,7 @@ public final class SnapshotCreator {
         skippedBytes.addAndGet(size);
     }
 
-    /** How many files (and region files) this snapshot did not read again, its private part's not counted. */
+    /** How many files (and region files) this snapshot did not read again, its private section's not counted. */
     public long filesNotReadAgain() {
         return skippedFiles.get();
     }
@@ -2811,7 +2811,7 @@ public final class SnapshotCreator {
     /** The symbolic links the snapshot before recorded (none if there is none, or it cannot be read). */
     @SuppressWarnings("unchecked")
     private Map<String, Object> previousLinks(Integer prevVersion) {
-        if (prevVersion == null || opt.privatePart) {
+        if (prevVersion == null || opt.privateSection) {
             return java.util.Collections.emptyMap();
         }
         try {

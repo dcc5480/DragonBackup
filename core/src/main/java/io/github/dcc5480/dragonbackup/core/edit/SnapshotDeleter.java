@@ -38,7 +38,7 @@ import java.util.TreeSet;
  * forced: that world snapshot would restore without its game folder.
  *
  * <p>The private store's snapshots that no remaining snapshot names (the deleted ones'
- * private parts, and any left by a backup that failed after taking its private part) are
+ * private sections, and any left by a backup that failed after taking its private section) are
  * deleted the same way, in the private store.
  */
 public final class SnapshotDeleter {
@@ -180,7 +180,7 @@ public final class SnapshotDeleter {
         }
         if (dryRun) {
             result.collected = collector.plan();
-            deletePrivatePart(privateNamed, true, result, letGo);
+            deletePrivateSection(privateNamed, true, result, letGo);
             result.sizeAfter = result.sizeBefore;
             return result;
         }
@@ -211,7 +211,7 @@ public final class SnapshotDeleter {
         result.collected = collector.run();
         EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
-        deletePrivatePart(privateNamed, false, result, letGo);
+        deletePrivateSection(privateNamed, false, result, letGo);
         if (recorded) {
             UnfinishedEdit.end(store);
         }
@@ -219,7 +219,7 @@ public final class SnapshotDeleter {
     }
 
     /** Deletes the private store's snapshots not in named, adding its counts and sizes to result's. */
-    private void deletePrivatePart(Set<Integer> named, boolean dryRun, Result result, Set<Integer> letGo) throws IOException {
+    private void deletePrivateSection(Set<Integer> named, boolean dryRun, Result result, Set<Integer> letGo) throws IOException {
         Path path = PrivateData.store(store.root);
         if (!Files.isDirectory(path)) {
             return;
@@ -230,16 +230,16 @@ public final class SnapshotDeleter {
             Set<Integer> lost = priv.missingSnapshots();
             lost.retainAll(letGo);
             if (unnamed.isEmpty() && lost.isEmpty() && !chosen.isEmpty()) {
-                return;  // finishing an interrupted delete (none chosen), the private part's leftovers go too
+                return;  // finishing an interrupted delete (none chosen), the private section's leftovers go too
             }
-            // The private parts of the snapshots let go, missing there too, are given up with them.
+            // The private sections of the snapshots let go, missing there too, are given up with them.
             Result r = new SnapshotDeleter(priv, unnamed, true, compact).forget(lost).delete(dryRun);
             result.collected.add(r.collected);
             result.payloadsWritten += r.payloadsWritten;
             result.sizeBefore += r.sizeBefore;
             result.sizeAfter += r.sizeAfter;
             for (String w : r.warnings) {
-                result.warnings.add("private part: " + w);
+                result.warnings.add("private section: " + w);
             }
         }
     }

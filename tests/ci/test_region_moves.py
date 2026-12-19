@@ -117,7 +117,7 @@ def test_a_world_crossing_26_1_goes_on_from_its_old_paths(tmp_path):
     assert [0, 3] in spans and [0, 1] not in spans and [0, 2] not in spans, spans
 
 
-def test_moving_a_moved_region_file_to_the_private_part(tmp_path):
+def test_moving_a_moved_region_file_to_the_private_section(tmp_path):
     store, worlds = series(tmp_path, [('a', False), ('b', True), ('a', True)])
     proc = cli('--store', str(store), 'move-private', '--path', 'dimensions/minecraft/the_nether/', '--json')
     assert proc.returncode == 0, proc.stdout + proc.stderr

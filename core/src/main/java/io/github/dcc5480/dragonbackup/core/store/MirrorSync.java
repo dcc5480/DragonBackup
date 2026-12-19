@@ -44,7 +44,7 @@ import java.util.TreeMap;
  * rows copied, then new and changed snapshot files, then snapshots the store no longer has
  * removed, then rows it no longer has, then {@link #STATE_KEY}; a sync cut short leaves the
  * state of the last one that finished, so the next sync does again what it did not (whole if
- * the interrupted one was). The private part (private/store) is synced
+ * the interrupted one was). The private section (private/store) is synced
  * the same way as a store of its own, and private/snapshots with it. While the store holds
  * snapshots whose manifests are missing (BackupStore.missingSnapshots: lost, never deleted),
  * no snapshot file is removed from the mirror, which keeps theirs. The snapshots the store
@@ -171,7 +171,7 @@ public final class MirrorSync {
         }
         // An edit cut short, first: the rows copied next may be part-way through it.
         syncRecord(root, target, true);
-        // The private part first: a snapshot the main part's manifest lists names its private
+        // The private section first: a snapshot the main section's manifest lists names its private
         // snapshot, which must be in the mirror by then.
         Result result = new Result();
         Path privateStore = PrivateData.store(root);
@@ -999,7 +999,7 @@ public final class MirrorSync {
     }
 
     /**
-     * The mirror's snapshot files (its private part's too) compared byte for byte with the
+     * The mirror's snapshot files (its private section's too) compared byte for byte with the
      * store's, each one both have and a sync takes as the same (size and time): those differ
      * only by damage on one side. Whichever side still reads cleanly wins: a mirror's file
      * that does not is replaced by the store's that does; a store's that does not is

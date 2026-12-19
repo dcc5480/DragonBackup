@@ -113,7 +113,7 @@ def test_validation_leaves_out_what_edits_changed(tmp_path):
     writer.finalize()
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode != 0
 
-    # The player's file is in the private part (by default), which records its own edits.
+    # The player's file is in the private section (by default), which records its own edits.
     for part, edit in ((store, {'chunks': {'region/r.1.0.mca': ['0,0']}}),
                        (store / 'private' / 'store', {'files': [f'playerdata/{UUID}.dat']})):
         main_path = next((part / 'snapshots').glob('*_0.json'))

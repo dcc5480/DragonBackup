@@ -26,10 +26,10 @@ import java.util.TreeSet;
  * An edit that was cut short (the computer stopped, the command was killed): delete, remove,
  * rewrite, move-private, move-main or apply-private-rules. private/unfinished-edit.json, on
  * the disk for good before the edit changes anything, and deleted once it is done, in both
- * parts of the store. Cut short, the store is consistent and every snapshot it lists
+ * sections of the store. Cut short, the store is consistent and every snapshot it lists
  * restores, but the edit is half done: what it was to erase may still be there (a removed
  * file's versions, a deleted snapshot's rows and payloads, a moved path's versions in the
- * part it left), or what it rewrote not yet named in the snapshots' notes. So the next
+ * section it left), or what it rewrote not yet named in the snapshots' notes. So the next
  * backup, and the next edit, finish it first, as it was asked (the same snapshots, patterns,
  * rules or replacement), whether or not anyone noticed it stopped. A rewrite also records
  * its random seed, so the random names it makes are the same when finished, and once its
@@ -202,7 +202,7 @@ public final class UnfinishedEdit {
         Files.deleteIfExists(path(store.root));
     }
 
-    /** Whether edits of this store are recorded: a store's, not its private part's (its store's record covers both). */
+    /** Whether edits of this store are recorded: a store's, not its private section's (its store's record covers both). */
     static boolean recorded(BackupStore store) {
         return !PrivateData.isPrivateStore(store.root);
     }
@@ -234,11 +234,11 @@ public final class UnfinishedEdit {
         } else if (REWRITE.equals(edit.get("command"))) {
             StoreRewriter.of(store, edit, threads()).rewriteAll(false);
         } else if (MOVE_PRIVATE.equals(edit.get("command")) || MOVE_MAIN.equals(edit.get("command"))) {
-            PartMover mover = new PartMover(store, MOVE_PRIVATE.equals(edit.get("command")), paths(edit), text(edit, "note"), compact, threads());
+            SectionMover mover = new SectionMover(store, MOVE_PRIVATE.equals(edit.get("command")), paths(edit), text(edit, "note"), compact, threads());
             mover.leaveCopies = flag(edit, "leave_copies");
             mover.moveHoldingLock(false);
         } else if (APPLY_RULES.equals(edit.get("command"))) {
-            PartMover.applyRulesHoldingLock(store, rules(edit), text(edit, "note"), compact, threads(), flag(edit, "leave_copies"), false,
+            SectionMover.applyRulesHoldingLock(store, rules(edit), text(edit, "note"), compact, threads(), flag(edit, "leave_copies"), false,
                     EditProgress.NONE);
         } else {
             throw new IOException("An edit this version cannot finish was cut short (" + edit.get("command") + ", in " + path(store.root)

@@ -26,28 +26,28 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 
 /**
- * Moves files and region files between a store's two parts (move-private, move-main), in
- * every snapshot that holds them: for paths that belonged in the private part but were
+ * Moves files and region files between a store's two sections (move-private, move-main), in
+ * every snapshot that holds them: for paths that belonged in the private section but were
  * backed up in the store itself, or the other way round.
  *
- * <p>Both parts number a version by the snapshot that stored it, and a snapshot keeps a path
- * in one part only, so a path's stored versions move as they are, numbers, diffs and all
+ * <p>Both sections number a version by the snapshot that stored it, and a snapshot keeps a path
+ * in one section only, so a path's stored versions move as they are, numbers, diffs and all
  * (BackupStore.copyRowsFrom): chains stay as long as they were, and nothing is computed
  * again. Only a version stored as a reference to another path that stays behind (the same
  * content, a renamed log's added lines) is stored whole instead. Then each snapshot's entry
- * moves: a main snapshot sharing an earlier one's private part (a chunk range backup) gets
+ * moves: a main snapshot sharing an earlier one's private section (a chunk range backup) gets
  * its own, a copy of that one. The moved versions are checked where they now are; only
- * then do the source part's snapshots stop naming them, and its versions go as they do
+ * then do the source section's snapshots stop naming them, and its versions go as they do
  * for remove (StoreEditor, Collector).
  *
- * <p>Interrupted, the store stays consistent (at worst a path is in both parts, with the same
+ * <p>Interrupted, the store stays consistent (at worst a path is in both sections, with the same
  * content), and moving again finishes the job; the move is recorded until it is done
  * (UnfinishedEdit), so the next backup or edit finishes it even if nobody runs it again,
- * erasing what it left in the part it moved from. The store's write lock keeps backups out.
+ * erasing what it left in the section it moved from. The store's write lock keeps backups out.
  * Later backups put a path where the rules say: change the rules too, or the next backup
- * stores it in the old part again.
+ * stores it in the old section again.
  */
-public final class PartMover {
+public final class SectionMover {
     public static final class Result {
         /** Paths moved, by snapshot. */
         public final Map<Integer, List<String>> moved = new TreeMap<>();
@@ -108,20 +108,20 @@ public final class PartMover {
             super(message);
         }
     }
-    /** Finishing a move cut short: what it left in the part it moved from goes, even with nothing more to move. */
+    /** Finishing a move cut short: what it left in the section it moved from goes, even with nothing more to move. */
     private boolean finishing;
 
     /**
-     * @param store     the store (its main part)
-     * @param toPrivate move into the private part (else into the store itself)
-     * @param compact   rebuild the part moved from afterwards if the disk has room (EditFinish)
+     * @param store     the store (its main section)
+     * @param toPrivate move into the private section (else into the store itself)
+     * @param compact   rebuild the section moved from afterwards if the disk has room (EditFinish)
      */
-    public PartMover(BackupStore store, boolean toPrivate, List<String> patterns, String note, boolean compact, int threads) {
+    public SectionMover(BackupStore store, boolean toPrivate, List<String> patterns, String note, boolean compact, int threads) {
         this(store, toPrivate, ScanPolicy.compilePatterns(patterns)::excludes, patterns, note, compact, threads);
     }
 
     /** Moves the paths selects accepts (keys as in the manifests): apply-private-rules' choice. */
-    public PartMover(BackupStore store, boolean toPrivate, Predicate<String> selects, List<String> patterns, String note, boolean compact,
+    public SectionMover(BackupStore store, boolean toPrivate, Predicate<String> selects, List<String> patterns, String note, boolean compact,
                      int threads) {
         this.store = store;
         this.toPrivate = toPrivate;
@@ -133,10 +133,10 @@ public final class PartMover {
     }
 
     /**
-     * Which part apply-private-rules puts each stored path in: the latest snapshot's recorded
+     * Which section apply-private-rules puts each stored path in: the latest snapshot's recorded
      * rules (lastBackup; Manifests.POLICY_RULES_KEY, per folder for a snapshot of several), or
      * else the defaults for the store's kind; then each rule file's lines, then privately as
-     * "?" rules, in that order, so later ones win. True: the private part.
+     * "?" rules, in that order, so later ones win. True: the private section.
      */
     public static Predicate<String> privateRules(BackupStore store, boolean lastBackup, List<Path> files, List<String> privately)
             throws IOException {
@@ -189,7 +189,7 @@ public final class PartMover {
         return resolved;
     }
 
-    /** Which part each stored path goes in by rule lines (privateRuleLines): true, the private part. */
+    /** Which section each stored path goes in by rule lines (privateRuleLines): true, the private section. */
     public static Predicate<String> privateRules(Map<String, List<String>> lines) {
         if (lines.isEmpty()) {
             return key -> false;
@@ -210,8 +210,8 @@ public final class PartMover {
     }
 
     /**
-     * apply-private-rules: every stored path goes to the part the rules (privateRuleLines)
-     * choose, in every snapshot: into the private part first (refused, before anything
+     * apply-private-rules: every stored path goes to the section the rules (privateRuleLines)
+     * choose, in every snapshot: into the private section first (refused, before anything
      * changes, if copies would stay behind, unless leaveCopies), then out of it, both under
      * the store's write lock. Returns both moves' results.
      */
@@ -259,7 +259,7 @@ public final class PartMover {
         }
         Predicate<String> isPrivate = privateRules(rules);
         List<String> none = java.util.Collections.emptyList();
-        PartMover in = new PartMover(store, true, isPrivate, none, note, compact, threads);
+        SectionMover in = new SectionMover(store, true, isPrivate, none, note, compact, threads);
         in.leaveCopies = leaveCopies;
         in.progress = progress;
         in.ownRecord = false;
@@ -276,7 +276,7 @@ public final class PartMover {
         if (finished != null) {
             into.warnings.add(0, finished);
         }
-        PartMover out = new PartMover(store, false, isPrivate.negate(), none, note, compact, threads);
+        SectionMover out = new SectionMover(store, false, isPrivate.negate(), none, note, compact, threads);
         out.progress = progress;
         out.ownRecord = false;
         out.finishing = finishing;
@@ -288,11 +288,11 @@ public final class PartMover {
     }
 
     private String target() {
-        return toPrivate ? "the private part" : "the store itself";
+        return toPrivate ? "the private section" : "the store itself";
     }
 
     private String source() {
-        return toPrivate ? "the store itself" : "the private part";
+        return toPrivate ? "the store itself" : "the private section";
     }
 
     public Result move(boolean dryRun) throws IOException {
@@ -359,7 +359,7 @@ public final class PartMover {
         }
         if (!Files.isDirectory(privatePath)) {
             if (!parts.isEmpty()) {
-                throw new Refused("The snapshots name private parts, but the store's (" + PrivateData.DIR + "/store) is missing,"
+                throw new Refused("The snapshots name private sections, but the store's (" + PrivateData.DIR + "/store) is missing,"
                         + " as when it was copied without " + PrivateData.DIR + "/: nothing was moved");
             }
             if (!toPrivate) {
@@ -375,7 +375,7 @@ public final class PartMover {
         result.sizeBefore = EditFinish.storeSize(store);
         try (BackupStore priv = PrivateData.open(store); Closeable privateLock = priv.writeLock(false)) {
             if (privateLock == null) {
-                throw new Refused("Another edit is writing to the store's private part: move once it is done");
+                throw new Refused("Another edit is writing to the store's private section: move once it is done");
             }
             result.sizeBefore += EditFinish.storeSize(priv);
             moveLocked(priv, manifests, parts, dryRun, result);
@@ -414,7 +414,7 @@ public final class PartMover {
         }
         if (!toPrivate) {
             for (String c : result.copiesLeft) {
-                Log.warning("Staying in the private part: " + c);
+                Log.warning("Staying in the private section: " + c);
             }
         } else if (!result.copiesLeft.isEmpty() && !leaveCopies) {
             for (String c : result.copiesLeft) {
@@ -449,7 +449,7 @@ public final class PartMover {
         }
         target.flush();
 
-        // 2. The snapshots there name them: in the private part, the one each snapshot names
+        // 2. The snapshots there name them: in the private section, the one each snapshot names
         // (its own, or one it goes on sharing), or one made for it.
         Set<Integer> changed = new TreeSet<>(plan.keySet());
         Set<Integer> made = new TreeSet<>();
@@ -502,7 +502,7 @@ public final class PartMover {
         } finally {
             verifier.close();
         }
-        // A snapshot that shared another's private part names its own from now on.
+        // A snapshot that shared another's private section names its own from now on.
         for (int v : made) {
             Map<String, Object> main = Manifests.loadMain(store, v);
             @SuppressWarnings("unchecked")
@@ -512,7 +512,7 @@ public final class PartMover {
             Manifests.writeMain(store, manifests.get(v), main);
         }
 
-        // 4. Out of the part they were in, as remove does it.
+        // 4. Out of the section they were in, as remove does it.
         StoreEditor editor = new StoreEditor(source, moving, patternList, source.manifestFiles().keySet(), note, compact);
         editor.action = "moved";
         editor.noteDetails.put("to", toPrivate ? "private" : "main");
@@ -585,7 +585,7 @@ public final class PartMover {
             byte[] data = (byte[]) raw[0];
             String other = null;
             if ((int) raw[1] == FileEncoding.JAR) {
-                // Its entries are in the other part's groups: stored whole where it is now.
+                // Its entries are in the other section's groups: stored whole where it is now.
                 if (LargeFiles.isLargeVersion(source, key, version, source.getFile(key, version))) {
                     LargeFiles.PartWriter parts = new LargeFiles.PartWriter(target);
                     byte[] keys;
@@ -700,7 +700,7 @@ public final class PartMover {
     }
 
     /**
-     * Whether a snapshot sharing an earlier one's private part may go on sharing it: that
+     * Whether a snapshot sharing an earlier one's private section may go on sharing it: that
      * snapshot is the earlier one's own, and gains exactly the entries this one moves (a
      * chunk range backup lists the files and untouched region files of the snapshot it is
      * based on), so it will hold what this one lists.
@@ -716,7 +716,7 @@ public final class PartMover {
     }
 
     /**
-     * Versions of paths staying in the part moved from that hold what is moving: the same
+     * Versions of paths staying in the section moved from that hold what is moving: the same
      * content (also stored as its own copy), or an append diff on a moving version (a log
      * renamed with lines added), or what a moving version is built on that way. Files only;
      * region files are not compared chunk by chunk. Empty files do not count.
@@ -759,7 +759,7 @@ public final class PartMover {
 
     /**
      * A file's entry where it moves: the moved one, unless only it is a removal marker (a path
-     * kept in the other part from that snapshot on); the same entry in both (an interrupted
+     * kept in the other section from that snapshot on); the same entry in both (an interrupted
      * move) is fine, two different ones are not.
      */
     private static Object mergeFile(int snapshot, String key, Object here, Object moved) throws IOException {
@@ -769,7 +769,7 @@ public final class PartMover {
         if (!live(moved) || Manifests.jsonEquals(here, moved)) {
             return here;
         }
-        throw new IOException("Snapshot " + snapshot + " holds " + key + " in both parts, with different versions: nothing more was moved");
+        throw new IOException("Snapshot " + snapshot + " holds " + key + " in both sections, with different versions: nothing more was moved");
     }
 
     private static boolean live(Object fileEntry) {
@@ -788,7 +788,7 @@ public final class PartMover {
         boolean hereLive = holdsChunks(h);
         boolean movedLive = holdsChunks(m);
         if (hereLive && movedLive && !Manifests.jsonEquals(h, m)) {
-            throw new IOException("Snapshot " + snapshot + " holds region file " + key + " in both parts: nothing more was moved");
+            throw new IOException("Snapshot " + snapshot + " holds region file " + key + " in both sections: nothing more was moved");
         }
         Map<String, Object> kept = hereLive ? h : m;
         Map<String, Object> other = hereLive ? m : h;

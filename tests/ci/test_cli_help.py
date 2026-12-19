@@ -159,7 +159,7 @@ def test_reading_an_older_store_changes_nothing(tmp_path):
     import shutil
     import sqlite3
     store = _small_store(tmp_path)
-    shutil.rmtree(store / 'private')  # a copy without its private part
+    shutil.rmtree(store / 'private')  # a copy without its private section
     conn = sqlite3.connect(store / 'store.db')
     conn.execute('DROP TABLE jar_groups')  # as format 12 had it
     conn.execute("UPDATE store_meta SET value = '12' WHERE key = 'format_version'")

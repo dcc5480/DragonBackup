@@ -54,7 +54,7 @@ See [who can use it](guide.md#who-can-use-it) for what each level allows.
 | `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft operator level that gives each Dragon Backup level, 0 to 4. `-1` or `5` means no operator level reaches that level (nor those above it), so only `/dragonbackup op` gives it. Not used in singleplayer. |
 | `lanGuestLevel` | `0` | The level of players who join a singleplayer world opened to LAN with cheats allowed (`-1`: none). Without cheats they have none. |
 | `notifyOpsOnly` | `true` | Send backup messages only to players with a Dragon Backup level; `false`: to everyone. |
-| `showInitiator` | `true` | `/dragonbackup info` names who asked for each backup. `false`: only whether it was a player, the console or the schedule. The name is recorded either way, in the backups' [private part](what-is-backed-up.md#the-private-part). |
+| `showInitiator` | `true` | `/dragonbackup info` names who asked for each backup. `false`: only whether it was a player, the console or the schedule. The name is recorded either way, in the backups' [private section](what-is-backed-up.md#the-private-section). |
 | `chunkRangeBackupLimit` | `32` | The largest area a level 1 player may back up with `start chunks`, in chunks along each side: with `32`, up to 32 by 32 chunks. `-1`: no limit. |
 | `chunkRangeRestoreLimit` | `32` | The largest area a level 3 player may restore with `restore chunks`, in chunks along each side: with `32`, up to 32 by 32 chunks. `-1`: no limit. |
 

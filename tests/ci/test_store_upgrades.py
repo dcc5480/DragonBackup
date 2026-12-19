@@ -81,8 +81,8 @@ def test_a_store_created_before_format_9_is_refused_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize('made', ['nothing', 'store_meta'])
-def test_a_private_part_a_killed_command_only_began_is_read_as_empty(tmp_path, made):
-    """A command killed while it made the private part's database (its tables are made one by
+def test_a_private_section_a_killed_command_only_began_is_read_as_empty(tmp_path, made):
+    """A command killed while it made the private section's database (its tables are made one by
     one, the format last) leaves one with no format and no rows: it is read as the empty store
     it is, not refused as one from before formats were recorded."""
     world = tmp_path / 'world'

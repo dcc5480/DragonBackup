@@ -34,9 +34,9 @@ The sections below describe what they do together.
 |---|---|
 | `cli` | `Main` parses the command line and runs each command; `Help` prints the help pages (`cli-help.txt`); `ModCommands` holds the commands the mods run (`mod-backup`, `restore` for a swap, `complete-restore-swap`, ...); `ImportCommand`, `ImportSources` and `SourceTimes` are `import` (sources, downloads and archives, ordering by save time); `Orphans` is the queue of temporary copies to delete (`orphaned-data.json`); `ProgressReporter` writes the progress file the mods read; `TerminalProgress` draws the progress line in a terminal. |
 | `snapshot` | `SnapshotCreator` makes a snapshot; `SourceScan` lists what a backup reads; `ScanPolicy` compiles the rules; `CopyIndex` is the copy index; `Chains` rebuilds versions through their diffs; `ChunkFinisher` turns stored chunks back into region-file entries; `VolatileFields` handles re-saved chunks; `LargeFiles` stores files of 64 MiB or more in parts; `JarWriter` stores jars by entries; `ChunkRange` is a chunk range; `CutOffBackups` settles backups cut off; `Manifests` reads and writes snapshot manifests; `Validator` checks a snapshot against its source; `Verifier` checks a store on its own; `Restorer` restores a snapshot; `ChunkRestorer` restores chunks into a live world; `Preserve` carries what persists into a restored folder. |
-| `store` | `BackupStore` is the database; `FileEncoding` the ways a file version is kept; `ByteDiff`, `JarLayout` and `JarGroups` are jars by entries; `PrivateData` is the private part; `PortableNames` checks names for Windows; `MirrorSync` syncs mirrors; `StoreRecovery` is `recover`; `StoreSize` measures a store. |
+| `store` | `BackupStore` is the database; `FileEncoding` the ways a file version is kept; `ByteDiff`, `JarLayout` and `JarGroups` are jars by entries; `PrivateData` is the private section; `PortableNames` checks names for Windows; `MirrorSync` syncs mirrors; `StoreRecovery` is `recover`; `StoreSize` measures a store. |
 | `diff` | `DiffEngine` computes NBT diffs and `DiffApply` applies them; `ChunkDiffs` makes chunk and NBT file diffs and checks each by replaying it; `Diff` and `Op` are a diff and one operation; `Level2` is the block palette canonicalization; `DiffCodec`, `DiffDictionaries` and `MsgPack` encode diffs; `PyRepr` gives a float the text form the diff engine matches values by (see [chunk_diff.md](chunk_diff.md)). |
-| `edit` | `StoreEditor` is `remove`; `SnapshotDeleter` is `delete`; `StoreRewriter` is `rewrite`; `StoreSearch` and `ZipEntries` are `find` (and `rewrite`'s search); `Replacement` is what `rewrite` replaces a UUID with; `PartMover` moves paths between the parts; `PayloadEdits` rewrites payloads in a safe order; `Collector` deletes versions no snapshot names; `LongSet` is its compact set; `EditFinish` erases and compacts at the end of an edit; `EditProgress` is an edit's progress. |
+| `edit` | `StoreEditor` is `remove`; `SnapshotDeleter` is `delete`; `StoreRewriter` is `rewrite`; `StoreSearch` and `ZipEntries` are `find` (and `rewrite`'s search); `Replacement` is what `rewrite` replaces a UUID with; `SectionMover` moves paths between the sections; `PayloadEdits` rewrites payloads in a safe order; `Collector` deletes versions no snapshot names; `LongSet` is its compact set; `EditFinish` erases and compacts at the end of an edit; `EditProgress` is an edit's progress. |
 | `io` | `RegionFile` reads region files and `RegionWriter` writes them; `Compression` reproduces Minecraft's compressed bytes; `Lz4Block` is lz4-java's LZ4 stream format; `zlib/` holds `ExactDeflate`, a pure-Java deflate that writes standard zlib's bytes (`Deflate`, `Tree`, `StaticTree` and `ZStream` are from JZlib), and `DeflateSpeed`, which measures it. |
 | `nbt` | `Nbt` reads and writes NBT byte for byte; `NbtList`, `RawString` and `UntypedInt` are the values that need more than a Java type to write back exactly; `NbtCopy` copies trees. |
 | `hash` | `XXHash`: XXH32, XXH64 and XXH3-64 in pure Java. |
@@ -91,7 +91,7 @@ New stores use 64 KiB SQLite pages instead of SQLite's default 4 KiB. Most store
 are a few KiB, and with 4 KiB pages many of them straddle pages and leave them part
 empty. Chunk rows are appended in rowid order, so large pages pack them densely; only the
 small primary-key index takes scattered inserts. The cost is about 0.5 MB once per store.
-A store's page size is fixed when it is created. The private part uses 4 KiB pages
+A store's page size is fixed when it is created. The private section uses 4 KiB pages
 (`BackupStore.PRIVATE_PAGE_SIZE`): it holds files, and with 64 KiB pages its empty tables
 alone took 1.2 MB. Measurements: [Page size](#page-size-measured).
 
@@ -112,12 +112,12 @@ The store format is 13 (`BackupStore.STORE_FORMAT_VERSION`); `--version` prints 
   format lacks.
 
 A new format number makes older engines refuse a store they would restore wrongly
-(without its private part, its links, its times or its jars).
+(without its private section, its links, its times or its jars).
 
 ### Identity and the write lock
 
 Each store records a random identity in `store_meta` (`store_id`) when it is made or first
-written to. A private part takes its store's when first opened through
+written to. A private section takes its store's when first opened through
 `PrivateData.open` or `openReadOnly`, which every reader and writer uses, and one with
 another identity is refused: otherwise a store made again beside an old `private/` folder
 would take the old private snapshots for ones a failed backup left.
@@ -208,7 +208,7 @@ file (each chunk's version) and file (its version) the snapshot holds (`Manifest
 - **File entries.** `{"ref": version, "mtime": time}`, plus `"attrs"`, `"sample"`,
   `"reread"`, `"read_in"`, `"read_always"` where they apply.
 - **`empty_dirs`** lists the folders with nothing backed up in them (empty, or holding
-  only what the rules leave out), so a restore makes them again. Each part lists its own,
+  only what the rules leave out), so a restore makes them again. Each section lists its own,
   and a chunk range backup keeps the previous snapshot's list. A folder the rules leave
   out is never listed.
 
@@ -253,14 +253,14 @@ adds `"paths_removed"`, how many files and region files the snapshot lost, but n
 names, which may be what was private. `"rewritten"` (`rewrite`) adds `"files": [path, ...]`
 and `"chunks": {region: ["x,z", ...]}`, the changed versions the snapshot names (renamed
 files under their new names); validating such a snapshot against the world it came from
-leaves those out and counts them as edited. `"moved"` records a move between the parts
-(`"to"`, and `"from"` on the other part).
+leaves those out and counts them as edited. `"moved"` records a move between the sections
+(`"to"`, and `"from"` on the other section).
 
 ## Backing up
 
 A backup (`SnapshotCreator`) scans the source once (`SourceScan`), applying the rules
 (`ScanPolicy`, [what-is-backed-up.md](what-is-backed-up.md)), and splits what it found into
-the private part and the rest (`SourceScan.split`). It takes the private part first, then
+the private section and the rest (`SourceScan.split`). It takes the private section first, then
 the rest. Workers handle each region file and file; the writer stores the results and the
 payload, then the manifest.
 
@@ -581,7 +581,7 @@ for each other rather than run out of memory.
 
 **Editing.** Deleting or rewriting versions removes groups no jar needs any more, and in a
 group some of whose entries are still needed, overwrites the others' bytes with zeros, so
-what was deleted does not stay in the store. A jar moved to the other part is stored whole
+what was deleted does not stay in the store. A jar moved to the other section is stored whole
 there. A backup writes a jar's row only after its groups, so one cut off leaves no row
 naming a group that is not there; groups it did write are used by the next backup.
 
@@ -688,8 +688,8 @@ restore, so a store from someone else cannot set others. The list holds
 data): type, creator and the alias flag. They are read and set with `/usr/bin/xattr`
 (Java's attribute view on macOS sees only names under `user.`), a call only aliases cost.
 A macOS alias holds its target's full path (often with the account's name), so files
-starting as bookmark data do are backed up in the private part, whatever the rules say: on
-macOS, a backup reads the first bytes of each small file the rules keep in the main part,
+starting as bookmark data do are backed up in the private section, whatever the rules say: on
+macOS, a backup reads the first bytes of each small file the rules keep in the main section,
 except those the previous snapshot listed there as they are (`SnapshotCreator.aliases`).
 
 ### Symbolic links
@@ -725,14 +725,14 @@ entry, so deleting a folder never deletes what a junction in it leads to.
 
 Restoring links: [Links on restore](#links-on-restore).
 
-### The private part
+### The private section
 
 Paths a rule marks private (`?pattern`, `--private`; by default logs anywhere, a world's
 player files, advancements and statistics, and the game folder's crash reports, lists of
 players, server list and screenshots: `ScanPolicy.DEFAULT_*_PATTERNS`) are backed up in
 `<store>/private/store`, a store of its own in the same format
-([what-is-backed-up.md](what-is-backed-up.md#the-private-part)). The backup takes the
-private part first, as a snapshot of the private store under the number the snapshot
+([what-is-backed-up.md](what-is-backed-up.md#the-private-section)). The backup takes the
+private section first, as a snapshot of the private store under the number the snapshot
 itself then gets (`SnapshotCreator.backUpPrivateFiles`); the snapshot leaves those paths
 out and names the private one in its metadata (`private_snapshot`). Private files are
 diffed against their own earlier versions as usual. A private snapshot under that number
@@ -741,21 +741,21 @@ already (left by a backup that failed after taking it) is deleted first.
 Restores (`Restorer`), `verify` (`Verifier`), the check after each backup (`Validator`),
 `delete` (which also deletes private snapshots no snapshot names), `remove` and `rewrite`
 (with the same replacement in both, so each random one is the same) cover both stores;
-`find` marks what it finds in the private part. Without `private/store` a restore restores
+`find` marks what it finds in the private section. Without `private/store` a restore restores
 the rest and warns, and `verify` notes that private files were not checked.
 
 A world snapshot of several folders (Bukkit's `<level>_nether` and so on) splits each
 folder's paths by that folder's rules. Imports split like backups. A chunk range backup
-keeps the previous snapshot's private part: it names that same private snapshot (they are
+keeps the previous snapshot's private section: it names that same private snapshot (they are
 shared, and `delete` keeps one while any snapshot names it), unless the range touches a
 private region file; then the private store takes a chunk range backup of its own, based on
-that private snapshot. Each region file stays in the part that held it, and the rules place
+that private snapshot. Each region file stays in the section that held it, and the rules place
 only new ones, so a rule changed since the last whole backup cannot split a region file's
-chunks between the parts. `restore-chunks` reads each region file from the part that lists
-it (`ChunkRestorer.Parts`); with the private part missing, it refuses a region folder the
-main part has no files in, instead of removing its chunks.
+chunks between the sections. `restore-chunks` reads each region file from the section that lists
+it (`ChunkRestorer.Parts`); with the private section missing, it refuses a region folder the
+main section has no files in, instead of removing its chunks.
 
-Rules: the last `?` or `!?` rule that matches decides which part a path goes to; ignore
+Rules: the last `?` or `!?` rule that matches decides which section a path goes to; ignore
 rules leave that as it is, and a `?` rule also takes a path back, so `?p` then `p` then
 `!p` backs `p` up privately. `?!` is refused. Restore rules ignore `?` rules
 (`Compiled.withoutPrivate`). A scan skips a left-out folder without looking inside only
@@ -854,7 +854,7 @@ next backup finds it, and if no snapshot has that number (`CutOffBackups.settle`
   with each chunk, file, timestamp table and re-saved row the backup wrote in place (a
   region file it wrote anything of loses its whole-file hash, size, time and sample), as a
   chunk range backup is built. What it had not reached is listed as before, and what it
-  would have marked removed is not known, so nothing is. Its private part is the one taken
+  would have marked removed is not known, so nothing is. Its private section is the one taken
   under its number if the cut came after it, else the one before's. The metadata says
   `"partial": {"reason": "cut-off backup", "name", "chunks_written", "files_written",
   "listed_as_before_from"}`; restores refuse it unless `--allow-partial`.
@@ -873,7 +873,7 @@ snapshot without a manifest (`missingSnapshots`) was not deleted by Dragon Backu
 by hand, lost, or left behind in a copy. Its rows are still there, and only it may name
 some of them, so:
 
-- every editing command refuses to begin (`EditGuard`, in both parts), as each erases what
+- every editing command refuses to begin (`EditGuard`, in both sections), as each erases what
   no snapshot names, and `PayloadEdits.dropUnnamed` deletes no payload (its payload is
   unnamed too);
 - a backup goes on, with a warning (in chat too), finishes no edit cut short meanwhile, never
@@ -885,8 +885,8 @@ some of them, so:
 - every command on the store warns (`Main.noteMissingSnapshots`).
 
 `delete` given its number (or `all`) gives it up: it is released and what only it named
-erased, with the private part's missing one of that number (`SnapshotDeleter.forget`).
-`recover --missing-snapshots` (`SnapshotRebuild`) rebuilds them instead, the private part's
+erased, with the private section's missing one of that number (`SnapshotDeleter.forget`).
+`recover --missing-snapshots` (`SnapshotRebuild`) rebuilds them instead, the private section's
 first, oldest first: around its payload if that is still there and reads (the newest of
 those named for its number: `<time>_<n>.payload.json.gz`, or an edit's `.edited-` one),
 which lists everything it held, so it restores exactly, with what does not change between
@@ -1040,7 +1040,7 @@ overwritten (`secure_delete`), free pages given back, and the store compacted un
 `remove` (`StoreEditor`) and `delete` (`SnapshotDeleter`) work in an order that leaves a
 consistent store at every step, so an interrupted run is finished by running it again. Each
 editing command is recorded first (`UnfinishedEdit`: `private/unfinished-edit.json`,
-written whole and on the disk for good before anything changes, deleted when both parts
+written whole and on the disk for good before anything changes, deleted when both sections
 are done; in `private/`, as patterns and texts may name a player): what was asked (the
 snapshots, patterns, `rewrite`'s texts and options, `apply-private-rules`' rules as lines,
 read from the rule files at the start), so it is finished even if nobody runs it again: the
@@ -1103,7 +1103,7 @@ previous snapshot is the latest one there is. Cut short after the manifests went
 snapshots are gone but not what only they named: `delete` takes a number below the next
 one whose snapshot is gone as such a run to finish (`deleteSelection`), and erases what no
 snapshot names, up to the last number a snapshot took (rows above it are a failed backup's,
-which the next takes over), the private part's too. Each run also deletes the payload files
+which the next takes over), the private section's too. Each run also deletes the payload files
 no manifest names (`PayloadEdits.dropUnnamed`), as every edit's end does. Finishing a delete
 whose snapshots were already gone, a remaining snapshot whose payload was a delta based on a
 deleted one's keeps it as its base (a run that went through gives it a payload of its own).
@@ -1131,7 +1131,7 @@ taking the entry over), with the edit notes. Deleted and replaced bytes are over
 with `remove`. A player's UUID is replaced in each form the search finds it (`Replacement`:
 text with or without dashes, and each form NBT keeps a UUID in).
 
-The rows (chunks, files, renames) are stored again in one transaction per part
+The rows (chunks, files, renames) are stored again in one transaction per section
 (`BackupStore.holdCommits`; undone on a failure, `abandonHeld`): a version's diff is only
 right with the base it was computed against, so none may be committed without the rest.
 Just before the commit, what changed (chunk and file versions, renames) goes into the
@@ -1140,7 +1140,7 @@ record (`changed_main`, `changed_private`), and the edit notes take the record's
 not yet rewritten, adds what the record says an earlier run changed, renames what is not
 renamed yet, deletes the large-file parts no version names (an earlier run's replaced
 ones), and writes the notes, replacing a note of the same time and action, so each
-snapshot is noted once. The private part is rewritten under the store's write lock too.
+snapshot is noted once. The private section is rewritten under the store's write lock too.
 Random replacements (`--random`) are drawn from a 32-byte seed the record keeps: each
 match's text from HMAC-SHA256 of the match under the seed (bytes past the last whole
 multiple of 26 or 10 drawn again), a random UUID likewise, so the same match gets the same
@@ -1156,36 +1156,36 @@ deflated, as a stored entry needs its checksum before its bytes). A rewritten zi
 region file keeps its entries, their order, times and methods (a region file gets fresh
 sectors).
 
-### Moving between the parts
+### Moving between the sections
 
-`move-private` and `move-main` (`PartMover`) move paths between the store itself and its
-private part in every snapshot. Both parts number a version by the snapshot that stored it
-(a private snapshot takes its snapshot's number), and a snapshot keeps a path in one part
-only, so a path's versions in the two parts never share a number: its rows move as they
+`move-private` and `move-main` (`SectionMover`) move paths between the store itself and its
+private section in every snapshot. Both sections number a version by the snapshot that stored it
+(a private snapshot takes its snapshot's number), and a snapshot keeps a path in one section
+only, so a path's versions in the two sections never share a number: its rows move as they
 are (`BackupStore.copyRowsFrom`: files with the large-file parts they name, region files
 with their chunks, timestamp tables and re-saved values), diffs and chains unchanged, and
-nothing is computed or checked again. Where a path's history alternates between the parts
+nothing is computed or checked again. Where a path's history alternates between the sections
 (the rules changed), its versions from both end up side by side in one, each still built on
 its own base. The one exception is a moved version stored as a reference to another path
 that stays behind (`SAME_AS`; a renamed log's append diff): it is stored whole where it
-goes. Versions that stay and refer to a moved one are the source part's to settle, as
+goes. Versions that stay and refer to a moved one are the source section's to settle, as
 `remove` does.
 
 The order keeps the store consistent at every step: the rows are copied (one transaction
 per path; a row already there must be the same, as an interrupted move leaves it); the
-target part's snapshots name them (a main snapshot that had no private part, or shared an
+target section's snapshots name them (a main snapshot that had no private section, or shared an
 earlier one's, gets a private snapshot under its own number, starting as a copy of the
 shared one; payload rewrites as for `remove`, merging each entry: a live entry wins over a
-removal marker, and the same entry in both parts is fine); the moved entries are checked
+removal marker, and the same entry in both sections is fine); the moved entries are checked
 deep where they now are (`Verifier.verifyPaths`); a main snapshot with a new private
-snapshot is made to name it; and only then does the source part lose the paths, through
+snapshot is made to name it; and only then does the source section lose the paths, through
 `StoreEditor` and `Collector` with the edit note `"moved"`. Interrupted anywhere, a path is
-at worst in both parts with the same content, which restores the same, and moving again
-finishes. Finishing a move cut short after the source part's snapshots stopped naming the
-paths, there is nothing left to move, and what is left of them in the source part is
+at worst in both sections with the same content, which restores the same, and moving again
+finishes. Finishing a move cut short after the source section's snapshots stopped naming the
+paths, there is nothing left to move, and what is left of them in the source section is
 erased as `remove` erases (`finishing`).
 
-A snapshot sharing an earlier one's private part (a chunk range backup names its base's)
+A snapshot sharing an earlier one's private section (a chunk range backup names its base's)
 goes on sharing it when the entries it moves are exactly those the earlier snapshot moves
 into it (`sameAsShared`). Otherwise it gets a private snapshot of its own, starting as a
 copy of the shared one's listing.
@@ -1195,16 +1195,16 @@ the store itself hold what moves (`copiesLeftBehind`): stored references either 
 (`BackupStore.crossFileReferences`), and versions with the same content hash as a moving
 version, in one pass over the files table. Empty files do not count; region files are not
 compared. `--leave-copies` moves anyway; a moved version stored on a path that stays is
-then stored as a reference to the same content in the target part where there is one
+then stored as a reference to the same content in the target section where there is one
 (`findSameContent`), else whole. `move-main` runs the same check the other way and only
 reports what it finds (`Result.copiesLeft`).
 
 `apply-private-rules` decides each path by `Compiled.isPrivate` of the rules
-`PartMover.privateRuleLines` assembles: the latest snapshot's recorded rules
+`SectionMover.privateRuleLines` assembles: the latest snapshot's recorded rules
 (`Manifests.POLICY_RULES_KEY`: every backup records `ScanPolicy.rules`, the deduplicated
 list it compiled, in its private data, per folder for a snapshot of several folders) or
 this version's defaults, then rule files, then `--private` patterns as `?` rules. These
-lines are what its record keeps. It runs the move into the private part first, then the
+lines are what its record keeps. It runs the move into the private section first, then the
 one out of it, both under one hold of the write lock and one record.
 
 ## Mirrors
@@ -1216,7 +1216,7 @@ store up to date (`MirrorSync`): `DIR/<store folder name>`, and the environment 
 environment store leads to the mirrored one. A mirror is a store: its tables, rows and
 snapshot files are the store's, its `store_meta` too (the same `store_id`) with
 `mirror_of` (whose mirror it is) and `mirror_state` (what the last sync to finish reached).
-The private part (`private/store`) is synced as a store of its own, with
+The private section (`private/store`) is synced as a store of its own, with
 `private/snapshots`. Last come the logs (the files of `private/logs`, and of the mods'
 status files under `notify/` those of runs that failed, which the mods keep for good, not
 those of runs that succeeded nor progress files), for troubleshooting if the store is lost,
@@ -1271,7 +1271,7 @@ meanwhile is seen by the next sync. A store on a network drive, which keeps the 
 journal, cannot commit while a sync reads it: there a backup waits for a running sync.
 
 **Order.** A folder that is not this store's mirror is refused before anything is written.
-The private part first (a main snapshot names its private one), then the store: rows copied
+The private section first (a main snapshot names its private one), then the store: rows copied
 (committed in batches), then new and changed snapshot files, payloads and private values
 before the manifests that list the snapshots (each written beside its place and moved into
 it; a file is the same if its size and modification time are, as a copy takes its
@@ -1302,7 +1302,7 @@ also its `recovered_mark`: then they are rows the store lost, and the mirror kee
 it is checked once every N syncs in pieces, as the rolling read reads a world's files again
 an Nth at each backup; however long since the last sync, a slice is the same size. Two
 cursors go through it, kept in the mirror's `mirror_check`: the stored data and the private
-part's. Each slice (`RollingCheck`) takes whole region files and files in path order, the
+section's. Each slice (`RollingCheck`) takes whole region files and files in path order, the
 mirror's and the store's together, until their stored bytes (`BackupStore.storedBytes`: a
 region's rows, a file's versions with a large file's parts and a jar's share of its jar
 groups, each once) reach an Nth of the database's used bytes. For each, every stored version
@@ -1445,6 +1445,8 @@ machine.
 | Unreadable (skipped) | 112 zips cut off while they were copied: 4 archives, each in many copies |
 | Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before |
 | World store | 6.9 GiB (1.7 million stored chunk versions) |
+| World and environment stores together | 7.6 GiB |
+| The server's rsnapshot backups of the same server folder (each unchanged file stored once, measured with `du -sch`) | 354 GiB; 350 GiB of it the world copies, which include zip backups made by a backup mod; 36 GiB for the regular world folder copies alone |
 | Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added |
 | Unchanged copies | 2.7 s each, 2-3 KiB of manifest |
 | Total time | 6 h: extracting zips 1.9 h, backups 1.6 h, validation 0.5 h, restore checks 0.6 h, `verify all --deep` 1 h |

@@ -21,7 +21,7 @@ import java.util.Map;
  * A mirror's rolling check (mod-mirror --check-every N), after each sync: an Nth of the mirror
  * checked each time, so that it is all checked once every N syncs, as the rolling read reads
  * a world's files again an Nth at each backup. Two cursors go through it, each its own Nth of
- * the pass: the stored data, and the private part's. Each slice (RollingCheck) takes whole
+ * the pass: the stored data, and the private section's. Each slice (RollingCheck) takes whole
  * region files and files, by stored bytes: every stored version rebuilt and checked against
  * its recorded hash, and the index compared with the store's, so that a version the store
  * holds is neither missing nor recorded otherwise (no manifests needed). New data is checked
@@ -89,21 +89,21 @@ final class MirrorCheck {
                     }
                 }
                 Map<String, Object> recheck = map(state.remove(RECHECK));
-                // The stored data, the main part's and the private part's.
-                for (String part : new String[]{ROWS, PRIVATE_ROWS}) {
-                    Map<String, Object> cursor = map(state.get(part));
-                    state.put(part, cursor);
-                    boolean isPrivate = part.equals(PRIVATE_ROWS);
+                // The stored data, the main section's and the private section's.
+                for (String section : new String[]{ROWS, PRIVATE_ROWS}) {
+                    Map<String, Object> cursor = map(state.get(section));
+                    state.put(section, cursor);
+                    boolean isPrivate = section.equals(PRIVATE_ROWS);
                     boolean mirrorHas = !isPrivate || Files.isDirectory(PrivateData.store(mirror));
                     boolean storeHas = !isPrivate || Files.isDirectory(PrivateData.store(store));
                     if (!mirrorHas) {
                         if (storeHas && !Boolean.TRUE.equals(cursor.get("done"))) {
-                            problems.add("private: the mirror has no private part, and the store has one");
+                            problems.add("private: the mirror has no private section, and the store has one");
                         }
                         cursor.put("done", true);
                         continue;
                     }
-                    List<String> again = strings(recheck.get(part));
+                    List<String> again = strings(recheck.get(section));
                     if (Boolean.TRUE.equals(cursor.get("done")) && again.isEmpty()) {
                         continue;
                     }
@@ -138,11 +138,11 @@ final class MirrorCheck {
                             }
                         }
                         if (!next.isEmpty()) {
-                            recheckNext.put(part, next);
+                            recheckNext.put(section, next);
                         }
                         if (firstBad == null && slice.first != null) {
                             firstBad = slice.first;
-                            // Is the store's copy sound? (No store part: it has none.)
+                            // Is the store's copy sound? (No store section: it has none.)
                             try {
                                 storeSound = sp != null && RollingCheck.problemIn(sp, firstBad) == null;
                             } catch (RuntimeException e) {

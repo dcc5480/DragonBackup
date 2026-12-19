@@ -286,7 +286,7 @@ public final class Restorer {
         if (sink == null && onlyRegions == null && onlyFiles == null) {
             restoreEmptyDirs(manifest, output, result);
         }
-        restorePrivatePart(manifest, output, onlyRegions, onlyFiles, sink, result);
+        restorePrivateSection(manifest, output, onlyRegions, onlyFiles, sink, result);
         if (sink == null && onlyRegions == null && onlyFiles == null) {
             restoreLinks(manifest, output, result);
         }
@@ -468,7 +468,7 @@ public final class Restorer {
 
     /**
      * What restoring a snapshot involves, for progress: {region files, other files, their
-     * lengths in all}, its private part's included (as {@link #restore} restores it).
+     * lengths in all}, its private section's included (as {@link #restore} restores it).
      */
     @SuppressWarnings("unchecked")
     public static long[] restoreSize(BackupStore store, Map<String, Object> manifest) throws IOException {
@@ -507,7 +507,7 @@ public final class Restorer {
 
     /**
      * The manifest of the private store's snapshot holding a snapshot's private files, or
-     * null (none, or the store has no private part).
+     * null (none, or the store has no private section).
      */
     public static Map<String, Object> privateManifest(BackupStore store, Map<String, Object> manifest) throws IOException {
         Object meta = manifest.get("metadata");
@@ -522,7 +522,7 @@ public final class Restorer {
     }
 
     /** The snapshot's private files, from the private store's snapshot it names (see SnapshotCreator.backUpPrivateFiles). */
-    private void restorePrivatePart(Map<String, Object> manifest, Path output, List<String> onlyRegions, List<String> onlyFiles,
+    private void restorePrivateSection(Map<String, Object> manifest, Path output, List<String> onlyRegions, List<String> onlyFiles,
                                     Sink sink, Result result) throws IOException {
         Object meta = manifest.get("metadata");
         Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
@@ -531,7 +531,7 @@ public final class Restorer {
         }
         Path privateStore = PrivateData.store(store.root);
         if (!Files.isDirectory(privateStore)) {
-            result.warnings.add("this snapshot's private files were not restored: the store has no private part ("
+            result.warnings.add("this snapshot's private files were not restored: the store has no private section ("
                     + PrivateData.DIR + "/store), as when it was copied without " + PrivateData.DIR + "/");
             return;
         }

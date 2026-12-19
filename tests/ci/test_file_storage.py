@@ -26,11 +26,11 @@ def _ok(proc):
     return proc
 
 
-DATABASES = ('store.db', 'private/store/store.db')  # logs are in the private part by default
+DATABASES = ('store.db', 'private/store/store.db')  # logs are in the private section by default
 
 
 def _rows(store):
-    """{(path, version): (is_diff, encoding, size, data)} of the store and its private part."""
+    """{(path, version): (is_diff, encoding, size, data)} of the store and its private section."""
     rows = {}
     for name in DATABASES:
         if (store / name).exists():
@@ -44,7 +44,7 @@ def _rows(store):
 
 
 def _db(store, path):
-    """The database holding path's versions: the store's or its private part's."""
+    """The database holding path's versions: the store's or its private section's."""
     for name in DATABASES:
         if (store / name).exists():
             conn = sqlite3.connect(store / name)

@@ -102,7 +102,7 @@ same layout:
     │                                    runs: one cut short is finished by the next backup or edit
     └── logs/
         ├── dragonbackup-<year>-<month>.log    every command run for this store (a world
-        │                                      backup's environment part logs in the world's)
+        │                                      backup logs its environment store's run here too)
         ├── lag.log                      a world store's: how the game kept up during each backup
         │                                ([lag](troubleshooting.md#lag))
         └── notify/                      what the engine tells the mod while it runs
@@ -130,7 +130,7 @@ short-lived copies go there instead of `.temp-copies/`.
 ## Mirrors
 
 Each folder in `mirrorFolders` ([mirrors](storage.md#mirrors)) keeps a complete copy of every
-store, private parts and logs included: a mirror is there to keep the backups safe, not to
+store, private sections and logs included: a mirror is there to keep the backups safe, not to
 share them (share a copy of a store without its `private/` folder instead). Of the status
 files under `private/logs/notify/`, only those of runs that failed go with it, as the store
 keeps them for good; the others stay with the store. A folder inside the game folder

@@ -52,7 +52,7 @@ def payload(store, version):
 
 
 def stored_paths(store, version):
-    """Every path a snapshot holds, in the store itself and in its private part."""
+    """Every path a snapshot holds, in the store itself and in its private section."""
     paths = set()
     part = manifest(store, version).get('metadata', {}).get('private_snapshot')
     for where, number in ((store, version), (store / 'private' / 'store', part)):
@@ -99,7 +99,7 @@ def diff_savings(store):
 
 
 def unhold(store, *versions):
-    """Takes snapshots out of the ones a store and its private part hold (store_meta
+    """Takes snapshots out of the ones a store and its private section hold (store_meta
     'snapshots', ranges as "0-5,7"), as a backup cut off before its manifest was written, or
     a delete cut short after its manifests went, leaves them: tests and tools that make such a
     store by deleting manifests use this, or the store takes them as lost and keeps their rows."""

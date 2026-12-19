@@ -100,7 +100,7 @@ dragonbackup --store dragon_backups/world recover
 
 A store's database (`store.db`) can be damaged by a failing disk, a copy or download cut
 short, or a crash on a disk that does not finish its writes. Commands then fail with SQLite's
-"database disk image is malformed". `recover` checks the database (and the private part's)
+"database disk image is malformed". `recover` checks the database (and the private section's)
 with SQLite's integrity check, and rebuilds a damaged one from every row that can still be
 read.
 
@@ -147,7 +147,7 @@ it knows the snapshot was not deleted:
   file while one is missing, and its sync says so.
 
 To get it back, copy the files from a mirror (or from where the store was copied) into
-`snapshots/` (and `snapshots/payloads/`; a private part's into `private/store/snapshots/`).
+`snapshots/` (and `snapshots/payloads/`; a private section's into `private/store/snapshots/`).
 Without a copy, `recover --missing-snapshots` rebuilds it:
 
 ```bash
@@ -295,7 +295,7 @@ its place, holding the first version left, stored whole. Either way every snapsh
 restores exactly and the store stays small. Run `find` afterwards to check that nothing is
 left.
 
-### Moving files into or out of the private part
+### Moving files into or out of the private section
 
 ```bash
 dragonbackup --store dragon_backups/_environments/server move-private --path config/chatbridge.toml --dry-run
@@ -304,15 +304,15 @@ dragonbackup --store dragon_backups/world move-main --path stats/
 ```
 
 `move-private` moves the files and folders its patterns select from the store itself into its
-private part (`private/store`, see [the private part](what-is-backed-up.md#the-private-part)),
+private section (`private/store`, see [the private section](what-is-backed-up.md#the-private-section)),
 in every snapshot that holds them. `move-main` moves them back. Use it for a file that should
 have been private but was backed up before a `?` rule named it, or the other way round.
 Region files move whole.
 
 Every snapshot restores exactly as before: the stored versions move as they are, without
 being computed again. They are checked where they now are before anything is taken out of the
-part they were in. If interrupted, the store stays consistent (at worst a file is in both
-parts, with the same content), and running the same command again finishes the job.
+section they were in. If interrupted, the store stays consistent (at worst a file is in both
+sections, with the same content), and running the same command again finishes the job.
 
 `move-private` is refused, before anything changes, when a path staying in the store itself
 holds what is moving. That can be a copy with the same content (also a small one stored on its
@@ -321,20 +321,20 @@ Moving one would leave the content in what a copy of the store without `private/
 refusal (and `--dry-run`) lists every such version: move those paths too, or add
 `--leave-copies` to move anyway. A moved version stored built on a path that stays is then
 stored whole where it goes. Files are compared, not region files' chunks, and empty files do
-not count. `move-main` is never refused for this, since a copy left in the private part keeps
+not count. `move-main` is never refused for this, since a copy left in the private section keeps
 nothing from anyone, but it lists such versions in a warning, as their content is now in the
 store itself too.
 
 Later backups put each path where the rules say, so change the rules too: add a `?` rule after
 `move-private`, or the next backup stores the file in the store itself again (its earlier
-versions stay private). A store copied without `private/` whose snapshots name a private part
+versions stay private). A store copied without `private/` whose snapshots name a private section
 is refused.
 
 A chunk range backup lists the files and untouched region files of the snapshot it was based
-on, and so shares that snapshot's private part. After a move it goes on sharing it as long as
+on, and so shares that snapshot's private section. After a move it goes on sharing it as long as
 it lists the same versions of what moved. Only when it lists other ones (a region file whose
-chunks the range changed, say) does it get a private part of its own. Either way no stored
-data is copied: a private part only lists versions.
+chunks the range changed, say) does it get a private section of its own. Either way no stored
+data is copied: a private section only lists versions.
 
 ### Putting everything where the rules say
 
@@ -344,8 +344,8 @@ dragonbackup --store dragon_backups/world apply-private-rules --last-backup-rule
 dragonbackup --store dragon_backups/_environments/server apply-private-rules --rules config/dragonbackup/rules/environment-backup.txt
 ```
 
-`apply-private-rules` moves every path a store holds to the part the rules choose, in every
-snapshot: paths a `?` rule names into the private part, the others out of it, as
+`apply-private-rules` moves every path a store holds to the section the rules choose, in every
+snapshot: paths a `?` rule names into the private section, the others out of it, as
 `move-private` and `move-main` do. Use it after a change of rules, so that earlier backups
 follow them. At least one source of rules must be given. They apply in this order, the last
 matching rule deciding, whatever order the options are typed in:
@@ -357,18 +357,18 @@ matching rule deciding, whatever order the options are typed in:
 2. `--rules FILE` (repeatable): a rule file, such as
    `config/dragonbackup/rules/world-backup.txt`, in the order given. To repeat what the mods
    do, give the shared file first and a world's own `dragonbackup/rules/backup.txt` after it.
-3. `--private PATTERN` (repeatable): a path for the private part, as a `?` rule.
+3. `--private PATTERN` (repeatable): a path for the private section, as a `?` rule.
 
-Only `?` and `!?` rules matter here: nothing is removed. Moving into the private part is
+Only `?` and `!?` rules matter here: nothing is removed. Moving into the private section is
 refused when copies would stay behind, as for `move-private`, unless `--leave-copies`. Later
 backups use the rules they are given, so make the rule files say the same.
 
-### A private part belongs to its store
+### A private section belongs to its store
 
-Each store records an identity (a random number) when it is made, and its private part takes
+Each store records an identity (a random number) when it is made, and its private section takes
 the same one. Picture a store made again beside an old `private/` folder (its `store.db` and
 `snapshots/` deleted, say): it would number its snapshots over the old private ones. So every
-backup, restore and edit refuses a private part with another store's identity, and names it.
+backup, restore and edit refuses a private section with another store's identity, and names it.
 Move `private/store` elsewhere or delete it.
 
 ### Deleting snapshots
@@ -415,7 +415,7 @@ versions no snapshot uses.
 
 The rewritten versions keep their numbers and are stored as diffs where one is exact, so
 snapshots stay small and keep pointing at them. They are written in one transaction (one in
-the store, one in its private part), so a rewrite cut short has changed none of them, or all. Each snapshot that names a rewritten version
+the store, one in its private section), so a rewrite cut short has changed none of them, or all. Each snapshot that names a rewritten version
 records which files and chunks changed, so validating it against its world leaves those out.
 The next backup reads those region files again, so a world that still holds OLD is backed up
 as it is. `find OLD` should find nothing afterwards; the store's own logs still name OLD.
@@ -522,7 +522,7 @@ rest as it is now. Stop the server (or close the world) first.
   with the blocks; `--no-related` restores only the blocks.
 - The region files it changes are copied to `world.chunk-restore-backup-<time>/` first, and
   `--dry-run` only reports what would change.
-- A dimension the rules made private is restored from the store's private part.
+- A dimension the rules made private is restored from the store's private section.
 
 It refuses chunks saved by a newer Minecraft version than the world's, which the game cannot
 read, and on Forge 1.7.10 chunks whose block ids mean other blocks in the world. It then exits
@@ -708,7 +708,7 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 
 A store is an ordinary folder: copy it whole (while no backup is running) and point `--store`
 or the mod's `backupStore` at the copy. Its `private` folder holds this computer's paths, who
-made each backup and the private part of the backups
+made each backup and the private section of the backups
 ([sharing backups](what-is-backed-up.md#sharing-backups)); a copy without it still restores,
 without the private files.
 

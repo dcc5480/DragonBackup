@@ -5,9 +5,10 @@ and takes very little space after the first one. Each backup stores only the chu
 files that changed since the one before, mostly as small diffs, and any backup restores the
 world exactly as it was, byte for byte.
 
-To see what that means in practice, we imported six and a half years of copies of a modded
-1.7.10 server's world: 431 copies, 2,380 GiB in all. Dragon Backup holds every one of them
-in 6.9 GiB. Today the world is 8.5 GiB, and each hourly backup of it takes about 13 seconds
+To see what that means in practice, we imported six and a half years of backups of a modded
+1.7.10 server: 431 copies of its world, 2,380 GiB in all, and the server folder around it.
+The server's rsnapshot backups, which store each unchanged file only once, took 354 GiB.
+Dragon Backup holds all of it in 7.6 GiB, 6.9 GiB of which is the world. Today the world is 8.5 GiB, and each hourly backup of it takes about 13 seconds
 and adds about 450 KiB ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
 ## Features
@@ -54,7 +55,7 @@ For players and server operators:
 - [Installing](docs/install.md): finding your version and loader, the right jar, `mods/`
 - [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
 - [Settings](docs/settings.md): what you can change, and the defaults
-- [What is backed up](docs/what-is-backed-up.md): rules, the private part, sharing backups
+- [What is backed up](docs/what-is-backed-up.md): rules, the private section, sharing backups
 - [Where backups are kept](docs/storage.md): space, other drives, mirrors, a full disk
 - [Troubleshooting](docs/troubleshooting.md)
 - [Files and folders](docs/files.md), [the command-line tool](docs/command-line.md),

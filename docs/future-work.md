@@ -32,9 +32,9 @@ measured yet.
 upgrade shares nothing with them. Splitting them when a store is upgraded would save that
 once, at the cost of reading every stored jar.
 
-**Merging diff chains after a move between the parts.** A backup diffs a chunk or file
-only against earlier versions in the same part, so a path whose history went back and
-forth between the store itself and its private part (its rules changed) starts a new chain,
+**Merging diff chains after a move between the sections.** A backup diffs a chunk or file
+only against earlier versions in the same section, so a path whose history went back and
+forth between the store itself and its private section (its rules changed) starts a new chain,
 with a whole version, at every switch. `move-private`, `move-main` and `apply-private-rules`
 move the stored versions as they are, so after a move those whole versions stay, as do the
 ones `--leave-copies` stores whole. Rebuilding each moved path's versions as one jump-diff
@@ -95,7 +95,7 @@ world another player opened to LAN; the LAN host is backed up as in singleplayer
 backups of what their game keeps locally for them: map mods' maps of those servers (Xaero's World Map's region
 zips under `xaero/world-map/Multiplayer_*`, JourneyMap's `journeymap/data/mp/`), waypoints,
 settings, screenshots. A backup of the game folder alone, on a schedule while connected or as
-the game closes, would cover them (the private part already takes what names a server).
+the game closes, would cover them (the private section already takes what names a server).
 
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
@@ -164,7 +164,7 @@ in the survey of other backup mods, so their worlds back up well.
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's
-flag (aliases in the private part), empty folders, and symbolic links as links (store
+flag (aliases in the private section), empty folders, and symbolic links as links (store
 format 12). Worth keeping, with care:
 
 - **More extended attributes** (macOS, Linux) and **alternate data streams** (Windows). Most
@@ -394,8 +394,8 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
   be chosen; a hash of each manifest would settle it.
 - **Mirrors on their own schedule**: synced less often than backups (daily to a slow
   share), or only when the drive is connected, not at every backup.
-- **The private part left out** of a mirror in a synced folder, so player data and logs
-  stay off the cloud (today the mirror holds the private part and the logs, as the store
+- **The private section left out** of a mirror in a synced folder, so player data and logs
+  stay off the cloud (today the mirror holds the private section and the logs, as the store
   does).
 - **A store that remembers its mirror folders.** An edit on the command line syncs the
   mirrors given with `--mirror` and those the store's game settings list (`GameMirrors`),
@@ -475,7 +475,7 @@ that:
   format change), the engine reads only the file its database wrote and names the others
   ("from another copy of this store: a sync conflict?"), and a snapshot two files claim
   with no record (made before the fix) is refused rather than guessed. Every writer of
-  snapshot files needs it: backups, cut-off partials, the private part, part moves,
+  snapshot files needs it: backups, cut-off partials, the private section, section moves,
   edits, mirrors, `recover`, imports. A cheaper first step: refuse any snapshot number two
   files claim, which turns the silent mix into a refusal.
 - **A database and a journal from different moments.** While a store is open, SQLite keeps

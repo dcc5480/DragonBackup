@@ -53,8 +53,8 @@ public final class PrivateData {
     }
 
     /**
-     * A store's private part, opened for writing (made if missing), once it is known to be
-     * this store's: a private part takes its store's identity (BackupStore.storeId) when first
+     * A store's private section, opened for writing (made if missing), once it is known to be
+     * this store's: a private section takes its store's identity (BackupStore.storeId) when first
      * opened, and one with another's is refused. A store made again beside an old private/
      * folder would otherwise number its snapshots over the old private ones.
      */
@@ -75,7 +75,7 @@ public final class PrivateData {
         }
     }
 
-    /** A store's private part, opened only to read it, refused as open() refuses it. */
+    /** A store's private section, opened only to read it, refused as open() refuses it. */
     public static BackupStore openReadOnly(BackupStore main) throws IOException {
         BackupStore priv = BackupStore.openReadOnly(store(main.root));
         String theirs = priv.storeId();
@@ -87,12 +87,12 @@ public final class PrivateData {
     }
 
     private static IOException notOurs(BackupStore main) {
-        return new IOException("The private part in " + store(main.root) + " belongs to another store: it was not made with this"
+        return new IOException("The private section in " + store(main.root) + " belongs to another store: it was not made with this"
                 + " one's snapshots (as when a store is made again beside an old " + DIR + "/ folder). Move " + DIR
                 + "/store elsewhere or delete it, then try again");
     }
 
-    /** Whether a store's root is a private part (as store(storeRoot) names it). */
+    /** Whether a store's root is a private section (as store(storeRoot) names it). */
     public static boolean isPrivateStore(Path root) {
         Path parent = root.toAbsolutePath().normalize().getParent();
         return root.getFileName() != null && root.getFileName().toString().equals("store") && parent != null

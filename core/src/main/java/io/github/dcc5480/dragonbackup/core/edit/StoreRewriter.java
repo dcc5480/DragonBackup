@@ -49,7 +49,7 @@ import java.util.TreeSet;
  * write-ahead log emptied. Version numbers stay, so a later backup diffs against the
  * rewritten versions.
  *
- * <p>The rows are stored again in one transaction per part (a version's diff is only right
+ * <p>The rows are stored again in one transaction per section (a version's diff is only right
  * with the base it was made against, so none is committed alone), and what changed goes
  * into the edit's record (UnfinishedEdit) before it is committed. Cut short, the rewrite is
  * finished by the next backup or edit, or by running it again: the rows not yet rewritten
@@ -97,12 +97,12 @@ public final class StoreRewriter {
     private final BackupStore store;
     private Replacement replacement;
     private final String note;
-    /** What was asked, as UnfinishedEdit records it; null for a private part's, which its store's record covers. */
+    /** What was asked, as UnfinishedEdit records it; null for a private section's, which its store's record covers. */
     private Map<String, Object> asked;
-    /** The store whose record this part's changes go into (the main part's root), or null when not recorded. */
+    /** The store whose record this section's changes go into (the main section's root), or null when not recorded. */
     private Path recordRoot;
-    /** Which part this is, in the record: "main" or "private". */
-    private String part = "main";
+    /** Which section this is, in the record: "main" or "private". */
+    private String section = "main";
     /** When the snapshots' edit notes say the rewrite was made: its record's, so a finished one names the same edit once. */
     private String noteAt;
     private final boolean compact;
@@ -173,7 +173,7 @@ public final class StoreRewriter {
         return out;
     }
 
-    /** With a replacement already made: the private part's, so random replacements are the same in both. */
+    /** With a replacement already made: the private section's, so random replacements are the same in both. */
     private StoreRewriter(BackupStore store, Replacement replacement, String note, boolean compact, int threads) {
         this.store = store;
         this.replacement = replacement;
@@ -182,7 +182,7 @@ public final class StoreRewriter {
         this.threads = threads;
     }
 
-    /** Rewrites the store, then its private part with the same replacement (each random one the same). */
+    /** Rewrites the store, then its private section with the same replacement (each random one the same). */
     public Result rewrite(boolean dryRun) throws IOException {
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
@@ -196,7 +196,7 @@ public final class StoreRewriter {
      * rewrite, with the store's write lock held: refused while snapshots are missing
      * (EditGuard); not a dry run, another edit cut short is finished first, this same one cut
      * short is gone on with (its seed, and what it changed), and it is recorded until it is
-     * done. The private part is rewritten under the store's lock too, so no backup comes between.
+     * done. The private section is rewritten under the store's lock too, so no backup comes between.
      */
     Result rewriteAll(boolean dryRun) throws IOException {
         EditGuard.refuse(store, "rewrite");
@@ -226,7 +226,7 @@ public final class StoreRewriter {
         try {
             result = rewriteBoth(dryRun);
         } catch (IOException | RuntimeException e) {
-            // Refused, or failed, before its rows were committed in either part (they are
+            // Refused, or failed, before its rows were committed in either section (they are
             // rolled back): nothing changed, so there is nothing to finish, and a record kept
             // would have every later backup and edit fail on it again.
             if (recorded && !continuing && !changedAny(UnfinishedEdit.read(store.root))) {
@@ -248,8 +248,8 @@ public final class StoreRewriter {
         if (record == null) {
             return false;
         }
-        for (String part : new String[]{"main", "private"}) {
-            Object changed = record.get("changed_" + part);
+        for (String section : new String[]{"main", "private"}) {
+            Object changed = record.get("changed_" + section);
             if (changed instanceof Map) {
                 for (Object v : ((Map<?, ?>) changed).values()) {
                     if (v instanceof java.util.Collection && !((java.util.Collection<?>) v).isEmpty()
@@ -262,7 +262,7 @@ public final class StoreRewriter {
         return false;
     }
 
-    /** The store, then its private part. */
+    /** The store, then its private section. */
     private Result rewriteBoth(boolean dryRun) throws IOException {
         Result result = rewriteLocked(dryRun);
         java.nio.file.Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
@@ -270,14 +270,14 @@ public final class StoreRewriter {
             try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store);
                  Closeable privateLock = priv.writeLock(false)) {
                 if (privateLock == null) {
-                    throw new IOException("Another edit is writing to the store's private part: rewrite once it is done");
+                    throw new IOException("Another edit is writing to the store's private section: rewrite once it is done");
                 }
-                StoreRewriter inPart = new StoreRewriter(priv, replacement, note, compact, threads);
-                inPart.recordRoot = recordRoot;
-                inPart.part = "private";
-                inPart.noteAt = noteAt;
-                inPart.progress = progress;
-                Result r = inPart.rewriteLocked(dryRun);
+                StoreRewriter inSection = new StoreRewriter(priv, replacement, note, compact, threads);
+                inSection.recordRoot = recordRoot;
+                inSection.section = "private";
+                inSection.noteAt = noteAt;
+                inSection.progress = progress;
+                Result r = inSection.rewriteLocked(dryRun);
                 result.chunkVersionsRewritten += r.chunkVersionsRewritten;
                 result.fileVersionsRewritten += r.fileVersionsRewritten;
                 result.filesRenamed += r.filesRenamed;
@@ -289,21 +289,21 @@ public final class StoreRewriter {
                 result.sizeBefore += r.sizeBefore;
                 result.sizeAfter += r.sizeAfter;
                 for (String w : r.warnings) {
-                    result.warnings.add("private part: " + w);
+                    result.warnings.add("private section: " + w);
                 }
             }
         }
         return result;
     }
 
-    /** What an earlier run of this rewrite recorded it changed in this part (UnfinishedEdit), or null. */
+    /** What an earlier run of this rewrite recorded it changed in this section (UnfinishedEdit), or null. */
     @SuppressWarnings("unchecked")
     private Map<String, Object> recordedChanges() {
         if (recordRoot == null) {
             return null;
         }
         Map<String, Object> record = UnfinishedEdit.read(recordRoot);
-        Object changed = record == null ? null : record.get("changed_" + part);
+        Object changed = record == null ? null : record.get("changed_" + section);
         return changed instanceof Map ? (Map<String, Object>) changed : null;
     }
 
@@ -400,7 +400,7 @@ public final class StoreRewriter {
                 changes.put("chunks", new ArrayList<Object>(new TreeSet<>(changedChunks)));
                 changes.put("files", new ArrayList<Object>(new TreeSet<>(changedFiles)));
                 changes.put("renames", new LinkedHashMap<String, Object>(newNames));
-                UnfinishedEdit.update(recordRoot, "changed_" + part, changes);  // before the rows are committed
+                UnfinishedEdit.update(recordRoot, "changed_" + section, changes);  // before the rows are committed
             }
             store.holdCommits(false);
         } catch (IOException | RuntimeException e) {
