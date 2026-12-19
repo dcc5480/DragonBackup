@@ -50,10 +50,10 @@ An hour of play usually adds well under 1% of the world.
 
 One example, a modded 1.7.10 server over six and a half years: 431 backups of an 8.5 GiB
 world, 2,380 GiB of world data in all, fit in a 6.9 GiB store, smaller than the world
-itself. With the rest of the server folder, Dragon Backup's stores take 7.6 GiB; the
-server's rsnapshot backups of the same folder, which store each unchanged file only once,
-took 354 GiB. Most of the world store (92%) is chunks stored the first time they appeared, as the world
-was explored; the changes in all 431 backups took 5%
+itself. The server's rsnapshot backups, which store each unchanged file only once, kept 82
+of these copies in 36 GiB, so each copy added about 0.34 GiB on top of the latest world.
+Most of the store (92%) is chunks stored the first time they appeared, as the world was
+explored; the changes in all 431 backups took 5%
 ([details](java-engine.md#six-years-of-a-modded-server)).
 
 `/dragonbackup start` shows how much each backup added and the store's total, and `stats` in

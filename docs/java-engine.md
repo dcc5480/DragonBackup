@@ -1446,7 +1446,7 @@ machine.
 | Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before |
 | World store | 6.9 GiB (1.7 million stored chunk versions) |
 | World and environment stores together | 7.6 GiB |
-| The server's rsnapshot backups of the same server folder (each unchanged file stored once, measured with `du -sch`) | 354 GiB; 350 GiB of it the world copies, which include zip backups made by a backup mod; 36 GiB for the regular world folder copies alone |
+| The server's rsnapshot backups of the world, for comparison (each unchanged file stored once, measured with `du -sch`) | 36 GiB for its 82 copies of the world folder: about 0.34 GiB per copy beyond the latest world's 8.6 GiB. Copies of the zips a backup mod made are left out, as rsnapshot stores each new zip whole. |
 | Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added |
 | Unchanged copies | 2.7 s each, 2-3 KiB of manifest |
 | Total time | 6 h: extracting zips 1.9 h, backups 1.6 h, validation 0.5 h, restore checks 0.6 h, `verify all --deep` 1 h |
