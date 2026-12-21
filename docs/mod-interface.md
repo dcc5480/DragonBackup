@@ -143,12 +143,15 @@ Written to `--notify-failure-path` when the backup ends, whatever the outcome (t
 ### Progress file
 
 With `--progress-file` (`mod-backup`, `mod-backup-environment`, `restore`), the engine
-keeps a JSON file of its phase (`backup`, `validation`, `restore`) and, per phase, the
-region files and other files done and in total (`<phase>_region_completed`,
-`<phase>_region_total`, `<phase>_non_region_...`) and the work done and in total
-(`<phase>_work_completed`, `<phase>_work_total`): the files' lengths plus 64 KiB for each
-file, about what opening it costs, so that many small files count for their time. A total
-of -1 means the phase has not counted its files yet. Updates are merged under a lock file
+keeps a JSON file of its phase (`environment_backup`, `backup`, `environment_validation`,
+`validation`, `restore`: the game folder's backup and check apart from the world's, as
+their speeds differ) and, per phase, the region files and other files done and in total
+(`<phase>_region_completed`, `<phase>_region_total`, `<phase>_non_region_...`) and the work
+done and in total (`<phase>_work_completed`, `<phase>_work_total`): the files' lengths plus
+64 KiB for each file, about what opening it costs, so that many small files count for
+their time. A file the copy left out as unchanged counts as a file only, in the backup and
+in the check, as neither reads it. A total of -1 means the phase has not counted its files
+yet. Updates are merged under a lock file
 at most once a second, so several processes (the world and the environment, a pre-restore
 backup and the restore) can share one file; a restore keeps totals already in the file, so
 the mod can write the restore's totals (from `snapshot-counts --json`: `region_file_count`,
@@ -157,7 +160,11 @@ the mod can write the restore's totals (from `snapshot-counts --json`: `region_f
 The mod reads the file every second and estimates the time left from it
 (`ProgressEstimate`): each remaining phase's work over its rate, the rate measured as the
 phase runs blended with the rate this world's earlier operations measured (kept in
-`dragonbackup-worlds.json`). `/dragonbackup status` shows it, and so does a progress bar
+`dragonbackup-worlds.json`). A game folder of many small files goes several times slower
+than a world whose region files are mostly unchanged, so each keeps its own rate; with one
+rate for both, measured on the game folder first, the time left showed many times the real
+one until the world's turn came. A phase that has run a few seconds scales the others'
+starting rates only once it has done 1% of its work. `/dragonbackup status` shows it, and so does a progress bar
 above the hotbar during restores (`/dragonbackup progress on|off` per player, kept in
 `dragonbackup-players.json`).
 

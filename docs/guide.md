@@ -218,9 +218,10 @@ finish.
 
 ### Progress
 
-`/dragonbackup status` shows how far a backup or restore has got and about how long it has
+`/dragonbackup status` shows how far a backup or restore has got, what it is doing (for
+example backing up the game folder, or checking the backup), and about how long it has
 left. The time left is estimated from the work left and the speed so far, and from how fast
-earlier backups of the same world went, so it is rough for a world's first backup and
+earlier backups of the same world went. So it is rough for a world's first backup, and
 closer after that.
 
 During a restore, players who see backup messages also see a progress bar above the hotbar;

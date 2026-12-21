@@ -36,11 +36,11 @@ def test_a_backup_and_its_check_end_with_all_their_work_done(tmp_path):
                '--environment-name', 'game', '--validate', '--progress-file', str(file))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     state = progress(file)
-    files = len(WORLD) + len(GAME)
-    length = sum(map(len, WORLD.values())) + sum(map(len, GAME.values()))
-    # Private files (player data, logs) count too: the backup reads them into the private section.
-    assert_complete(state, 'backup', files, length)
-    assert_complete(state, 'validation', files, length)
+    # The world's and the game folder's apart (their speeds differ). Private files (player
+    # data, logs) count too: the backup reads them into the private section.
+    for phase, written in (('', WORLD), ('environment_', GAME)):
+        assert_complete(state, phase + 'backup', len(written), sum(map(len, written.values())))
+        assert_complete(state, phase + 'validation', len(written), sum(map(len, written.values())))
     assert state['restore_work_total'] == -1
 
 

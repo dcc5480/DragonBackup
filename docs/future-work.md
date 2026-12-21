@@ -283,6 +283,13 @@ restores need the merge.
 
 ## Backup speed
 
+- **Checking for Finder aliases on more threads.** On macOS, a backup first reads the start
+  of each small file the rules keep in the main section, to find Finder aliases for the
+  private section (`SnapshotCreator.aliases`), on one thread and before it reports any
+  progress: about 4 s for 30,000 small files on an Apple M3 Pro, longer on a hard disk. It
+  could read them on the backup's threads, or only the files whose size and time changed
+  since the snapshot before (an alias found then is still one).
+
 - **Faster compression of our own.** Recompressing jars (the mods' default since store
   format 13) trades restore time for space: a large modpack's game folder takes about 15%
   less room (1,305 MB to 1,131 MB over eight releases), but restoring its jars takes 18-24 s
@@ -510,3 +517,7 @@ that:
   world-edit mod's commands (setting, copying and pasting regions far larger than `/fill`
   allows, smoothing terrain, regenerating chunks) would add changes of a size and shape the
   game's commands cannot make, on a soak server that runs that mod.
+- **The tester's helper on Windows 11 and ARM.** `tools/tester/dragonbackup-test.ps1`, the
+  script testers run once to report their setup and time a few backups, ran on Windows 10
+  with PowerShell 5.1. Windows 11 comes with the same PowerShell, so it should run there as
+  it is; a run on Windows 11, and on an ARM PC, would confirm it.

@@ -16,16 +16,18 @@ import java.util.Map;
  * file and written at most every second, so several processes (world and environment, or
  * a backup and then a restore) can report into one file.
  *
- * <p>Each phase (backup, validation, restore) has counts of region files and other files,
- * and work: bytes plus {@link #ITEM_COST} for each file, so that a folder of many small
- * files counts for the time opening them takes. The mods estimate the time left from the
- * work.
+ * <p>Each phase (backup, validation, restore, and the game folder's environment_backup and
+ * environment_validation, apart from the world's as their speeds differ) has counts of region
+ * files and other files, and work: bytes plus {@link #ITEM_COST} for each file, so that a
+ * folder of many small files counts for the time opening them takes. A file a backup's copy
+ * left out as unchanged counts as a file only, as it is not read. The mods estimate the time
+ * left from the work.
  */
 final class ProgressReporter {
     /** Work one file counts for besides its bytes (about the time opening and closing it takes). */
     static final long ITEM_COST = 64 * 1024;
     private static final long WRITE_INTERVAL_NANOS = 1_000_000_000L;
-    private static final String[] PHASES = {"backup", "validation", "restore"};
+    private static final String[] PHASES = {"backup", "validation", "restore", "environment_backup", "environment_validation"};
 
     private final Path path;
     /** Completed counts and work not yet written, by key ("backup_region_completed", "backup_work_completed", ...). */

@@ -36,6 +36,8 @@ import java.util.regex.Pattern;
  * those files' entries from the previous snapshot, checking each against it, and fails the
  * backup (deleting the index, so the next copy takes everything) if one does not match. A
  * stale index (another snapshot since, none, or an older index's daily read due) leaves nothing out.
+ * Files in the snapshot's private section are indexed too, marked so (Entry.privateSection):
+ * the private snapshot takes those left out from the private snapshot before.
  */
 public final class CopyIndex {
     static final String FILE = PrivateData.COPY_INDEX;
@@ -54,13 +56,25 @@ public final class CopyIndex {
         public final String sample;
         public final Integer mode;
         public final boolean region;
+        /** Recorded in the snapshot's private section (PrivateData.store): taken from there when left out. */
+        public final boolean privateSection;
 
         public Entry(long size, long mtime, String sample, Integer mode, boolean region) {
+            this(size, mtime, sample, mode, region, false);
+        }
+
+        Entry(long size, long mtime, String sample, Integer mode, boolean region, boolean privateSection) {
             this.size = size;
             this.mtime = mtime;
             this.sample = sample;
             this.mode = mode;
             this.region = region;
+            this.privateSection = privateSection;
+        }
+
+        /** This entry, as the private section recorded it. */
+        Entry inPrivateSection() {
+            return new Entry(size, mtime, sample, mode, region, true);
         }
 
         List<Object> toJson() {
@@ -70,13 +84,17 @@ public final class CopyIndex {
             out.add(sample);
             out.add(mode == null ? null : (long) mode);
             out.add(region ? 1L : 0L);
+            if (privateSection) {
+                out.add(1L);  // absent in the main section's entries (and in indexes written before)
+            }
             return out;
         }
 
         static Entry fromJson(Object value) {
             List<?> v = (List<?>) value;
             return new Entry(((Number) v.get(0)).longValue(), ((Number) v.get(1)).longValue(), (String) v.get(2),
-                    v.get(3) == null ? null : ((Number) v.get(3)).intValue(), ((Number) v.get(4)).longValue() == 1);
+                    v.get(3) == null ? null : ((Number) v.get(3)).intValue(), ((Number) v.get(4)).longValue() == 1,
+                    v.size() > 5 && ((Number) v.get(5)).longValue() == 1);
         }
     }
 

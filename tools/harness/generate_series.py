@@ -168,12 +168,14 @@ def pregeneration_squares(center: tuple, radius: int) -> list:
 
 
 def pregenerate(command, center_block: tuple, radius: int, in_flight: int = 8, save_every: int = 16,
-                stall_seconds: float = 300) -> int:
+                stall_seconds: float = 300, flush_arg: str = ' flush') -> int:
     """Generates every chunk within radius chunks of center_block: forceloads a few squares at a
     time (the server generates them on its own threads) and asks for each chunk with a test that
     changes nothing until the server has it loaded in full, then lets the square go. Every
-    save_every squares let go it saves, so the chunks let go are written and dropped from memory
-    soon. Returns the number of chunks."""
+    save_every squares let go it saves with flush_arg (save-all flush answers once the chunks
+    are on the disk), so the chunks let go are written and dropped from memory before more are
+    made: a plain save-all only queues them, and on a slow disk the queue outgrew a 4 GB heap
+    (Linux, 2026-12-20). Returns the number of chunks."""
     pending = collections.deque(pregeneration_squares((center_block[0] >> 4, center_block[1] >> 4), radius))
     total = (2 * radius + 1) ** 2
     active, done, released = [], 0, 0
@@ -196,7 +198,8 @@ def pregenerate(command, center_block: tuple, radius: int, in_flight: int = 8, s
                 active.remove((square, waiting))
                 released += 1
                 if released % save_every == 0:
-                    command('save-all')
+                    command('save-all' + flush_arg)
+                    last_change = time.monotonic()  # writing what was generated is progress too
         now = time.monotonic()
         if now - last_change > stall_seconds:
             raise RuntimeError(f'pregeneration stalled: {done} of {total} chunks after {now - started:.0f} s')
@@ -273,7 +276,7 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
             surface_y = int(data.get('SpawnY', 70 if profile.minor < 18 else 72))
             if radius:
                 try:
-                    pregenerate(raw_command, center, radius)
+                    pregenerate(raw_command, center, radius, flush_arg=profile.flush_arg)
                 except (OSError, RuntimeError):  # a command not answered (TimeoutError), or a stall
                     server.thread_dump()
                     heap_info(server)

@@ -14,8 +14,12 @@ import java.util.Map;
  *
  * <p>The time left is each remaining phase's work over its rate: the rate measured while
  * the phase runs (smoothed), blended with the rate this world's earlier operations measured
- * until the phase has run long enough to say. The share shown is the time spent over the
- * time spent plus the time left, so the percentage and the estimate agree; it never goes
+ * until the phase has run long enough to say. The game folder's backup and check are phases
+ * of their own, apart from the world's: a game folder of many small files (a map mod's
+ * tiles) goes several times slower than a world of region files the backup finds unchanged,
+ * and one rate for both, measured on the game folder first, put the time left at many
+ * times the real one until the world's turn came. The share shown is the time spent over
+ * the time spent plus the time left, so the percentage and the estimate agree; it never goes
  * back, and the estimate counts down smoothly instead of jumping with each large file.
  */
 final class ProgressEstimate {
@@ -23,7 +27,9 @@ final class ProgressEstimate {
     static final String BACKUP = "backup";
     static final String VALIDATION = "validation";
     static final String RESTORE = "restore";
-    static final String[] WORK_PHASES = {BACKUP, VALIDATION, RESTORE};
+    static final String ENVIRONMENT_BACKUP = "environment_backup";
+    static final String ENVIRONMENT_VALIDATION = "environment_validation";
+    static final String[] WORK_PHASES = {BACKUP, VALIDATION, RESTORE, ENVIRONMENT_BACKUP, ENVIRONMENT_VALIDATION};
     /** Work per second before anything was measured here (about what a laptop's SSD manages). */
     static final Map<String, Double> DEFAULT_RATES;
     /** No estimate before this long: the first files say little about the rest. */
@@ -38,6 +44,8 @@ final class ProgressEstimate {
         rates.put(BACKUP, 60e6);
         rates.put(VALIDATION, 60e6);  // with one thread; see checkSpeedup
         rates.put(RESTORE, 60e6);
+        rates.put(ENVIRONMENT_BACKUP, 60e6);
+        rates.put(ENVIRONMENT_VALIDATION, 60e6);
         DEFAULT_RATES = Collections.unmodifiableMap(rates);
     }
 
@@ -100,7 +108,8 @@ final class ProgressEstimate {
 
     /**
      * A reading of the progress file: the engine's phase (may be null) and each work
-     * phase's total (-1: not counted yet) and done, in {@link #WORK_PHASES} order.
+     * phase's total (-1: not counted yet) and done, in {@link #WORK_PHASES} order (phases
+     * past the arrays' end: not counted).
      */
     synchronized void sample(long nowMs, String enginePhase, long[] totals, long[] done) {
         double dt = lastMs < 0 ? 0 : Math.max(0, (nowMs - lastMs) / 1000.0);
@@ -109,16 +118,18 @@ final class ProgressEstimate {
         }
         for (int i = 0; i < WORK_PHASES.length; i++) {
             Phase p = phases.get(WORK_PHASES[i]);
-            long delta = Math.max(0, done[i] - p.done);
-            boolean current = WORK_PHASES[i].equals(this.enginePhase) && stage == null && totals[i] > 0;
+            long total = i < totals.length ? totals[i] : -1;
+            long now = i < done.length ? done[i] : 0;
+            long delta = Math.max(0, now - p.done);
+            boolean current = WORK_PHASES[i].equals(this.enginePhase) && stage == null && total > 0;
             if (dt > 0 && (delta > 0 || current)) {
                 p.active += dt;
                 p.moved += delta;
                 double instant = delta / dt;
                 p.rate = p.rate == 0 ? instant : p.rate + RATE_SMOOTHING * (instant - p.rate);
             }
-            p.total = totals[i];
-            p.done = Math.max(p.done, done[i]);
+            p.total = total;
+            p.done = Math.max(p.done, now);
         }
         lastMs = nowMs;
         update(nowMs, dt);
@@ -175,13 +186,25 @@ final class ProgressEstimate {
         return seconds;
     }
 
-    /** A phase's work before the engine has counted it: a check reads what the backup read. */
+    /**
+     * A phase's work before the engine has counted it: a check reads what its backup read.
+     * Before the engine counts anything, the last backup's work (both stores') stands for the
+     * world's phases; once it has counted the backups, a phase still uncounted has none.
+     */
     private long expectedTotal(String name) {
         Phase backup = phases.get(BACKUP);
-        if (VALIDATION.equals(name) && backup.total >= 0) {
-            return backup.total;
+        Phase environment = phases.get(ENVIRONMENT_BACKUP);
+        boolean counted = backup.total >= 0 || environment.total >= 0;
+        if (VALIDATION.equals(name)) {
+            return backup.total >= 0 ? backup.total : counted ? 0 : expectedBackupWork;
         }
-        return BACKUP.equals(name) || VALIDATION.equals(name) ? expectedBackupWork : -1;
+        if (BACKUP.equals(name)) {
+            return counted ? 0 : expectedBackupWork;
+        }
+        if (ENVIRONMENT_VALIDATION.equals(name)) {
+            return Math.max(0, environment.total);
+        }
+        return ENVIRONMENT_BACKUP.equals(name) ? 0 : -1;
     }
 
     /** The work per second to expect from a phase from now on. */
@@ -197,8 +220,10 @@ final class ProgressEstimate {
 
     /**
      * The rate earlier operations measured for a phase, else the default scaled by how fast
-     * this machine has been in a phase that ran long enough to say, or failing that in a
-     * phase earlier operations measured (a first restore after backups).
+     * this machine has been in a phase that ran long enough to say (and did enough of its work:
+     * one that waited seconds before its first file, then did that one, measured a speed near
+     * nothing, which put the time left at hours), or failing that in a phase earlier operations
+     * measured (a first restore after backups).
      */
     private double prior(String name) {
         Double measured = priorRates.get(name);
@@ -209,7 +234,7 @@ final class ProgressEstimate {
         double longest = 3;
         for (String other : WORK_PHASES) {
             Phase p = phases.get(other);
-            if (p.active >= longest && p.moved > 0) {
+            if (p.active >= longest && p.moved > 0 && p.total > 0 && p.moved >= 0.01 * p.total) {
                 longest = p.active;
                 factor = (p.moved / p.active) / DEFAULT_RATES.get(other);
             }
@@ -223,7 +248,8 @@ final class ProgressEstimate {
                 }
             }
         }
-        return Math.max(1e5, DEFAULT_RATES.get(name) * factor * (VALIDATION.equals(name) ? checkSpeedup : 1));
+        boolean check = VALIDATION.equals(name) || ENVIRONMENT_VALIDATION.equals(name);
+        return Math.max(1e5, DEFAULT_RATES.get(name) * factor * (check ? checkSpeedup : 1));
     }
 
     /**
@@ -270,9 +296,11 @@ final class ProgressEstimate {
         return rates;
     }
 
-    /** The backup phase's work in all, or -1 if it did not run. */
+    /** The backup's work in all (the world's and the game folder's), or -1 if it did not run. */
     synchronized long backupWork() {
-        return phases.get(BACKUP).total;
+        long world = phases.get(BACKUP).total;
+        long environment = phases.get(ENVIRONMENT_BACKUP).total;
+        return world < 0 && environment < 0 ? -1 : Math.max(0, world) + Math.max(0, environment);
     }
 
     /** "about 3 min left", rounded the way people say it. */

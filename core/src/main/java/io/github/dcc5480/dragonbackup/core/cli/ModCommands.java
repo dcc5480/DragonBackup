@@ -453,6 +453,8 @@ final class ModCommands {
                     null, null, null, null);
         }
 
+        CopyIndex.Carried worldCarried = carriedPath != null && !chunkRange && Files.isRegularFile(carriedPath)
+                ? CopyIndex.readCarried(carriedPath) : null;
         BackupStore environmentStore = null;
         Path environmentStorePath = null;
         Integer environmentVersion = null;
@@ -519,9 +521,9 @@ final class ModCommands {
                 emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
                         environmentSourceSize), verbose);
                 if (progress != null) {
-                    progress.setPhase("backup");
-                    addTotals(progress, "backup", worldScan);
-                    addTotals(progress, "backup", environmentScan);
+                    progress.setPhase(ENVIRONMENT_BACKUP);
+                    addBackupTotals(progress, ENVIRONMENT_BACKUP, environmentScan, environmentCarried);
+                    addBackupTotals(progress, BACKUP, worldScan, worldCarried);
                 }
                 try {
                     Map<String, Object> meta = new LinkedHashMap<>();
@@ -552,8 +554,8 @@ final class ModCommands {
                     env.scan = environmentScan;
                     env.carried = environmentCarried;
                     if (progress != null) {
-                        env.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
-                        env.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
+                        env.onRegionProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, true, bytes);
+                        env.onFileProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, false, bytes);
                     }
                     SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                     environmentCreator = envCreator;
@@ -564,7 +566,7 @@ final class ModCommands {
                     }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
                     if (progress != null && validate) {
-                        addTotals(progress, "validation", environmentScan);
+                        addCheckTotals(progress, ENVIRONMENT_VALIDATION, environmentScan, environmentCarried);
                     }
                     verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
@@ -588,12 +590,8 @@ final class ModCommands {
                     return 1;
                 }
             } else if (progress != null) {
-                progress.setPhase("backup");
-                addTotals(progress, "backup", worldScan);
+                addBackupTotals(progress, BACKUP, worldScan, worldCarried);
             }
-
-            CopyIndex.Carried worldCarried = carriedPath != null && !chunkRange && Files.isRegularFile(carriedPath)
-                    ? CopyIndex.readCarried(carriedPath) : null;
             long worldSourceSize = (worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy))
                     + carriedBytes(worldCarried);
             emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(), worldSourceSize), verbose);
@@ -638,8 +636,9 @@ final class ModCommands {
                     meta.put(Manifests.POLICY_RULES_KEY, bundleRules(backupSource, rootNames, storePath, policyFile));
                 }
                 if (progress != null) {
-                    opt.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
-                    opt.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
+                    progress.setPhase(BACKUP);
+                    opt.onRegionProcessed = bytes -> progress.advance(BACKUP, true, bytes);
+                    opt.onFileProcessed = bytes -> progress.advance(BACKUP, false, bytes);
                 }
                 if (verbose) {
                     opt.log = err::println;
@@ -653,7 +652,7 @@ final class ModCommands {
                 }
                 manifest = Manifests.load(store, version);
                 if (progress != null && validate) {
-                    addTotals(progress, "validation", worldScan);
+                    addCheckTotals(progress, VALIDATION, worldScan, worldCarried);
                 }
                 Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath, environmentStorePath,
                         version, environmentVersion, environmentCleanupRoot);
@@ -695,9 +694,9 @@ final class ModCommands {
                 if (environmentStore != null && environmentVersion != null && environmentBackupSource != null) {
                     try {
                         if (progress != null) {
-                            progress.setPhase("validation");
+                            progress.setPhase(ENVIRONMENT_VALIDATION);
                         }
-                        envResult = validator(environmentStore, fullValidate, progress, environmentCreator)
+                        envResult = validator(environmentStore, fullValidate, progress, ENVIRONMENT_VALIDATION, environmentCreator)
                                 .validate(environmentVersion, environmentBackupSource, 100);
                         logValidation("Environment", envResult);
                         if (!envResult.valid.get()) {
@@ -711,9 +710,9 @@ final class ModCommands {
                 }
                 try {
                     if (progress != null) {
-                        progress.setPhase("validation");
+                        progress.setPhase(VALIDATION);
                     }
-                    Validator worldValidator = validator(store, fullValidate, progress, worldCreator);
+                    Validator worldValidator = validator(store, fullValidate, progress, VALIDATION, worldCreator);
                     worldValidator.onlyChunkRange = chunkRange;
                     worldResult = worldValidator.validate(version, backupSource, 100);
                     logValidation("World", worldResult);
@@ -866,14 +865,16 @@ final class ModCommands {
             return;
         }
         try {
-            CopyIndex.write(store, version, creator.nextSkipBefore, creator.fullReadDue, creator.copyIndex);
+            Map<String, CopyIndex.Entry> entries = new HashMap<>(creator.privateCopyIndex);
+            entries.putAll(creator.copyIndex);
+            CopyIndex.write(store, version, creator.nextSkipBefore, creator.fullReadDue, entries);
         } catch (IOException e) {
             CopyIndex.delete(store);
             Log.warning("Could not write the copy index (the next backup copies every file): " + e.getMessage());
         }
     }
 
-    private Validator validator(BackupStore store, boolean full, ProgressReporter progress, SnapshotCreator backup) {
+    private Validator validator(BackupStore store, boolean full, ProgressReporter progress, String phase, SnapshotCreator backup) {
         Validator v = new Validator(store, threads, full);
         if (backup != null) {
             v.notReadAgain = backup.notReadAgain;
@@ -881,16 +882,48 @@ final class ModCommands {
             v.copySkipped = backup.carriedKeys();
         }
         if (progress != null) {
-            v.onRegionProcessed = bytes -> progress.advance("validation", true, bytes);
-            v.onFileProcessed = bytes -> progress.advance("validation", false, bytes);
+            v.onRegionProcessed = bytes -> progress.advance(phase, true, bytes);
+            v.onFileProcessed = bytes -> progress.advance(phase, false, bytes);
         }
         return v;
     }
 
-    /** Adds a scan's files to a phase's progress totals (a backup reads them all, and its check reads them again). */
-    private static void addTotals(ProgressReporter progress, String phase, SourceScan scan) {
+    /** The progress file's phases (ProgressReporter): the world's, and the game folder's (environment) apart, as their speeds differ. */
+    static final String BACKUP = "backup";
+    static final String VALIDATION = "validation";
+    static final String ENVIRONMENT_BACKUP = "environment_backup";
+    static final String ENVIRONMENT_VALIDATION = "environment_validation";
+
+    /**
+     * Adds a backup's files to a phase's progress totals before it starts: those in the copy
+     * (scan) by their lengths, and those the copy left out as unchanged (carried, not read:
+     * taken from the snapshot before) as files only, as SnapshotCreator counts them done.
+     */
+    private static void addBackupTotals(ProgressReporter progress, String phase, SourceScan scan, CopyIndex.Carried carried) {
+        long files = scan.otherFiles.size();
+        long regions = scan.regionFiles.size();
+        long bytes = scan.bytes();
+        if (carried != null) {
+            for (CopyIndex.Entry e : carried.files.values()) {
+                if (e.region) {
+                    regions++;
+                } else {
+                    files++;
+                }
+            }
+        }
+        progress.addTotals(phase, files, regions, ProgressReporter.work(files + regions, bytes));
+    }
+
+    /**
+     * Adds a check's files to its phase's totals, from the backup's scan (which now lists the
+     * files the copy left out too, at their recorded lengths): those left out count as files
+     * only, as the check finds nothing to read for them.
+     */
+    private static void addCheckTotals(ProgressReporter progress, String phase, SourceScan scan, CopyIndex.Carried carried) {
+        long items = scan.otherFiles.size() + scan.regionFiles.size();
         progress.addTotals(phase, scan.otherFiles.size(), scan.regionFiles.size(),
-                ProgressReporter.work(scan.otherFiles.size() + scan.regionFiles.size(), scan.bytes()));
+                ProgressReporter.work(items, Math.max(0, scan.bytes() - carriedBytes(carried))));
     }
 
     private void logValidation(String label, Validator.Result r) {
@@ -903,8 +936,10 @@ final class ModCommands {
         for (String e : r.regionErrors) {
             Log.error(label + " region error: " + e);
         }
+        // What it read says where its time went: files not read again are not read here either.
         Log.info(label + " validation " + (r.valid.get() ? "PASSED" : "FAILED") + ": chunks " + r.chunksValid.get() + "/" + r.chunksTotal.get()
-                + ", files " + r.filesValid.get() + "/" + r.filesTotal.get());
+                + ", files " + r.filesValid.get() + "/" + r.filesTotal.get() + "; read " + r.sourcesRead.get() + " file(s), "
+                + FileOps.formatBytes(r.bytesRead.get()));
         if (!quiet) {
             err.println(label + " validation " + (r.valid.get() ? "PASSED" : "FAILED") + ": chunks " + r.chunksValid.get() + "/"
                     + r.chunksTotal.get() + ", files " + r.filesValid.get() + "/" + r.filesTotal.get());
@@ -1034,12 +1069,13 @@ final class ModCommands {
             opt.policy = policy;
             opt.metadata = meta;
             opt.carried = carried;
+            SourceScan scan = null;
             if (progress != null) {
-                opt.scan = SourceScan.scan(source, true, policy);
-                progress.setPhase("backup");
-                addTotals(progress, "backup", opt.scan);
-                opt.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
-                opt.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
+                scan = opt.scan = SourceScan.scan(source, true, policy);
+                progress.setPhase(ENVIRONMENT_BACKUP);
+                addBackupTotals(progress, ENVIRONMENT_BACKUP, scan, carried);
+                opt.onRegionProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, true, bytes);
+                opt.onFileProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, false, bytes);
             }
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(source);
@@ -1049,10 +1085,11 @@ final class ModCommands {
             Map<String, Object> manifest = Manifests.load(store, version);
             if (validate) {
                 if (progress != null) {
-                    addTotals(progress, "validation", opt.scan);
-                    progress.setPhase("validation");
+                    addCheckTotals(progress, ENVIRONMENT_VALIDATION, scan, carried);
+                    progress.setPhase(ENVIRONMENT_VALIDATION);
                 }
-                Validator.Result r = validator(store, a.flag("--full-validate"), progress, creator).validate(version, source, 100);
+                Validator.Result r = validator(store, a.flag("--full-validate"), progress, ENVIRONMENT_VALIDATION, creator)
+                        .validate(version, source, 100);
                 logValidation("Environment", r);
                 if (!r.valid.get()) {
                     readAllNext(store);

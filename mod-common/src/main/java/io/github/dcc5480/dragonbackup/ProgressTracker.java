@@ -71,14 +71,19 @@ final class ProgressTracker {
         return current;
     }
 
-    /** The phases of a backup: copying the world (if it does), backing up, and checking if it does. */
+    /**
+     * The phases of a backup: copying the world (if it does), backing up the game folder and
+     * the world, and checking both if it does (a phase the engine does not run counts nothing).
+     */
     static List<String> backupPlan(boolean copies, boolean validates) {
         List<String> plan = new ArrayList<String>();
         if (copies) {
             plan.add(ProgressEstimate.COPY);
         }
+        plan.add(ProgressEstimate.ENVIRONMENT_BACKUP);
         plan.add(ProgressEstimate.BACKUP);
         if (validates) {
+            plan.add(ProgressEstimate.ENVIRONMENT_VALIDATION);
             plan.add(ProgressEstimate.VALIDATION);
         }
         return plan;
@@ -193,10 +198,16 @@ final class ProgressTracker {
         if (ProgressEstimate.VALIDATION.equals(phase)) {
             return "checking the backup";
         }
+        if (ProgressEstimate.ENVIRONMENT_VALIDATION.equals(phase)) {
+            return "checking the game folder's backup";
+        }
         if (ProgressEstimate.RESTORE.equals(phase)) {
             return "restoring";
         }
-        return restore ? "backing up the world first" : "backing up";
+        if (restore) {
+            return "backing up the world first";
+        }
+        return ProgressEstimate.ENVIRONMENT_BACKUP.equals(phase) ? "backing up the game folder" : "backing up";
     }
 
     /** How far it is, 0 to 1. */

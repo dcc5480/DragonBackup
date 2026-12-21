@@ -96,5 +96,6 @@ def test_pregeneration_waits_for_every_chunk_and_lets_each_square_go():
         generate_series.time.sleep = sleep
     asked = {c for c, n in polls.items()}
     assert len(asked) == 41 ** 2 and not forced  # every chunk seen loaded, every square let go
-    assert commands.count('save-all') == 4  # 9 squares let go, a save after each second one
+    # 9 squares let go, a save after each second one, waiting until it is written
+    assert commands.count('save-all flush') == 4
     assert not any(c.startswith(('setblock', 'fill')) for c in commands)  # only tests: the world is not changed

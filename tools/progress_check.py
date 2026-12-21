@@ -27,7 +27,7 @@ from java_cli import java_command, java_env  # noqa: E402
 import samples  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-PHASES = ['backup', 'validation', 'restore']
+PHASES = ['backup', 'validation', 'restore', 'environment_backup', 'environment_validation']  # ProgressEstimate.WORK_PHASES
 GRADLE = REPO / 'core' / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
 
 
@@ -86,7 +86,8 @@ def main():
     if environment:
         backup += ['--environment-path', environment, '--environment-name', environment.name,
                    '--environment-store-path', work / 'environment-store', '--exclude-path', world.relative_to(environment)]
-    seconds = record('first backup', ['backup', 'validation'], backup, progress, traces, count)
+    seconds = record('first backup', ['environment_backup', 'backup', 'environment_validation', 'validation'], backup, progress,
+                     traces, count)
     print(f'first backup of {world.name}{" with its environment" if environment else ""}: {seconds:.0f} s', flush=True)
     seconds = record('restore', ['restore'], [*threads, '--store', store, 'restore', '0', work / 'restored', '--keep-free', '0'],
                      progress, traces, count)

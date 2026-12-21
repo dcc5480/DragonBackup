@@ -69,6 +69,9 @@ public final class Validator {
         public final List<String> binErrors = Collections.synchronizedList(new ArrayList<>());
         public final List<String> filesMissingInOriginal = Collections.synchronizedList(new ArrayList<>());
         public final AtomicBoolean valid = new AtomicBoolean(true);
+        /** Files and region files read from the source to compare, and their bytes (the rest were not read again). */
+        public final AtomicLong sourcesRead = new AtomicLong();
+        public final AtomicLong bytesRead = new AtomicLong();
         final int maxErrors;
 
         Result(int maxErrors) {
@@ -77,7 +80,8 @@ public final class Validator {
 
         private AtomicLong[] counters() {
             return new AtomicLong[]{chunksTotal, chunksManifestTotal, chunksRemoved, chunksValid, chunksInvalid, chunksEdited,
-                    filesEdited, filesTotal, filesValid, filesInvalid, nbtTotal, nbtValid, nbtInvalid, binTotal, binValid, binInvalid};
+                    filesEdited, filesTotal, filesValid, filesInvalid, nbtTotal, nbtValid, nbtInvalid, binTotal, binValid, binInvalid,
+                    sourcesRead, bytesRead};
         }
 
         @SuppressWarnings("unchecked")
@@ -292,6 +296,7 @@ public final class Validator {
         try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
             Validator part = new Validator(priv, threads, full);
             part.notReadAgain = privateNotReadAgain;
+            part.copySkipped = copySkipped;
             part.onlyChunkRange = onlyChunkRange;
             part.partial = partial;
             part.onRegionProcessed = onRegionProcessed;
@@ -380,6 +385,10 @@ public final class Validator {
         boolean carried = leftOut || !full && edited.isEmpty() && !createdHere(entry, snapshotVersion)
                 && !entry.containsKey(Manifests.EXTERNAL_KEY);  // .mcc files are not in the region file's hash
         byte[] bytes = leftOut || carried && notReadAgain.contains(key) ? null : FileOps.readAllBytes(regionPath);
+        if (bytes != null) {
+            result.sourcesRead.incrementAndGet();
+            result.bytesRead.addAndGet(bytes.length);
+        }
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
         if (carried && (bytes == null || recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
@@ -598,7 +607,10 @@ public final class Validator {
         }
         byte[] origData;
         try {
-            if (LargeFiles.isLarge(Files.size(orig))) {
+            long size = Files.size(orig);
+            result.sourcesRead.incrementAndGet();
+            result.bytesRead.addAndGet(size);
+            if (LargeFiles.isLarge(size)) {
                 validateLargeFile(snapshotVersion, key, ref, orig, result);
                 return;
             }

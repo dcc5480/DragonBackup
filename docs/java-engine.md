@@ -635,7 +635,10 @@ read again stay out of those copies too (`CopyIndex`):
 - After each validated backup the mods run, `mod-backup` writes the store's copy index,
   `private/copy-index.json` (replaced each time): each file and region file the next
   backup may skip, with the size, modification time, sample and mode its snapshot recorded
-  (but not those the rolling read marked), and the next backup's `skipBefore`. A failed
+  (but not those the rolling read marked), and the next backup's `skipBefore`. Files in
+  the snapshot's private section are listed too, marked as its (a sixth element, `1`):
+  before, a game folder's logs, screenshots and multiplayer map data, which can run to
+  thousands of files, were copied again at every backup. A failed
   backup or a failed validation leaves none (`mod-backup` deletes it as it starts and
   writes it again only at the end). A chunk range backup keeps the one before, but for the
   region files it merged.
@@ -647,9 +650,13 @@ read again stay out of those copies too (`CopyIndex`):
   snapshot than the newest (a command-line backup since, a snapshot deleted).
 - The backup lists the files left out with the rest (`SourceScan.addCarried`) and takes
   their entries from the snapshot before, checking each against it as it checks a file it
-  does not read again. One that does not match, or a snapshot before that is not the one
-  the carried file names, fails the backup; the next copy then takes every file. The check
-  after counts them as not read again (`Validator.copySkipped`).
+  does not read again; those of the private section go to the private snapshot, which
+  takes them from the private snapshot before. One that does not match, or a snapshot
+  before that is not the one the carried file names, fails the backup; the next copy then
+  takes every file. So does a file left out whose section the rules have changed since (it
+  has to be read into the other section). The check after counts them as not read again
+  (`Validator.copySkipped`), and its log line says how many files and bytes it did read
+  (`validation PASSED: chunks a/b, files c/d; read N file(s), X`).
 
 Snapshots are as they would be from a full copy. Files under links a rule backs up
 through, `.mcc` files and region files with chunks stored outside them are always copied.

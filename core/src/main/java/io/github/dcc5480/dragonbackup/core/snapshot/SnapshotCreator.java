@@ -190,6 +190,8 @@ public final class SnapshotCreator {
     private Integer loadedPrevVersion;
     /** The files and region files the next backup may leave out of its copy (CopyIndex), as this one recorded them. */
     public final Map<String, CopyIndex.Entry> copyIndex = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Those of the private section, as its snapshot recorded them (CopyIndex.Entry.privateSection). */
+    public final Map<String, CopyIndex.Entry> privateCopyIndex = new java.util.TreeMap<>();
     /** For CopyIndex.write: the next backup's skipBefore (0: it reads everything), and when it reads
      *  everything (never by time since the rolling read; the files it reads are left out of copyIndex). */
     public long nextSkipBefore;
@@ -359,19 +361,33 @@ public final class SnapshotCreator {
         }
         java.util.function.Predicate<String> privately = rules == null ? aliases::contains : p -> rules.test(p) || aliases.contains(p);
         SourceScan[] split = scan.split(privately);
+        // Files the copy left out go to the section that recorded them, which takes them from
+        // its snapshot before; the rules moving one to the other section need it read.
+        Map<String, CopyIndex.Entry> privateCarried = new java.util.TreeMap<>();
         if (opt.carried != null) {
-            for (List<Path> list : java.util.Arrays.asList(split[1].regionFiles, split[1].otherFiles)) {
-                for (Path p : list) {
-                    if (opt.carried.files.containsKey(SourceScan.relative(source, p))) {
-                        throw new IOException(SourceScan.relative(source, p) + " was left out of the copy as unchanged, but the rules"
-                                + " now keep it in the private section, which needs it read");
+            for (int section = 0; section < 2; section++) {
+                for (List<Path> list : java.util.Arrays.asList(split[section].regionFiles, split[section].otherFiles)) {
+                    for (Path p : list) {
+                        String key = SourceScan.relative(source, p);
+                        CopyIndex.Entry carried = opt.carried.files.get(key);
+                        if (carried == null) {
+                            continue;
+                        }
+                        if (carried.privateSection != (section == 1)) {
+                            throw new IOException(key + " was left out of the copy as unchanged, but the rules now keep it "
+                                    + (section == 1 ? "in" : "out of") + " the private section, which needs it read");
+                        }
+                        if (section == 1) {
+                            privateCarried.put(key, carried);
+                        }
                     }
                 }
             }
         }
         opt.scan = split[0];
         if (!split[1].isEmpty()) {
-            createPrivateSection(source, split[1], null);
+            createPrivateSection(source, split[1], null,
+                    privateCarried.isEmpty() ? null : new CopyIndex.Carried(opt.carried.version, privateCarried));
         }
     }
 
@@ -418,7 +434,7 @@ public final class SnapshotCreator {
             touched |= opt.range.touches(SourceScan.relative(split[1].root, path));
         }
         if (touched) {
-            createPrivateSection(source, split[1], previousPart == null ? -1 : previousPart);
+            createPrivateSection(source, split[1], previousPart == null ? -1 : previousPart, null);
         } else if (previousPart != null) {
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) previousPart);
             try (BackupStore priv = PrivateData.open(store)) {
@@ -507,8 +523,11 @@ public final class SnapshotCreator {
         return rules.hasPrivate() ? rules::isPrivate : null;
     }
 
-    /** Backs up scan in the private store under this snapshot's number (see backUpPrivateFiles). */
-    private void createPrivateSection(Path source, SourceScan scan, Integer previous) throws IOException {
+    /**
+     * Backs up scan in the private store under this snapshot's number (see backUpPrivateFiles);
+     * carried: its files the copy left out, recorded by the private snapshot before (or null).
+     */
+    private void createPrivateSection(Path source, SourceScan scan, Integer previous, CopyIndex.Carried carried) throws IOException {
         Options p = new Options();
         p.enableDiffs = opt.enableDiffs;
         p.diffThreshold = opt.diffThreshold;
@@ -531,6 +550,7 @@ public final class SnapshotCreator {
         p.partialRegion = opt.partialRegion;
         p.lostChunks = opt.lostChunks;
         p.version = store.nextVersion();
+        p.carried = carried;
         try (BackupStore priv = PrivateData.open(store)) {
             deleteOrphan(priv, p.version);
             SnapshotCreator creator = new SnapshotCreator(priv, p);
@@ -538,6 +558,9 @@ public final class SnapshotCreator {
             warnings.addAll(creator.warnings);
             alerts.addAll(creator.alerts);
             privateNotReadAgain = creator.notReadAgain;
+            for (Map.Entry<String, CopyIndex.Entry> e : creator.copyIndex.entrySet()) {
+                privateCopyIndex.put(e.getKey(), e.getValue().inPrivateSection());
+            }
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) privateVersion);
         }
     }
@@ -763,7 +786,7 @@ public final class SnapshotCreator {
                     regions.put(rr.key, rr.entry instanceof ChunkMap ? ((ChunkMap) rr.entry).trim() : rr.entry);
                 }
                 if (opt.onRegionProcessed != null) {
-                    opt.onRegionProcessed.accept(rr.sourceBytes);
+                    opt.onRegionProcessed.accept(carried(rr.key) != null ? 0 : rr.sourceBytes);  // left out of the copy: not read
                 }
             });
             if (range != null) {
@@ -825,7 +848,7 @@ public final class SnapshotCreator {
                             + " with the environment");
                 }
                 if (opt.onFileProcessed != null) {
-                    opt.onFileProcessed.accept(fr.sourceBytes);
+                    opt.onFileProcessed.accept(carried(fr.key) != null ? 0 : fr.sourceBytes);  // left out of the copy: not read
                 }
             });
             if (jars != null) {

@@ -117,6 +117,44 @@ def test_unchanged_files_stay_out_of_both_copies(tmp_path):
         assert files(out) == files(live), name
 
 
+def test_private_files_stay_out_of_both_copies_too(tmp_path):
+    """Files the rules keep in the private section (a world's player files; the game folder's
+    logs and screenshots, which can be many) are indexed too, marked private: the next copy
+    leaves them out like the rest, and the private snapshot takes them from the one before."""
+    world, game, store = make(tmp_path)
+    environment = store.parent / '_environments' / 'game'
+    (world / 'playerdata').mkdir()
+    (world / 'playerdata' / 'p.dat').write_bytes(b'player' * 100)
+    (game / 'logs').mkdir()
+    (game / 'logs' / '2026-01-01-1.log.gz').write_bytes(os.urandom(2000))
+    (game / 'screenshots').mkdir()
+    (game / 'screenshots' / 'a.png').write_bytes(b'\x89PNG' + os.urandom(5000))
+    age(world)
+    age(game)
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert index(store)['files']['playerdata/p.dat'][5] == 1  # the private section's
+    assert 'region/r.1.0.mca' in index(store)['files'] and len(index(store)['files']['region/r.1.0.mca']) == 5
+    for key in ('logs/2026-01-01-1.log.gz', 'screenshots/a.png'):
+        assert index(environment)['files'][key][5] == 1, key
+
+    proc, carried = backup(tmp_path, world, game, store, 1)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'playerdata/p.dat' in carried
+    for store_path, key in ((store, 'playerdata/p.dat'), (environment, 'logs/2026-01-01-1.log.gz'),
+                            (environment, 'screenshots/a.png')):
+        private = store_path / 'private' / 'store'
+        assert key in payload(private, 1)['other_files'], key
+        assert manifest(private, 1)['stats']['files_not_read_again'] >= 1
+    copied = [line for line in log(store).splitlines() if 'unchanged (' in line and 'left out' in line]
+    assert copied and '; 5 unchanged' in copied[-1], copied  # the game folder's five, its log and screenshot too
+    for store_path, live, name in ((store, world, 'world'), (environment, game, 'game')):
+        out = tmp_path / f'restored-{name}'
+        restore = cli('--store', str(store_path), 'restore', '1', str(out), *(['--confirm'] if name == 'game' else []))
+        assert restore.returncode == 0, restore.stdout + restore.stderr
+        assert files(out) == files(live), name
+
+
 def test_a_file_named_that_did_change_fails_the_backup(tmp_path):
     world, game, store = make(tmp_path)
     proc, _ = backup(tmp_path, world, game, store, 0)
