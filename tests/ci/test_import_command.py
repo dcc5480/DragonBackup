@@ -6,6 +6,7 @@ were, downloads and extracted copies removed, and every snapshot must restore ex
 import functools
 import http.server
 import json
+import os
 import shutil
 import tarfile
 import threading
@@ -128,6 +129,35 @@ def test_import_resumes_and_stops_when_validation_fails(tmp_path):
     assert proc.returncode == 1
     assert 'does not match its source' in proc.stderr and 'icon.png' in proc.stderr
     assert len(_snapshot_metadata(store)) == 2
+
+
+def test_import_reads_files_changed_with_the_same_size_and_time(tmp_path):
+    """Copies of a world can hold a file whose content differs while its size and time do not
+    (written through a memory map on Windows). A backup reads such a file in its turn; an
+    import reads every file of every copy, so each snapshot is exact, a repeat adds nothing."""
+    sources, contents = [], (300_000, 700_000, None)
+    for n, at in enumerate(contents):
+        source = _server_dir(tmp_path / f'copy-{n}', 'a')
+        world = source / 'server' / 'world'
+        mapped = world / 'data' / 'mapped.dat'
+        mapped.parent.mkdir(exist_ok=True)
+        data = bytearray(2 << 20)
+        data[contents[n - 1] if at is None else at] = 1  # outside the sample; the third repeats the second
+        mapped.write_bytes(data)
+        (mapped.parent / 'first.dat').write_bytes(bytes(3 << 20))  # the rolling read's first, not mapped.dat
+        for p in world.rglob('*'):
+            os.utime(p, (1_700_000_000, 1_700_000_000))
+        sources.append(world)
+    store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
+    proc = cli('--store', str(store), 'import', *map(str, sources), '--sort', 'given', '--restore-check',
+               '--report', str(report), jvm_args=('-Ddragonbackup.rereadEvery=24',))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [json.loads(line)['unchanged'] for line in report.read_text().splitlines()] == [False, False, True]
+    for n, world in enumerate(sources):
+        out = tmp_path / f'restored-{n}'
+        proc = cli('--store', str(store), 'restore', str(n), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (out / 'data' / 'mapped.dat').read_bytes() == (world / 'data' / 'mapped.dat').read_bytes()
 
 
 def test_import_refuses_ambiguous_sources(tmp_path):

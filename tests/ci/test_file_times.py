@@ -21,11 +21,7 @@ BOOKMARK = b'book\0\0\0\0mark'
 FINDER_INFO = 'com.apple.FinderInfo'
 
 
-# Windows' rule on every system: there a file written through a memory map keeps its time.
-MAPPED_KEEP_TIMES = ('-Ddragonbackup.testMappedWritesKeepTimes=true',)
-
-
-def backup(store, root, *extra, jvm_args=MAPPED_KEEP_TIMES):
+def backup(store, root, *extra, jvm_args=()):
     proc = cli('--store', str(store), 'backup', str(root), '--no-environment', *extra, jvm_args=jvm_args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -166,24 +162,18 @@ def test_unchanged_files_are_not_read_again(tmp_path):
     (source / 'config.txt').write_text('setting=1')
     (source / 'big.bin').write_bytes(os.urandom(17 << 20))
     (source / 'mapped.dat').write_bytes(bytes(1 << 20))  # as Applied Energistics 2's compass files
-    # Of 1 to 16 MiB too, but written whole, never through a memory map: kept by their sample.
-    (source / 'screenshots').mkdir()
-    (source / 'screenshots' / 'shot.png').write_bytes(os.urandom(2 << 20))
-    (source / 'pack.zip').write_bytes(os.urandom(2 << 20))
     age(source)
     backup(store, source)
     assert not_read(store, 0) == 0  # nothing to compare with
 
     backup(store, source)
     files = [p for p in source.rglob('*') if p.is_file()]
-    assert not_read(store, 1) == len(files) - 1  # mapped.dat is read whole each time
+    assert not_read(store, 1) == len(files)
     assert payload(store, 1) == payload(store, 0)
 
-    # A change keeping size and time: a small file is not read again (the validation after a
-    # mod's backup finds it, and the next backup reads everything); one of 16 MiB or more
-    # changed where its sample reads is read again, and so is a region file whose header
-    # changed; on Windows one of 1 to 16 MiB is read again whole, changed outside its sample
-    # too (a memory map there writes without a new time).
+    # A change keeping size and time: a small file is not read again until its turn in the
+    # rolling read (off here), nor a larger one changed outside its sample; one changed where
+    # its sample reads is read again, and so is a region file whose header changed.
     t = (source / 'config.txt').stat().st_mtime
     flip = lambda at: lambda b: b[:at(b)] + bytes([b[at(b)] ^ 1]) + b[at(b) + 1:]  # noqa: E731
     for path, change in ((source / 'config.txt', lambda b: b.replace(b'1', b'2')),
@@ -193,17 +183,58 @@ def test_unchanged_files_are_not_read_again(tmp_path):
         path.write_bytes(change(path.read_bytes()))
         os.utime(path, (t, t))
     backup(store, source)
-    assert not_read(store, 2) == len(files) - 3
+    assert not_read(store, 2) == len(files) - 2
     files2 = payload(store, 2)
-    assert files2['other_files']['config.txt'] == payload(store, 1)['other_files']['config.txt']
-    for name in ('big.bin', 'mapped.dat'):
-        assert files2['other_files'][name] != payload(store, 1)['other_files'][name]
+    for name in ('config.txt', 'mapped.dat'):
+        assert files2['other_files'][name] == payload(store, 1)['other_files'][name]
+    assert files2['other_files']['big.bin'] != payload(store, 1)['other_files']['big.bin']
 
     backup(store, source, '--read-all')
     assert not_read(store, 3) == 0
     out = tmp_path / 'out'
-    assert cli('--store', str(store), 'restore-files', '3', str(out), '--path', 'config.txt').returncode == 0
+    assert cli('--store', str(store), 'restore-files', '3', str(out), '--path', 'config.txt', '--path', 'mapped.dat').returncode == 0
     assert (out / 'config.txt').read_text() == 'setting=2'
+    assert (out / 'mapped.dat').read_bytes() == (source / 'mapped.dat').read_bytes()
+
+
+def test_the_rolling_read_finds_a_change_without_a_new_time(tmp_path):
+    """A mod's file of 1 MiB written through a memory map on Windows changes with the same size,
+    time and sample: the rolling read finds it within its number of backups, and every backup
+    reads it from then on, so its next change is in the next backup."""
+    every, source, store = 4, tmp_path / 'source', tmp_path / 'store'
+    source.mkdir()
+    for name in ('a.dat', 'b.dat', 'c.dat', 'mapped.dat'):  # mapped.dat's turn is not the first
+        (source / name).write_bytes(bytes(1 << 20))
+    age(source)
+    mapped = source / 'mapped.dat'
+    t = mapped.stat().st_mtime
+
+    def change(at):
+        data = bytearray(mapped.read_bytes())
+        data[at] ^= 1
+        mapped.write_bytes(bytes(data))
+        os.utime(mapped, (t, t))
+
+    def stored(version):
+        out = tmp_path / f'out-{version}'
+        proc = cli('--store', str(store), 'restore-files', str(version), str(out), '--path', 'mapped.dat')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return (out / 'mapped.dat').read_bytes()
+
+    jvm = (f'-Ddragonbackup.rereadEvery={every}',)
+    backup(store, source, jvm_args=jvm)
+    change(300_000)
+    found = None
+    for version in range(1, every + 1):
+        backup(store, source, jvm_args=jvm)
+        if payload(store, version)['other_files']['mapped.dat'].get('read_always'):
+            found = version
+            break
+    assert found and found > 1, 'found in its turn'
+    assert stored(found) == mapped.read_bytes() != stored(found - 1)
+    change(400_000)
+    backup(store, source, jvm_args=jvm)
+    assert stored(found + 1) == mapped.read_bytes()
 
 
 def test_a_file_changed_without_a_new_time_is_read_by_every_backup_after(tmp_path):
@@ -225,21 +256,20 @@ def test_a_file_changed_without_a_new_time_is_read_by_every_backup_after(tmp_pat
         mapped.write_bytes(bytes(data))
         os.utime(mapped, (t, t))
 
-    off = ('-Ddragonbackup.testMappedWritesKeepTimes=false',)
-    backup(store, source, jvm_args=off)
+    backup(store, source)
     change(100)
-    backup(store, source, jvm_args=off)  # trusts its time: not read
+    backup(store, source)  # trusts its time: not read
     assert not_read(store, 1) == 2
     assert 'read_always' not in json.dumps(payload(store, 1)['other_files']['data/mapped.dat'])
-    backup(store, source, '--read-all', jvm_args=off)  # the full read finds the change
+    backup(store, source, '--read-all')  # the full read finds the change
     entry = payload(store, 2)['other_files']['data/mapped.dat']
     assert entry['read_always'] is True and entry['ref'] != payload(store, 1)['other_files']['data/mapped.dat']['ref']
     change(200)
-    backup(store, source, jvm_args=off)
+    backup(store, source)
     assert not_read(store, 3) == 1, 'level.dat only'
     entry = payload(store, 3)['other_files']['data/mapped.dat']
     assert entry['read_always'] is True and entry['ref'] != payload(store, 2)['other_files']['data/mapped.dat']['ref']
-    backup(store, source, jvm_args=off)  # unchanged: read, kept, still marked
+    backup(store, source)  # unchanged: read, kept, still marked
     assert payload(store, 4)['other_files']['data/mapped.dat']['read_always'] is True
     out = tmp_path / 'out'
     assert cli('--store', str(store), 'restore', '3', str(out)).returncode == 0

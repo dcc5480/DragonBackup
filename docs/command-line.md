@@ -666,8 +666,9 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
   dated when its world was saved, not when it was imported. A source identical to the one
   before it is reported as `unchanged` and costs only a few kilobytes.
 - **Checks:**
-  - Each snapshot is validated against its source before the next one starts (the check the
-    mods run after every backup).
+  - Every file of every source is read, also those whose size and modification time are the
+    same as in the source before, and each snapshot is validated against its source before
+    the next one starts.
   - `--restore-check` also restores it in memory and compares every file with the source,
     region files chunk by chunk, byte for byte; nothing is written to disk. Region files and
     files whose entries are the same as in the previous snapshot, which passed this check,

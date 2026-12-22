@@ -596,17 +596,14 @@ read again: its entry is the previous one (`files_not_read_again` and
   times can be as coarse as 2 s), as a file changed after it was read has a later time.
 - Files of 1 MiB or more must also have the same sample (`sample`, region files
   `_sample`): XXH3-64 of the first 8 KiB (a region file's header, which changes with any
-  chunk saved), 4 KiB from the middle and the last 4 KiB. On Windows, files from 1 MiB to
-  16 MiB are read again whole instead: a file written through a memory map changes there
-  without a new modification time (one mod's 1 MiB map files do), and its changes can fall
-  outside the sample (macOS and Linux give such writes a new time). Files written whole,
-  never in place, keep the sample check there too: archives (`.jar`, `.zip`), images
-  (`.png`, `.jpg`, `.jpeg`) and native libraries (`.dll`, `.so`, `.dylib`, `.jnilib`).
-- A file of any size that a backup reading it finds changed while its modification time
-  stayed the same is marked (`read_always`, kept from snapshot to snapshot) and read by
-  every backup from then on. Small files are not read again otherwise, as reading thousands
-  of them takes a few milliseconds each on a hard disk or with Windows' scanning of each
-  opened file; the rolling read finds such a file.
+  chunk saved), 4 KiB from the middle and the last 4 KiB.
+- A file can still change with the same size, time and sample: on Windows, a file written
+  through a memory map keeps its modification time (Applied Energistics 2's 1 MiB compass
+  files are written so; macOS and Linux give such writes a new time). The rolling read
+  finds such a change when the file's turn comes, within 24 backups; the snapshots before
+  hold the file as it was last read. A file of any size found changed while its
+  modification time stayed the same is marked (`read_always`, kept from snapshot to
+  snapshot) and read by every backup from then on, so its later changes are not missed.
 - **The rolling read.** Each backup marks for the next one the files and region files it
   would not read again that were read longest ago, about 1/24 of their bytes (`reread` in
   a file's entry, `_reread` in a region file's), and the next backup reads those whole; the
@@ -618,8 +615,9 @@ read again: its entry is the previous one (`files_not_read_again` and
   its turn comes. So every file is read whole at least once in 24 backups, about a day of
   hourly backups, a little at each backup instead of all in one. The stats count
   `files_reread`, `files_reread_next` and `bytes_reread_next`.
-- Every file is read with `--read-all` (the mods' `readAllFiles`), for a chunk range
-  backup, and for the first backup after a validation failed (`read_all_next` in
+- Every file is read with `--read-all` (the mods' `readAllFiles`), by `import` (its copies
+  can be months apart, and its check compares every file with the source anyway), for a chunk
+  range backup, and for the first backup after a validation failed (`read_all_next` in
   `store_meta`); `full_read_at` records the last snapshot that read everything.
 - The check after a mod's backup does not read them either (`Validator.notReadAgain`),
   and reads everything when the backup did.
@@ -1393,9 +1391,8 @@ no setting needs one. Give them before `-jar`: `java -Ddragonbackup.rereadEvery=
 
 | Property | Default | What it does | Used by |
 |---|---|---|---|
-| `dragonbackup.rereadEvery` | 24 | The rolling read's number of backups; 0 marks nothing. | `tests/ci` (conftest, `test_copy_index`) |
+| `dragonbackup.rereadEvery` | 24 | The rolling read's number of backups; 0 marks nothing. | `tests/ci` (conftest, `test_copy_index`, `test_file_times`, `test_import_command`) |
 | `dragonbackup.zlib` | unset | `other`: stand in for a JVM whose zlib writes other bytes; `port`: use `ExactDeflate` where Java's zlib is standard. | `test_jar_storage`, `test_resaved_chunks` |
-| `dragonbackup.testMappedWritesKeepTimes` | false | Treat files as on Windows: 1 to 16 MiB read again whole. | `test_file_times`, `tools/ingest_series.py` |
 | `dragonbackup.freeSpace` | the disk's | Bytes free, as compaction sees them. | `test_store_editing` |
 | `dragonbackup.testCompactSwapFails` | false | The compaction's swap fails. | `test_jar_storage` |
 | `dragonbackup.readRetrySeconds` | 300 | How long reads that time out are tried again. | measurements by hand |

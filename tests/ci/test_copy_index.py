@@ -148,6 +148,14 @@ def test_private_files_stay_out_of_both_copies_too(tmp_path):
         assert manifest(private, 1)['stats']['files_not_read_again'] >= 1
     copied = [line for line in log(store).splitlines() if 'unchanged (' in line and 'left out' in line]
     assert copied and '; 5 unchanged' in copied[-1], copied  # the game folder's five, its log and screenshot too
+
+    # A mirror has each store's index as it is, so the first backup into it, used as the store, skips the same.
+    for store_path in (store, environment):
+        mirrors = tmp_path / 'mirrors'
+        proc = cli('mod-mirror', '--store-path', str(store_path), '--mirror', str(mirrors))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        copies = [p for p in mirrors.rglob('copy-index.json') if p.relative_to(mirrors).parts[-3] == store_path.name]
+        assert len(copies) == 1 and copies[0].read_bytes() == (store_path / 'private' / 'copy-index.json').read_bytes()
     for store_path, live, name in ((store, world, 'world'), (environment, game, 'game')):
         out = tmp_path / f'restored-{name}'
         restore = cli('--store', str(store_path), 'restore', '1', str(out), *(['--confirm'] if name == 'game' else []))

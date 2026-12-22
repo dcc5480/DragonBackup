@@ -460,6 +460,7 @@ final class ImportCommand {
                         opt.threads = threads;
                         opt.createdAt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(savedAt), ZoneOffset.UTC);
                         opt.log = Log::info;
+                        opt.readAll = true;  // copies may be months apart, and the check below reads every file
                         Map<String, Object> meta = new LinkedHashMap<>();
                         meta.put("import_source", s.key);
                         meta.put("source_saved_at", savedAt);
@@ -791,6 +792,7 @@ final class ImportCommand {
             opt.threads = threads;
             opt.createdAt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(savedAt), ZoneOffset.UTC);
             opt.log = Log::info;
+            opt.readAll = true;  // as the world's
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("import_source", s.key);
             meta.put("source_saved_at", savedAt);

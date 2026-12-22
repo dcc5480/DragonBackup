@@ -257,7 +257,7 @@ public final class CopyIndex {
                 if (!a.isRegularFile() || a.size() != e.size || mtime != e.mtime || mtime >= skipBefore) {
                     return false;
                 }
-                if (e.region ? !SnapshotCreator.sample(file, a.size()).equals(e.sample) : !SnapshotCreator.fileSkippable(key, file, a.size(), e.sample)) {
+                if (e.region ? !SnapshotCreator.sample(file, a.size()).equals(e.sample) : !SnapshotCreator.fileSkippable(file, a.size(), e.sample)) {
                     return false;
                 }
                 if (!e.region && !java.util.Objects.equals(SnapshotCreator.fileMode(file), e.mode)) {

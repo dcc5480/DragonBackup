@@ -146,17 +146,6 @@ public final class SnapshotCreator {
     static final long SKIP_MARGIN_MS = 3000;
     /** Files this large or larger have a sample (Manifests.SAMPLE_KEY), checked before not reading them. */
     static final long SAMPLE_MIN = 1 << 20;
-    /**
-     * On Windows, files from SAMPLE_MIN up to this size (those writtenWhole aside) are read
-     * again whole instead of trusting their sample: a file written through a memory map, as
-     * Applied Energistics 2 writes its 1 MiB compass files, changes there without a new
-     * modification time, and its changes can fall outside the sample. macOS and Linux give such
-     * writes a new time. A file of any size seen changed without one is read always
-     * (Manifests.READ_ALWAYS_KEY).
-     */
-    static final long SAMPLE_ONLY_FROM = 16L << 20;
-    private static final boolean MAPPED_WRITES_KEEP_TIMES = System.getProperty("os.name", "").startsWith("Windows")
-            || Boolean.getBoolean("dragonbackup.testMappedWritesKeepTimes");
     private static final int SAMPLE_PIECE = 4096;
     /** store_meta: the next snapshot reads every file (a validation found a difference after one that did not). */
     public static final String READ_ALL_NEXT = "read_all_next";
@@ -2281,38 +2270,18 @@ public final class SnapshotCreator {
 
     /**
      * Whether a file unchanged in size and time is not read again, by its sample (java-engine.md
-     * "Files not read again"): files under SAMPLE_MIN have none; on Windows those under
-     * SAMPLE_ONLY_FROM (writtenWhole aside) are always read; the rest must have the previous sample.
+     * "Files not read again"): files under SAMPLE_MIN have none; the rest must have the previous
+     * sample. A change that keeps the size, the time and the sample (a file written through a
+     * memory map on Windows, as Applied Energistics 2 writes its 1 MiB compass files) is found
+     * when the rolling read takes the file, which is then read always (Manifests.READ_ALWAYS_KEY).
      */
-    static boolean sampleRuleHolds(String key, long size, String prevSample, String sample) {
-        return size < SAMPLE_MIN ? prevSample == null
-                : (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || writtenWhole(key)) && sample != null && sample.equals(prevSample);
-    }
-
-    /** Endings of files written whole, never changed in place through a memory map. */
-    private static final String[] WRITTEN_WHOLE = {".jar", ".zip", ".png", ".jpg", ".jpeg", ".dll", ".so", ".dylib", ".jnilib"};
-
-    /**
-     * Whether a file is of a kind written whole (archives such as jars and resource packs,
-     * images such as screenshots, native libraries): on Windows its sample is trusted as on
-     * other systems (SAMPLE_ONLY_FROM), as such files are never changed in place.
-     */
-    static boolean writtenWhole(String key) {
-        String k = key.toLowerCase(java.util.Locale.ROOT);
-        for (String end : WRITTEN_WHOLE) {
-            if (k.endsWith(end)) {
-                return true;
-            }
-        }
-        return false;
+    static boolean sampleRuleHolds(long size, String prevSample, String sample) {
+        return size < SAMPLE_MIN ? prevSample == null : sample != null && sample.equals(prevSample);
     }
 
     /** sampleRuleHolds, reading the sample from the file only when it is needed. */
-    static boolean fileSkippable(String key, Path path, long size, String prevSample) throws IOException {
-        if (size < SAMPLE_MIN) {
-            return prevSample == null;
-        }
-        return (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || writtenWhole(key)) && sample(path, size).equals(prevSample);
+    static boolean fileSkippable(Path path, long size, String prevSample) throws IOException {
+        return size < SAMPLE_MIN ? prevSample == null : sample(path, size).equals(prevSample);
     }
 
     private void skipped(String key, long size) {
@@ -2473,9 +2442,9 @@ public final class SnapshotCreator {
             if (prev != null && !prev.removed && skipBefore != null && !Manifests.readAlways(prevInfo) && !marked
                     && unchanged(fr.mtime, size, Manifests.mtime(prevInfo, false), reader.getFileSize(fr.key, prev.version))) {
                 String prevSample = Manifests.sample(prevInfo, false);
-                if (carried != null ? sampleRuleHolds(fr.key, size, prevSample, carried.sample)
+                if (carried != null ? sampleRuleHolds(size, prevSample, carried.sample)
                         && java.util.Objects.equals(mode, Manifests.parseFileRef(prevInfo).mode)
-                        : fileSkippable(fr.key, path, size, prevSample)) {
+                        : fileSkippable(path, size, prevSample)) {
                     // Not read again: as in the previous snapshot.
                     fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
                     fr.attrs = Manifests.attrs(prevInfo);

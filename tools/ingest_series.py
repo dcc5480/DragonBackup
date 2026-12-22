@@ -300,10 +300,7 @@ def main():
     work = args.work or REPO / 'Sample Worlds' / 'Tests' / args.name
     store, world = work / 'store', work / 'world' / args.name
     downloads, extracted, restored = work / 'downloads', work / 'extracted', work / 'restored'
-    # Windows' rule for files a memory map writes (their times stay the same) on every system:
-    # the snapshots can be archives of worlds played on Windows, with Windows' file times,
-    # extracted one after another, so a mod's file changed that way looks unchanged here too.
-    base_cmd = [*java_command(('-Ddragonbackup.testMappedWritesKeepTimes=true',)), '-q'] + \
+    base_cmd = [*java_command(), '-q'] + \
         (['--threads', str(args.threads)] if args.threads else [])
     env = java_env()
 
@@ -354,7 +351,10 @@ def main():
                 remove(extracted)
             world_bytes = dir_size(world)
 
-            backup_seconds = cli('backup', str(world), '--no-environment')
+            # Every file read, as an import does: on Windows a mod's file written through a
+            # memory map keeps its time, and the copies can be months apart,
+            # and each must restore exactly (a backup finds such a change in the file's turn).
+            backup_seconds = cli('backup', str(world), '--no-environment', '--read-all')
             stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
             added = added_bytes(stats)
             validate_seconds = cli('validate', str(index), str(world))
