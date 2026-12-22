@@ -599,14 +599,18 @@ public final class SnapshotCreator {
             // Operators hear of a link when it first appears or changes, not at every backup.
             Map<String, Object> before = previousLinks(prevVersion);
             List<String> changed = new ArrayList<>();
+            String changedPath = null;
             for (Map.Entry<String, String> e : scan.links.entrySet()) {
                 if (!e.getValue().equals(before.get(e.getKey()))) {
+                    changedPath = changedPath == null ? e.getKey() : changedPath;
                     changed.add(e.getKey() + " -> " + e.getValue());
                 }
             }
             if (!changed.isEmpty()) {
                 alerts.add(changed.size() + " new symbolic link(s) kept as links, not followed: what they point to is not in this"
-                        + " backup (" + some(changed, 5) + ")");
+                        + " backup (" + some(changed, 5) + "). To back that up too, add a rule such as \">"
+                        + (changed.size() > 5 ? "*" : "/" + changedPath) + "\" to "
+                        + (world ? "world-backup.txt" : "environment-backup.txt"));
             }
         }
         if (!scan.followed.isEmpty()) {

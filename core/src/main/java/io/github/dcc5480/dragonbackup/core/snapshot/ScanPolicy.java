@@ -86,15 +86,17 @@ public final class ScanPolicy {
         // other folders named cache are backed up, as some hold what cannot be rebuilt, such
         // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
-        // which it recreates; webcache*/ is its browser's, with cookies; clientId.txt numbers the
-        // installation) and the game's sounds and languages by hash (assets/objects/, which it
+        // which it recreates; launcher/ is the program itself, which updates itself; webcache*/ is
+        // its browser's, with cookies, as feather/cef_cache/ is the Feather client's; clientId.txt
+        // numbers the installation) and the game's sounds and languages by hash (assets/objects/, which it
         // downloads again; thousands of files), and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
         // config/oauth.cfg). Last, where the mods prepare a world restore beside a server's
         // world when the backups are on another drive (a copy of the world while it lasts).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
                 "/config/dragonbackup/cli/", "/plugins/DragonBackup/cli/",
                 "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/", "/launcher_*",
-                "/webcache/", "/webcache2/", "/clientId.txt", "/treatment_tags.json", "/assets/objects/",
+                "/launcher/", "/webcache/", "/webcache2/", "/clientId.txt", "/treatment_tags.json", "/assets/objects/",
+                "/feather/cef_cache/", "/feather/cache/",
                 ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }

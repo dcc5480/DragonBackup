@@ -27,7 +27,9 @@ backups. Environment backups also leave out what has a backup of its own or is r
 - a launcher's download cache at the top of the game folder (`cache/`: copies of the pack's
   mods and of the game);
 - the game's sounds and languages where the official launcher keeps them
-  (`assets/objects/`), which it downloads again;
+  (`assets/objects/`), and the launcher's own program (`launcher/`), which it downloads
+  again;
+- the Feather client's download cache (`feather/cache/`);
 - CoreTweaks' class caches (`coretweaks/cache/`);
 - the backup engine Dragon Backup unpacks from its jar (`config/dragonbackup/cli/`); the
   Dragon Backup jar in `mods/` is backed up like any mod;
@@ -41,8 +43,9 @@ JourneyMap's and VoxelMap's explored maps.
 them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as account-switcher mods name theirs; the official
 launcher's files at the top of the game folder (`launcher_*`: its accounts and tokens, and
 `launcher_profiles.json`, where older launchers kept them; `webcache/` and `webcache2/`: its
-browser's data, with cookies; `clientId.txt` and `treatment_tags.json`); and saved logins of account
-mods (`.ReAuth.cfg`, `config/oauth.cfg`). A restore leaves the current ones as they are; if
+browser's data, with cookies; `clientId.txt` and `treatment_tags.json`); the Feather client's
+browser data (`feather/cef_cache/`); and saved logins of account mods (`.ReAuth.cfg`,
+`config/oauth.cfg`). A restore leaves the current ones as they are; if
 the game folder is lost, the launcher makes its list of installations again with its
 defaults. Mods can keep other secrets, such as tokens or passwords in their configs, which
 backups cannot recognize: leave those out with a [rule](#leaving-more-out) if the backups may
@@ -161,8 +164,9 @@ the same, without the private files (a restore says they are missing).
 
 Symbolic links (and Windows junctions) are backed up as links, not followed: what a link
 leads to is not in the backup. Each backup with links names them in its log, and operators
-see a link in chat when it first appears or changes, so a folder kept elsewhere through a
-link (a world's `region/` on another drive, say) is noticed. Links are kept in the private
+see a link in chat when it first appears or changes, with a rule that would back up what it
+leads to, so a folder kept elsewhere through a link (a world's `region/` on another drive,
+say) is noticed. Links are kept in the private
 section, since they often name folders by full path.
 
 **Restoring links.** A restore makes a link again if it leads inside the restored folder.
@@ -185,7 +189,7 @@ either way; restore the two one at a time. Chunk restores are not refused.
 starting with `>` in `world-backup.txt` or `environment-backup.txt` (not in a world's own
 rules, where it is ignored with a warning, since a world from someone else brings those):
 `>region` for a world whose `region/` is on a faster drive, `>/mods` for a game folder whose
-mods are shared with another (as in an instance Prism copied with symbolic links). What the link leads to is then backed up as if it were in the
+mods are shared with another. What the link leads to is then backed up as if it were in the
 link's place. By default a restore puts a new folder (or file) in the link's place: the link
 is gone after the restore, and what it led to is left as it was. If you made the link
 yourself, set `restoreThroughLinks` to `true`: a restore then restores what the link leads
@@ -194,6 +198,25 @@ after. Minecraft 1.20 and later open a world with a link in it only if `allowed_
 in the game folder names where it leads, such as `[prefix]D:/fast/region`. A link that leads
 to a folder holding it, to a folder already backed up through another link, or nowhere,
 stays a link, and the backup's warnings say why.
+
+**Links that launchers make.** Some launchers fill a game folder with links, so a backup of
+it holds little until you add rules:
+
+- **Prism Launcher** can copy an instance with links. With symbolic links and "Link files
+  recursively", every file is a link, worlds included unless "Don't link saves" is ticked.
+  Add the rule `>*` (every link) to `environment-backup.txt`, and to `world-backup.txt` if
+  the worlds are linked too. Without "Link files recursively" the whole game folder is one
+  link, which is backed up without a rule; both instances then share everything, so a
+  restore changes both. Copies made with hard links or clones need nothing: they are backed
+  up as ordinary files, and a restore does not change the other instance.
+- **Dawn** (which replaced Feather) has Auto Sync. Profiles using it share one game folder,
+  and each profile's own `mods/`, `resourcepacks/` and `shaderpacks/` are linked into it
+  while the game runs. Worlds are backed up as usual. For the rest, add the rules `>/mods`,
+  `>/resourcepacks` and `>/shaderpacks` to `environment-backup.txt`. Turn Auto Sync off for
+  the profile before you restore the game folder: such a restore has not been tested with
+  Auto Sync on.
+- **The Modrinth app** copies mods into each instance (some earlier versions used hard
+  links), so it needs nothing.
 
 Nothing Dragon Backup deletes or moves follows a link: deleting a folder with a junction in
 it removes the junction, never what it leads to.

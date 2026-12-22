@@ -93,6 +93,19 @@ public final class FileOps {
     }
 
     /**
+     * As walkFileTree, but a root that is itself a symbolic link to a folder is walked as that
+     * folder, not visited as a link: the folder asked for, such as the game folder of an
+     * instance Prism Launcher copied with symbolic links.
+     */
+    public static void walkRoot(Path root, java.nio.file.FileVisitor<Path> visitor) throws IOException {
+        if (Files.isSymbolicLink(root) && Files.isDirectory(root)) {
+            walkThrough(root, visitor);
+        } else {
+            Files.walkFileTree(root, visitor);
+        }
+    }
+
+    /**
      * Walks the folder a symbolic link leads to through the link's own path, so every path
      * stays under it, as walkFileTree walks a folder (it visits a link as a file).
      */
@@ -551,7 +564,7 @@ public final class FileOps {
         List<Path> all = new ArrayList<>();
         java.util.Set<Path> followed = new java.util.HashSet<>();
         java.util.Set<Path> seen = compiled.hasFollows() ? seenFrom(source) : null;
-        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+        walkRoot(source, new SimpleFileVisitor<Path>() {
             private boolean follow(Path p) {
                 if (seen != null && compiled.follows(SourceScan.relative(source, p)) && followable(p, seen)) {
                     followed.add(p);

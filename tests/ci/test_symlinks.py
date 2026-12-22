@@ -225,6 +225,7 @@ def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
 
     first = backup()
     assert len(first) == 1 and '4 new symbolic link(s)' in first[0] and 'up-link -> ' + UP in first[0]
+    assert 'add a rule such as ">/absolute-link.dat" to world-backup.txt' in first[0]
     assert backup() == []  # the same links: in the log, not in chat again
     os.remove(linked_world / 'up-link')
     os.symlink('../somewhere-else', linked_world / 'up-link')
@@ -269,3 +270,92 @@ def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_pa
     assert not os.path.islink(out / 'absolute-link.dat') and (out / 'absolute-link.dat').read_bytes() == b'x' * 1000
     assert os.readlink(out / 'loop') == '.'
     assert (tmp_path / 'elsewhere' / 'big.dat').read_bytes() == b'x' * 1000
+
+
+def _tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+
+
+def _copy_with(link, source, dest):
+    """A copy as Prism Launcher makes one: real folders, each file a link to the original's."""
+    for p in sorted(source.rglob('*')):
+        target = dest / p.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if p.is_dir():
+            target.mkdir(exist_ok=True)
+        else:
+            link(p, target)
+
+
+def test_a_world_of_linked_files_is_backed_up_through_a_rule(tmp_path):
+    """An instance a launcher copied with symbolic links, its worlds too: every file is a link,
+    so a backup holds none of them, says so and names the rule that takes them all."""
+    if not _can_link(tmp_path):
+        pytest.skip('this system makes no symbolic links (Windows without developer mode)')
+    original = tmp_path / 'original'
+    write_world(original, VERSION, 'a')
+    (original / 'data').mkdir(exist_ok=True)
+    (original / 'data' / 'x.dat').write_bytes(b'x')
+    before = _tree(original)
+    world = tmp_path / 'copy' / 'world'
+    _copy_with(os.symlink, original, world)
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(tmp_path / 'links'))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not payload(tmp_path / 'links', 0)['regions']
+    assert 'add a rule such as ">*" to world-backup.txt' in proc.stdout + proc.stderr
+
+    rules = tmp_path / 'world-backup.txt'
+    rules.write_text('>*\n')
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _tree(out) == before == _tree(original)
+    assert not any(p.is_symlink() for p in out.rglob('*'))
+
+
+def test_a_restore_into_hard_linked_files_leaves_the_original_alone(tmp_path):
+    """An instance a launcher copied with hard links: both have the same files. A chunk restore
+    writes new ones, so the other instance's world stays as it was."""
+    original = tmp_path / 'original'
+    write_world(original, VERSION, 'a')
+    world = tmp_path / 'copy' / 'world'
+    _copy_with(os.link, original, world)
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    write_world(tmp_path / 'later', VERSION, 'b')
+    region = world / 'region' / 'r.0.0.mca'
+    region.write_bytes((tmp_path / 'later' / 'region' / 'r.0.0.mca').read_bytes())  # in place, as the game writes
+    before = _tree(original)
+    proc = cli('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '3,0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert region.read_bytes() != before['region/r.0.0.mca']
+    assert _tree(original) == before
+
+
+@pytest.mark.parametrize('command', ['mod-backup', 'mod-backup-environment'])
+def test_a_game_folder_that_is_a_link_is_backed_up(tmp_path, command):
+    """An instance whose whole game folder is a link to another's: the folder asked for is backed
+    up, not the link."""
+    if not _can_link(tmp_path):
+        pytest.skip('this system makes no symbolic links (Windows without developer mode)')
+    game = tmp_path / 'original' / '.minecraft'
+    (game / 'mods').mkdir(parents=True)
+    (game / 'mods' / 'a.jar').write_bytes(b'jar')
+    (game / 'options.txt').write_text('fov:70')
+    write_world(game / 'saves' / 'w', VERSION, 'a')
+    linked = tmp_path / 'copy' / '.minecraft'
+    linked.parent.mkdir()
+    os.symlink(game, linked, target_is_directory=True)
+    environment = linked / 'dragon_backups' / '_environments' / 'g'
+    args = ['--environment-path', str(linked), '--environment-name', 'g']
+    if command == 'mod-backup':
+        args += ['--world-path', str(linked / 'saves' / 'w'), '--store-path', str(linked / 'dragon_backups' / 'w')]
+    else:
+        args += ['--store-path', str(environment)]
+    for n in range(2):
+        proc = cli(command, *args)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert set(payload(environment, n)['other_files']) == {'mods/a.jar', 'options.txt'}, proc.stdout + proc.stderr

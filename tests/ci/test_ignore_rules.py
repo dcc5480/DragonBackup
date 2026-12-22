@@ -148,13 +148,14 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
         'launcher_accounts_microsoft_store.json', 'launcher_msa_credentials.bin', 'launcher_profiles.json',
         'launcher_ui_state.json', 'launcher_log.txt', '.ReAuth.cfg', 'config/oauth.cfg', 'config/launcher_x.json',
         'webcache2/Default/Cookies', 'webcache/Cookies', 'clientId.txt', 'treatment_tags.json', 'assets/objects/ab/abcd',
+        'launcher/launcher.so', 'feather/cef_cache/Cookies', 'feather/cache/x.bin', 'feather/mods.json', 'config/launcher/a.cfg',
         'config/x/webcache/map.bin', 'options.txt')})
     store = tmp_path / 'dragon_backups' / 'world'
     proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
                '--environment-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'game') == {
-        'config/launcher_x.json', 'config/x/webcache/map.bin', 'options.txt'}
+        'config/launcher_x.json', 'config/x/webcache/map.bin', 'config/launcher/a.cfg', 'feather/mods.json', 'options.txt'}
 
 
 def test_launchers_records_of_the_instance_are_private(tmp_path):

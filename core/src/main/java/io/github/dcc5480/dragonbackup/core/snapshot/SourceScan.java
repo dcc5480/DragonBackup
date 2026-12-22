@@ -179,7 +179,7 @@ public final class SourceScan {
         Set<Path> dirs = new HashSet<>();
         Set<Path> holding = new HashSet<>();
         Set<Path> failed = new HashSet<>();
-        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+        FileOps.walkRoot(root, new SimpleFileVisitor<Path>() {
             /** A link or junction a ">" rule names, which leads to a folder or file not yet walked. */
             private boolean follow(Path link) {
                 if (seen == null || !compiled.follows(relative(root, link))) {
