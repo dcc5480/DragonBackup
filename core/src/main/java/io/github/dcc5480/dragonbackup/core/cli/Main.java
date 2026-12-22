@@ -168,7 +168,7 @@ public final class Main {
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
             "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
             "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
-            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--undo", "--verbose", "-v",
+            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--trust-times", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",

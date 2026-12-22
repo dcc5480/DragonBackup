@@ -36,6 +36,8 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'config/somemod/token_do_not_share.txt': 'token',
         'launcher_accounts.json': 'launcher logins',
         'launcher_msa_credentials.bin': 'launcher tokens',
+        'webcache2/Default/Cookies': 'cookies',
+        'assets/objects/ab/abcd': 'a sound',
     })
     write(restored, {
         'config/dragonbackup/dragonbackup.json': 'old settings',
@@ -58,6 +60,8 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'config/somemod/token_do_not_share.txt': 'token',
         'launcher_accounts.json': 'launcher logins',
         'launcher_msa_credentials.bin': 'launcher tokens',
+        'webcache2/Default/Cookies': 'cookies',
+        'assets/objects/ab/abcd': 'a sound',
     }, 'coretweaks/cache/ and the rendered map are left out of backups but dropped on restore'
 
 

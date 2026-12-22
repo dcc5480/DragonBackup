@@ -158,12 +158,37 @@ public final class CopyIndex {
      * close() writes those it left out to carriedOut, for mod-backup's --carried. bundle: the
      * world is several folders backed up together, each under its folder's name.
      */
-    public static Skips open(Path store, Path carriedOut, boolean bundle) {
+    static Skips open(Path store, Path carriedOut, boolean bundle) {
+        return open(store, carriedOut, bundle, (java.util.function.Function<Path, ScanPolicy.Compiled>) null);
+    }
+
+    /** For the mods' copy of a world, by its rules now (as ScanPolicy.worldCopyFilter reads them). JDK types only. */
+    public static Skips open(Path store, Path carriedOut, boolean bundle, Path policyFile) {
+        return open(store, carriedOut, bundle, root -> {
+            try {
+                return ScanPolicy.build(root, ScanPolicy.DEFAULT_WORLD_PATTERNS, store, null, null, policyFile, null).compile(root);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+    }
+
+    /**
+     * As above; rules: a folder's rules now (null: not looked at). A file they put in the
+     * other section than the index has it in (a "?" rule added, or a new default) is not left
+     * out, as it has to be read into that section.
+     */
+    static Skips open(Path store, Path carriedOut, boolean bundle, java.util.function.Function<Path, ScanPolicy.Compiled> rules) {
         Index index = read(store);
         if (index == null || System.currentTimeMillis() > index.fullReadDue - DUE_MARGIN_MS) {
             return null;
         }
-        return new Skips(index.version, index.skipBefore, index.files, carriedOut, bundle);
+        return new Skips(index.version, index.skipBefore, index.files, carriedOut, bundle, rules);
+    }
+
+    /** For the engine's own copy of a game folder, by its rules now. */
+    public static Skips open(Path store, ScanPolicy.Compiled rules) {
+        return open(store, null, false, root -> rules);
     }
 
     /** An index as written. */
@@ -229,14 +254,18 @@ public final class CopyIndex {
         private final Map<String, Entry> index;
         private final Path carriedOut;
         private final boolean bundle;
+        private final java.util.function.Function<Path, ScanPolicy.Compiled> rules;
+        private final Map<Path, ScanPolicy.Compiled> compiled = new ConcurrentHashMap<>();
         private final Map<String, Entry> carried = new ConcurrentHashMap<>();
 
-        Skips(int version, long skipBefore, Map<String, Entry> index, Path carriedOut, boolean bundle) {
+        Skips(int version, long skipBefore, Map<String, Entry> index, Path carriedOut, boolean bundle,
+              java.util.function.Function<Path, ScanPolicy.Compiled> rules) {
             this.version = version;
             this.skipBefore = skipBefore;
             this.index = index;
             this.carriedOut = carriedOut;
             this.bundle = bundle;
+            this.rules = rules;
         }
 
         /** Whether the file at rel under root (the folder being copied) is left out. */
@@ -252,6 +281,9 @@ public final class CopyIndex {
             }
             Path file = root.resolve(rel);
             try {
+                if (rules != null && compiled.computeIfAbsent(root, rules).isPrivate(rel) != e.privateSection) {
+                    return false;
+                }
                 BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 long mtime = a.lastModifiedTime().toMillis();
                 if (!a.isRegularFile() || a.size() != e.size || mtime != e.mtime || mtime >= skipBefore) {

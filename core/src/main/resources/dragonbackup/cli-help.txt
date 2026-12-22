@@ -614,6 +614,13 @@ Environments (the game folder around a world):
 Checks and output:
   --restore-check          Also restore each snapshot in memory and compare every file
                            with its source, byte for byte
+  --trust-times            Do not read files whose size and modification time are the same
+                           as in the source before (files of 1 MiB or more are sampled),
+                           nor check them. Faster for folders of copies made close
+                           together, most of all on a hard disk or a network drive. A file
+                           changed without a new time keeps its earlier content in the
+                           snapshots, until it is read in its turn (within 24 sources).
+                           By default every file is read
   --skip-unreadable        Import the other sources when some cannot be read, and list
                            those
   --no-partial             A zip cut off before its end (copied while it was being

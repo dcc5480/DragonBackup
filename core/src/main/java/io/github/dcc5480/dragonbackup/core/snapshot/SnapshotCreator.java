@@ -194,7 +194,11 @@ public final class SnapshotCreator {
     public final Set<String> rangeRegions = new java.util.TreeSet<>();
     private final java.util.concurrent.atomic.AtomicLong skippedFiles = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
-    /** The paths not read again (regions and files), for the validation after (Validator.notReadAgain). */
+    /**
+     * The paths (regions and files) the validation after need not read (Validator.notReadAgain):
+     * those not read again, and those read whole whose content is the previous snapshot's by
+     * the hash the validation would compare too.
+     */
     public final Set<String> notReadAgain = Collections.synchronizedSet(new HashSet<>());
     /** Those of the private section. */
     public Set<String> privateNotReadAgain = Collections.emptySet();
@@ -808,6 +812,9 @@ public final class SnapshotCreator {
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
+                if ("unchanged".equals(fr.result)) {
+                    notReadAgain.add(fr.key);
+                }
                 Object entry = Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample);
                 if (entry instanceof Map && !((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {
                     // When it was last read in its turn, if not when it was stored (the rolling
@@ -1253,6 +1260,7 @@ public final class SnapshotCreator {
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sourceTable = bytes.length >= 2 * RegionFile.SECTOR ? Arrays.copyOfRange(bytes, RegionFile.SECTOR, 2 * RegionFile.SECTOR) : null;
+                notReadAgain.add(rr.key);
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
                 rr.total = n;

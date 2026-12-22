@@ -247,7 +247,10 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
       try:
         # 1.21.2+ servers stop ticking 60 s after the last player leaves, which also stops
         # unloading chunks: a pregeneration ran out of memory so. Older versions ignore the key.
+        # Without sync-chunk-writes (1.16+, on by default) each chunk's write does not wait for
+        # the disk: on a hard disk a save of 4,096 chunks took 12 minutes, past the RCON timeout.
         props = {'level-seed': str(seed), 'spawn-protection': '0', 'pause-when-empty-seconds': '0',
+                 'sync-chunk-writes': 'false',
                  **(extra_properties or {})}
         # A pregeneration logs the server's garbage collections: a run that stalls then shows
         # whether its heap was full (Java 9+ servers; older ones have no -Xlog).

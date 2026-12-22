@@ -132,6 +132,8 @@ every backup (setting `validate`), against the temporary copy of the world they 
   read them either: their entries are the earlier snapshot's, validated then. A change that
   keeps both size and time is backed up when the file's turn comes in the rolling read (within
   about 24 backups), with `--read-all` (setting `readAllFiles`), or after a validation fails.
+- **Files read and found unchanged.** A file or region file the backup read whole, and whose
+  hash is the one stored, was compared then and is not read a second time.
 - `--full-validate` rebuilds the versions taken over too, and reads every file.
 
 A snapshot that does not validate fails the backup. After a world backup the mods keep the

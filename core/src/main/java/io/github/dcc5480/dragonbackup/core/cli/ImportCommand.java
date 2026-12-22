@@ -451,6 +451,7 @@ final class ImportCommand {
                     double backupSeconds = 0;
                     boolean unchanged = false;
                     long t1 = System.nanoTime();
+                    SnapshotCreator backup = null;
                     if (s.version == null) {
                         SnapshotCreator.Options opt = new SnapshotCreator.Options();
                         opt.name = s.label;
@@ -460,7 +461,7 @@ final class ImportCommand {
                         opt.threads = threads;
                         opt.createdAt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(savedAt), ZoneOffset.UTC);
                         opt.log = Log::info;
-                        opt.readAll = true;  // copies may be months apart, and the check below reads every file
+                        opt.readAll = !a.flag("--trust-times");  // copies may be months apart: a file's turn in the rolling read too late
                         Map<String, Object> meta = new LinkedHashMap<>();
                         meta.put("import_source", s.key);
                         meta.put("source_saved_at", savedAt);
@@ -482,6 +483,7 @@ final class ImportCommand {
                             opt.onFileProcessed = meter.item();
                         }
                         SnapshotCreator creator = new SnapshotCreator(backupStore, opt);
+                        backup = creator;
                         try {
                             s.version = creator.create(world);
                             writePartialList(backupStore, s.version);
@@ -524,7 +526,7 @@ final class ImportCommand {
                     }
 
                     long t2 = System.nanoTime();
-                    Validator.Result r = new Validator(backupStore, threads, false).validate(s.version, world, 20);
+                    Validator.Result r = validator(backupStore, backup).validate(s.version, world, 20);
                     double validateSeconds = seconds(t2);
                     if (!r.valid.get()) {
                         List<String> errors = new ArrayList<>(r.regionErrors);
@@ -783,6 +785,7 @@ final class ImportCommand {
             warn(prefix + ": environment: " + env.ignored.size() + " path(s) left out by the ignore rules: " + preview(env.ignored), env.ignored);
         }
         long t0 = System.nanoTime();
+        SnapshotCreator backup = null;
         if (s.version == null) {
             SnapshotCreator.Options opt = new SnapshotCreator.Options();
             opt.snapshotKind = "environment";
@@ -792,7 +795,7 @@ final class ImportCommand {
             opt.threads = threads;
             opt.createdAt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(savedAt), ZoneOffset.UTC);
             opt.log = Log::info;
-            opt.readAll = true;  // as the world's
+            opt.readAll = !a.flag("--trust-times");  // as the world's
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("import_source", s.key);
             meta.put("source_saved_at", savedAt);
@@ -805,6 +808,7 @@ final class ImportCommand {
             opt.metadata = meta;
             partial(s, envDir, world, opt, meta, prefix + ": environment");
             SnapshotCreator creator = new SnapshotCreator(envStore, opt);
+            backup = creator;
             s.version = creator.create(envDir);
             writePartialList(envStore, s.version);
             env.unchanged = creator.unchanged;
@@ -822,7 +826,7 @@ final class ImportCommand {
             env.added += n instanceof Number ? ((Number) n).longValue() : 0;
         }
         long t1 = System.nanoTime();
-        Validator.Result r = new Validator(envStore, threads, false).validate(version, envDir, 20);
+        Validator.Result r = validator(envStore, backup).validate(version, envDir, 20);
         env.validateSeconds = seconds(t1);
         if (!r.valid.get()) {
             List<String> errors = new ArrayList<>(r.regionErrors);
@@ -845,6 +849,19 @@ final class ImportCommand {
         Main.updateMetadata(envStore, version, mark);
         s.validated = true;
         return env;
+    }
+
+    /**
+     * The check of a snapshot: what its backup in this run (null: an earlier run's) found
+     * unchanged, or did not read (--trust-times), is not read a second time.
+     */
+    private Validator validator(BackupStore of, SnapshotCreator backup) {
+        Validator v = new Validator(of, threads, false);
+        if (backup != null) {
+            v.notReadAgain = backup.notReadAgain;
+            v.privateNotReadAgain = backup.privateNotReadAgain;
+        }
+        return v;
     }
 
     /**

@@ -26,6 +26,8 @@ backups. Environment backups also leave out what has a backup of its own or is r
 - the worlds (`saves/`, and a server's world folders);
 - a launcher's download cache at the top of the game folder (`cache/`: copies of the pack's
   mods and of the game);
+- the game's sounds and languages where the official launcher keeps them
+  (`assets/objects/`), which it downloads again;
 - CoreTweaks' class caches (`coretweaks/cache/`);
 - the backup engine Dragon Backup unpacks from its jar (`config/dragonbackup/cli/`); the
   Dragon Backup jar in `mods/` is backed up like any mod;
@@ -38,7 +40,8 @@ JourneyMap's and VoxelMap's explored maps.
 **Saved logins** are left out too: files and folders whose name says not to send or share
 them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as account-switcher mods name theirs; the official
 launcher's files at the top of the game folder (`launcher_*`: its accounts and tokens, and
-`launcher_profiles.json`, where older launchers kept them); and saved logins of account
+`launcher_profiles.json`, where older launchers kept them; `webcache/` and `webcache2/`: its
+browser's data, with cookies; `clientId.txt` and `treatment_tags.json`); and saved logins of account
 mods (`.ReAuth.cfg`, `config/oauth.cfg`). A restore leaves the current ones as they are; if
 the game folder is lost, the launcher makes its list of installations again with its
 defaults. Mods can keep other secrets, such as tokens or passwords in their configs, which
@@ -146,7 +149,10 @@ players, holds their addresses or describes this computer:
 - in the game folder: the lists of players who joined, operators, the whitelist and bans;
   the client's server list, command history and screenshots; map mods' maps and waypoints of
   servers; Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
-  folders by full path); Finder aliases (which hold full paths) and symbolic links.
+  folders by full path); what some launchers record there about the instance, which can name
+  an account and folders by full path (`instance.json` from ATLauncher and the FTB App,
+  `minecraftinstance.json` from the CurseForge app); `allowed_symlinks.txt`, which names
+  folders too; Finder aliases (which hold full paths) and symbolic links.
 
 These are backed up and restored like the rest. A store copied without `private/` restores
 the same, without the private files (a restore says they are missing).
@@ -179,7 +185,7 @@ either way; restore the two one at a time. Chunk restores are not refused.
 starting with `>` in `world-backup.txt` or `environment-backup.txt` (not in a world's own
 rules, where it is ignored with a warning, since a world from someone else brings those):
 `>region` for a world whose `region/` is on a faster drive, `>/mods` for a game folder whose
-mods are shared with another. What the link leads to is then backed up as if it were in the
+mods are shared with another (as in an instance Prism copied with symbolic links). What the link leads to is then backed up as if it were in the
 link's place. By default a restore puts a new folder (or file) in the link's place: the link
 is gone after the restore, and what it led to is left as it was. If you made the link
 yourself, set `restoreThroughLinks` to `true`: a restore then restores what the link leads

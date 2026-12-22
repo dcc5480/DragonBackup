@@ -502,7 +502,7 @@ final class ModCommands {
                     }
                     verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
                     // What the last backup recorded and is still so stays out of the copy (CopyIndex).
-                    CopyIndex.Skips skips = readAll ? null : CopyIndex.open(environmentStorePath, null, false);
+                    CopyIndex.Skips skips = readAll ? null : CopyIndex.open(environmentStorePath, environmentPolicy.compile(environmentPath));
                     CopyIndex.delete(environmentStorePath);  // written again once this backup is validated
                     Path live = environmentPath;
                     long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false,
@@ -1040,7 +1040,7 @@ final class ModCommands {
             Files.createDirectories(tempParent);
             Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
             verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
-            CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, null, false);
+            CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, policy.compile(environmentPath));
             CopyIndex.delete(storePath);  // written again once this backup is validated
             Path live = environmentPath;
             long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel));

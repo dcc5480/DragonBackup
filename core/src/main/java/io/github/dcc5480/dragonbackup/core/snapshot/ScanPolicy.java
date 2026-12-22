@@ -50,7 +50,10 @@ public final class ScanPolicy {
         DEFAULT_WORLD_PATTERNS = Collections.unmodifiableList(world);
         // Logs and crash reports (names, IP addresses, chat, the computer's paths); the names
         // and UUIDs of players who joined, ops, the whitelist and bans (with IP addresses);
-        // the client's server list, command history, screenshots and debug reports; map
+        // the client's server list, command history, screenshots and debug reports; a launcher's
+        // record of the instance (ATLauncher's and the FTB App's instance.json, the CurseForge
+        // app's minecraftinstance.json: an account's name, folders by full path) and the folders
+        // links may lead to (allowed_symlinks.txt, which Prism writes too); map
         // mods' waypoints and maps of servers (in folders named by address; VoxelMap's
         // explored map, all of it, as its cache folder mixes servers and worlds); two plugins'
         // player data (Essentials: addresses; AuthMe: password hashes); and Dragon Backup's own
@@ -62,6 +65,7 @@ public final class ScanPolicy {
                 "?/banned-players.json", "?/banned-ips.json", "?/ops.txt", "?/white-list.txt",
                 "?/banned-players.txt", "?/banned-ips.txt",
                 "?/servers.dat", "?/servers.dat_old", "?/command_history.txt", "?/screenshots/",
+                "?/instance.json", "?/instance.json.bak", "?/minecraftinstance.json", "?/allowed_symlinks.txt",
                 "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
                 "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
                 "?/mods/VoxelMods/voxelMap/cache/", "?/voxelmap/cache/",
@@ -82,12 +86,16 @@ public final class ScanPolicy {
         // other folders named cache are backed up, as some hold what cannot be rebuilt, such
         // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
-        // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
+        // which it recreates; webcache*/ is its browser's, with cookies; clientId.txt numbers the
+        // installation) and the game's sounds and languages by hash (assets/objects/, which it
+        // downloads again; thousands of files), and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
         // config/oauth.cfg). Last, where the mods prepare a world restore beside a server's
         // world when the backups are on another drive (a copy of the world while it lasts).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
                 "/config/dragonbackup/cli/", "/plugins/DragonBackup/cli/",
-                "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/", "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
+                "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/", "/launcher_*",
+                "/webcache/", "/webcache2/", "/clientId.txt", "/treatment_tags.json", "/assets/objects/",
+                ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

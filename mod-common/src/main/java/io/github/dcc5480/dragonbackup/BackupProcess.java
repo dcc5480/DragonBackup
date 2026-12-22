@@ -5242,7 +5242,7 @@ public class BackupProcess {
                 copySkips = DragonBackupConfig.load().readAllFiles || request != null && request.engineArguments().contains("--read-all")
                         ? null : EmbeddedEngine.copySkips(DragonBackupConfig.getModDirectory(),
                             new File(DragonBackupConfig.getBackupStore(), backupWorldName).toPath(), carriedFile.toPath(),
-                            !extraWorldRoots.isEmpty());
+                            !extraWorldRoots.isEmpty(), DragonBackupConfig.getWorldPolicyFile());
                 try {
                     if (extraWorldRoots.isEmpty()) {
                         Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);

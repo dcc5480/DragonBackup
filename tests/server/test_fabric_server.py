@@ -75,6 +75,12 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         server.command(f'summon minecraft:armor_stand {x + 0.5} {y + 1} {z + 0.5} '
                        '{NoGravity:1b,Tags:["dragonbackup_test"],Rotation:[33.0f,0.0f]}')
         server.command('time set 1234')
+        # A file the second backup leaves out of its copy: older than the first, and last by name,
+        # so that the first does not mark it for the rolling read.
+        old = server.root / 'world' / 'zz' / 'old.dat'
+        old.parent.mkdir()
+        old.write_bytes(b'not changed since')
+        os.utime(old, (time.time() - 3600,) * 2)
         # No save-all: the mod itself must flush this state before copying the world.
         mark = server.line_count()
         result = start_backup(server)
@@ -89,6 +95,13 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         assert 'Reading the backups' in server.command('dragonbackup list')
         # Changes after the backup must not appear in the restored snapshot.
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
+        # The next backup's copy leaves out what did not change (the engine's CopyIndex, called
+        # from the mod; were that call to fail, the copy would only warn and take every file).
+        mark = server.line_count()
+        result = start_backup(server)
+        assert 'succeeded' in result, result
+        server.wait_for_log(r'Left [1-9]\d* file\(s\) .* unchanged since the last backup out of the world copy', timeout=1, start=mark)
+        assert not server.lines_since(mark, r'The world copy takes every file')
 
     store = server.root / 'dragon_backups' / 'world'
     restored = tmp_path / 'restored'
@@ -102,6 +115,12 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
     assert type(stands[0]['Rotation'][0]).__name__ == 'Float'
     ticks = day_time(restored)
     assert 1234 <= ticks < 1234 + 20 * 120, ticks
+
+    second = tmp_path / 'second'
+    proc = dragonbackup_cli('--store', str(store), 'restore', '1', str(second))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert block_at(second, x, y, z) == 'minecraft:diamond_block'
+    assert (second / 'zz' / 'old.dat').read_bytes() == b'not changed since'
 
     proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr

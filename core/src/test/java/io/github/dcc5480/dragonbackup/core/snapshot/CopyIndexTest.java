@@ -95,6 +95,23 @@ class CopyIndexTest {
     }
 
     @Test
+    void aFileTheRulesMoveToTheOtherSectionIsCopied(@TempDir Path dir) throws IOException {
+        long now = System.currentTimeMillis();
+        Path world = dir.resolve("world");
+        Path a = file(world, "data/a.dat", "a".getBytes(), now - HOUR);
+        Path b = file(world, "data/b.dat", "b".getBytes(), now - HOUR);
+        Map<String, CopyIndex.Entry> entries = new HashMap<>();
+        entries.put("data/a.dat", entryOf(a, false));
+        entries.put("data/b.dat", entryOf(b, false));
+        Path store = store(dir, 1, now - 60_000, now + 20 * HOUR, entries);
+        Path rules = dir.resolve("world-backup.txt");
+        Files.write(rules, "?data/a.dat\n".getBytes());
+        CopyIndex.Skips skips = CopyIndex.open(store, dir.resolve("carried.json"), false, rules);
+        assertFalse(skips.test(world, "data/a.dat"), "to be read into the private section");
+        assertTrue(skips.test(world, "data/b.dat"));
+    }
+
+    @Test
     void aStaleIndexLeavesNothingOut(@TempDir Path dir) throws IOException {
         long now = System.currentTimeMillis();
         Path world = dir.resolve("world");

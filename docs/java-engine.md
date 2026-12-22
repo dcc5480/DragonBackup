@@ -615,12 +615,14 @@ read again: its entry is the previous one (`files_not_read_again` and
   its turn comes. So every file is read whole at least once in 24 backups, about a day of
   hourly backups, a little at each backup instead of all in one. The stats count
   `files_reread`, `files_reread_next` and `bytes_reread_next`.
-- Every file is read with `--read-all` (the mods' `readAllFiles`), by `import` (its copies
-  can be months apart, and its check compares every file with the source anyway), for a chunk
-  range backup, and for the first backup after a validation failed (`read_all_next` in
-  `store_meta`); `full_read_at` records the last snapshot that read everything.
-- The check after a mod's backup does not read them either (`Validator.notReadAgain`),
-  and reads everything when the backup did.
+- Every file is read with `--read-all` (the mods' `readAllFiles`), by `import` unless
+  given `--trust-times` (its copies can be months apart, so a file's turn could come long
+  after it changed), for a chunk range backup, and for the first backup after a validation
+  failed (`read_all_next` in `store_meta`); `full_read_at` records the last snapshot that read everything.
+- The check after a backup does not read them either (`Validator.notReadAgain`), nor the
+  files and region files the backup read whole and found unchanged by their hash, which is
+  all the check would compare again. So the check reads a second time only what the snapshot
+  stored. `--full-validate` reads everything.
 
 Measured: [Files not read again, measured](#files-not-read-again-measured).
 
@@ -651,10 +653,10 @@ read again stay out of those copies too (`CopyIndex`):
   does not read again; those of the private section go to the private snapshot, which
   takes them from the private snapshot before. One that does not match, or a snapshot
   before that is not the one the carried file names, fails the backup; the next copy then
-  takes every file. So does a file left out whose section the rules have changed since (it
-  has to be read into the other section). The check after counts them as not read again
-  (`Validator.copySkipped`), and its log line says how many files and bytes it did read
-  (`validation PASSED: chunks a/b, files c/d; read N file(s), X`).
+  takes every file. A file whose section the rules have changed since (a `?` rule added, or a
+  new default) is copied, as it has to be read into the other section. The check after counts
+  those left out as not read again (`Validator.copySkipped`), and its log line says how many
+  files and bytes it did read (`validation PASSED: chunks a/b, files c/d; read N file(s), X`).
 
 Snapshots are as they would be from a full copy. Files under links a rule backs up
 through, `.mcc` files and region files with chunks stored outside them are always copied.

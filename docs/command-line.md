@@ -668,7 +668,15 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 - **Checks:**
   - Every file of every source is read, also those whose size and modification time are the
     same as in the source before, and each snapshot is validated against its source before
-    the next one starts.
+    the next one starts. A file unchanged since the source before is read once; one that is
+    new or changed is read twice, to store it and to check what was stored (and a third time
+    with `--restore-check`). An archive is extracted once.
+  - `--trust-times` does not read, nor check, files whose size and modification time are the
+    same as in the source before (files of 1 MiB or more are also sampled), as a backup
+    does. It saves time for folders of copies made close together, most of all on a hard
+    disk or a network drive; an archive is extracted whole anyway. A file changed without a
+    new modification time, as some mods write theirs on Windows, then keeps its earlier
+    content in the snapshots until it is read in its turn, within 24 sources.
   - `--restore-check` also restores it in memory and compares every file with the source,
     region files chunk by chunk, byte for byte; nothing is written to disk. Region files and
     files whose entries are the same as in the previous snapshot, which passed this check,

@@ -159,6 +159,17 @@ def test_import_reads_files_changed_with_the_same_size_and_time(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (out / 'data' / 'mapped.dat').read_bytes() == (world / 'data' / 'mapped.dat').read_bytes()
 
+    # --trust-times: neither read nor checked, so the import goes on with the content as last read.
+    trusting = tmp_path / 'trusting'
+    proc = cli('--store', str(trusting), 'import', *map(str, sources), '--sort', 'given', '--restore-check', '--trust-times')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    skipped = [json.loads(p.read_text())['stats']['files_not_read_again']
+               for p in sorted((trusting / 'snapshots').glob('*.json'), key=lambda p: int(p.stem.rsplit('_', 1)[1]))]
+    assert skipped[0] == 0 and skipped[1] > 2 and skipped[2] > 2, skipped
+    out = tmp_path / 'restored-trusting'
+    assert cli('--store', str(trusting), 'restore', '1', str(out)).returncode == 0
+    assert (out / 'data' / 'mapped.dat').read_bytes() == (sources[0] / 'data' / 'mapped.dat').read_bytes()
+
 
 def test_import_refuses_ambiguous_sources(tmp_path):
     source = tmp_path / 'two-worlds'

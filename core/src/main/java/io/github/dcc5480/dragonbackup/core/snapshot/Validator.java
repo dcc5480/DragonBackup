@@ -39,8 +39,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Files and region files the backup did not read again (unchanged in size and time, see
  * SnapshotCreator.skipBefore; notReadAgain) are not read here either, outside full mode:
- * their entries are the previous snapshot's, validated then. --read-all reads everything,
- * so it checks everything.
+ * their entries are the previous snapshot's, validated then. Nor are those it read whole and
+ * found unchanged by their hash, which is all this would compare again. So only what the
+ * snapshot stored is read a second time.
  */
 public final class Validator {
     /** Validation result. */
@@ -171,7 +172,7 @@ public final class Validator {
      *  snapshot before, so it is not looked for (set from the manifest; the private section's from its snapshot's). */
     private boolean partial;
 
-    /** Paths (regions and files) the backup did not read again, and those of its private section: not read (see above). */
+    /** Paths (regions and files) the backup did not read again or found unchanged, and those of its private section: not read (see above). */
     public java.util.Set<String> notReadAgain = Collections.emptySet();
     /**
      * Files the backup's copy left out as unchanged (CopyIndex), so absent from the source:

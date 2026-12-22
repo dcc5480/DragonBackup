@@ -325,3 +325,15 @@ def test_validation_does_not_read_again_what_the_backup_did_not(tmp_path):
     assert not_read(store, 4) == 0
     mod_backup()
     assert not_read(store, 5) == 1  # once
+
+    # What a backup reads and finds unchanged is not read a second time by its validation.
+    def checked():
+        lines = [line for p in (store / 'private' / 'logs').glob('*.log')
+                 for line in p.read_text(errors='replace').splitlines() if 'validation PASSED' in line]
+        return lines[-1]
+
+    mod_backup('--read-all')
+    assert not_read(store, 6) == 0 and 'read 0 file(s)' in checked(), checked()
+    (source / 'config.txt').write_text('setting=3 changed')
+    mod_backup('--read-all')
+    assert not_read(store, 7) == 0 and 'read 1 file(s)' in checked(), checked()

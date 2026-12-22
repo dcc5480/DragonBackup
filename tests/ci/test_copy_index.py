@@ -163,6 +163,30 @@ def test_private_files_stay_out_of_both_copies_too(tmp_path):
         assert files(out) == files(live), name
 
 
+def test_a_file_the_rules_move_to_the_other_section_is_copied(tmp_path):
+    """A "?" rule added since the last backup (or new defaults in an update) moves unchanged
+    files to the private section: the copy takes them, so the backup can read them into it."""
+    world, game, store = make(tmp_path)
+    environment = store.parent / '_environments' / 'game'
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'config/a.cfg' in index(environment)['files']
+    rules = game / 'dragonbackup' / 'rules' / 'backup.txt'
+    for n, (rule, private) in enumerate((('?config/a.cfg\n', True), ('', False)), 1):
+        rules.parent.mkdir(parents=True, exist_ok=True)
+        rules.write_text(rule)
+        proc, _ = backup(tmp_path, world, game, store, n)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        # "R:<version>" marks a file this section no longer has
+        assert str(payload(environment, n)['other_files']['config/a.cfg']).startswith('R:') is private
+        if private:
+            assert not str(payload(environment / 'private' / 'store', n)['other_files']['config/a.cfg']).startswith('R:')
+        out = tmp_path / f'rules-{n}'
+        restore = cli('--store', str(environment), 'restore', str(n), str(out), '--confirm')
+        assert restore.returncode == 0, restore.stdout + restore.stderr
+        assert (out / 'config' / 'a.cfg').read_text() == 'setting=1'
+
+
 def test_a_file_named_that_did_change_fails_the_backup(tmp_path):
     world, game, store = make(tmp_path)
     proc, _ = backup(tmp_path, world, game, store, 0)

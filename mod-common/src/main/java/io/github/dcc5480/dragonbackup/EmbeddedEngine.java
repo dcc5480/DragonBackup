@@ -241,9 +241,10 @@ public final class EmbeddedEngine {
      * What the world's copy leaves out as unchanged since the store's last backup (the
      * engine's CopyIndex): null if nothing (no usable index, or the engine cannot be loaded
      * here), and then the copy takes everything. close() writes what it left out to
-     * carriedOut, for mod-backup's --carried.
+     * carriedOut, for mod-backup's --carried. policyFile: the rules, as for worldCopyFilter (a
+     * file they move to the store's other section is copied).
      */
-    static synchronized CopySkips copySkips(Path configDir, Path store, Path carriedOut, boolean bundle) {
+    static synchronized CopySkips copySkips(Path configDir, Path store, Path carriedOut, boolean bundle, Path policyFile) {
         if (engineClassesFailed) {
             return null;
         }
@@ -254,7 +255,8 @@ public final class EmbeddedEngine {
                     ClassLoader.getSystemClassLoader().getParent());
             }
             Class<?> index = Class.forName("io.github.dcc5480.dragonbackup.core.snapshot.CopyIndex", true, engineClasses);
-            Object skips = index.getMethod("open", Path.class, Path.class, boolean.class).invoke(null, store, carriedOut, bundle);
+            Object skips = index.getMethod("open", Path.class, Path.class, boolean.class, Path.class)
+                .invoke(null, store, carriedOut, bundle, policyFile);
             return skips == null ? null : new CopySkips(skips);
         } catch (Throwable t) {
             Log.warn("The world copy takes every file (what is unchanged since the last backup could not be read: {})", String.valueOf(t));
