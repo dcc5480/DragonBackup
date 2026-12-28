@@ -284,6 +284,23 @@ class StoreMoveTest {
     }
 
     @Test
+    void aRestoreStoppedBeforeItsSwapIsCancelledAtTheNextStart() throws Exception {
+        Path game = Files.createDirectories(dir.resolve("server"));
+        Path state = dir.resolve("dragonbackup_restore_state_server.json");
+        for (String status : new String[]{"prepared", "prepared_chunks", "prepared_external_swap"}) {
+            Files.write(state, ("{\"status\": \"" + status + "\", \"prepared_at\": \"2026-01-01T00:00:00Z\"}").getBytes(StandardCharsets.UTF_8));
+            BackupProcess.waitForRestoreHelper(game);
+            String after = new String(Files.readAllBytes(state), StandardCharsets.UTF_8);
+            assertTrue(after.contains("\"swap_failed\"") && after.contains("swap_not_begun"), after);
+        }
+        // Prepared by this run (Bukkit's /reload loads the plugin again): still to be swapped as it exits.
+        String own = "{\"status\": \"prepared\", \"prepared_at\": \"" + java.time.Instant.now() + "\"}";
+        Files.write(state, own.getBytes(StandardCharsets.UTF_8));
+        BackupProcess.waitForRestoreHelper(game);
+        assertEquals(own, new String(Files.readAllBytes(state), StandardCharsets.UTF_8));
+    }
+
+    @Test
     void chatShowsPathsRelativeOrByTheirSetting() {
         String game = "/home/alex/packs/Pack";
         assertEquals("kept at dragon_backups/World1.", ChatPaths.replacePrefix("kept at " + game + "/dragon_backups/World1.", game, "", "the game folder"));

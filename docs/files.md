@@ -154,14 +154,15 @@ folders:
 | Path | What it is |
 |---|---|
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
-| `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in after the game exits; a server started meanwhile waits |
+| `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in as the game or server closes; a server started meanwhile waits |
 | `dragonbackup_env_restore_<time>/` | an environment restore being prepared (with the engine copy that swaps it in, and its log) |
 | `dragonbackup_restore_state_<game folder>.json.helper/` | where a game folder restore that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
 | `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before an environment restore; deleted at the second backup after it |
 
 Some games and servers can write only inside their own folder: a server in a container (as
-many hosting panels run them), or a game a launcher runs in a sandbox. A restore then keeps
-these files in `.dragonbackup-restore-sessions/` in the game folder instead. Backups leave
+many hosting panels run them), or a game a launcher runs in a sandbox. In others the
+game folder is a drive of its own, mounted in another folder. A restore then keeps these
+files in `.dragonbackup-restore-sessions/` in the game folder instead. Backups leave
 that folder out, and restores leave it where it is.
 
 A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`

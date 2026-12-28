@@ -259,12 +259,15 @@ A restore never replaces files the running game has open:
    restoring a world into the restored game folder, the mod removes any copy of it the
    environment snapshot held, and spreads a restored snapshot of several folders (Bukkit's
    `<level>_nether`, ...) into the game folder.
-5. A restore still `prepared...` at the next start, with no helper holding its lock (it was
-   stopped with the game), is swapped before any world opens, with the same command and no
-   `--wait-pid`. The Bukkit plugin adds `--world-open-here`: its server holds the world's
-   lock by then (from 1.16 on) but has not opened the world, so the swap does not wait for
-   the lock, and `world_was_open` in the state tells the plugin to stop the server. The mod
-   adds `finished_at_start` for what the following start says.
+   A server that is not on Windows adds `--or-when-told`, and stays until the swap is done
+   (`BackupProcess.letHelperSwap`): once its server thread has ended, it writes a line to the
+   helper's standard input from a shutdown hook, and waits for the helper to exit. The helper
+   then waits for the world's lock instead of the process. If the server exits without having
+   said anything, the helper swaps after that, as it does without the flag.
+5. A restore still `prepared...` at the next start, with no helper holding its lock (the
+   server and the helper were killed, or the computer stopped), is cancelled before any world
+   opens: the mod sets the state to `swap_failed` with `swap_not_begun`, and says so once the
+   server has started. Nothing is run and nothing is moved.
 
 Partial restores run `restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z --blocks --dimension D`
 first with `--dry-run` (the summary the player confirms). The

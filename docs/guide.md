@@ -334,6 +334,9 @@ in, once the world has closed. So:
 
 - Quitting the game (or stopping the server) before the restore is ready cancels it, and chat
   says so at the next start.
+- If the game, the server or the computer stops once the restore is ready but before any file
+  was moved, the next start cancels the restore, and chat asks you to run it again. Nothing
+  was changed.
 - If the game, the server or the computer stops during the swap (killed, or a power cut),
   the next start puts everything back as it was before the restore, before it opens a world,
   and chat asks you to run the restore again. If it stopped once the restored world was in

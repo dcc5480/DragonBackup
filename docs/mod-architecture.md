@@ -127,18 +127,25 @@ of copying across drives.
 
 The restore's state file, and a game folder restore's session and what it replaced, are kept
 in the folder holding the game folder (`restoreFolder`). Where a file cannot be made there (a
-container, a launcher's sandbox), they are kept in `.dragonbackup-restore-sessions` in the
-game folder, which environment backups leave out and swaps keep in place. `restoreStatePath`
-looks in both.
+container, a launcher's sandbox), or that folder is on another drive (a game folder mounted
+into a container, where the rest is thrown away with the container), they are kept in
+`.dragonbackup-restore-sessions` in the game folder, which environment backups leave out and
+swaps keep in place. `restoreStatePath` looks in both.
 
-A game folder restore, and every Bukkit world restore, is swapped by a helper after the game
-exits. If the helper was stopped with the game, as a container does, the next start finds
-the restore still prepared with no helper holding its lock (`helperGone`) and swaps it in
-before any world opens (`finishPreparedRestore`). If the starting game has already read what
-the swap replaced (mods and configs; on Bukkit from 1.16 on, the world's `level.dat`), it
-then stops at once, before it can save any of it, and the start after that is an ordinary
-one. A restore that cannot be finished there is given up (`preparedByAnEarlierRun`): swapped
-in later, it would undo what was played since.
+A game folder restore, and every Bukkit world restore, is swapped by a helper once the game is
+done with its files. In a container, and under most service managers, every program stops with
+the server's process, the helper too. So a server stays until the swap is done
+(`staysForTheSwap`, `letHelperSwap`): a shutdown hook waits for the server thread to end and
+for other mods' shutdown hooks (`awaitServerDone`), tells the helper to start, and waits for
+it. On Windows, where a file the server has open cannot be moved, and in the game's client, the
+helper waits for the process to exit instead.
+
+A restore interrupted before its swap began (still prepared at the next start, with no helper
+holding its lock: `helperGone`) is cancelled before any world opens
+(`cancelUnswappedRestore`), as a swap cut short while it moved folders is undone. Swapped in
+later, it would undo what was played since. The state's `prepared_at` tells a restore an
+earlier run prepared from one this run will still swap in (`preparedByAnEarlierRun`; Bukkit's
+`/reload` loads the plugin again).
 
 ### Singleplayer restores
 
@@ -479,8 +486,7 @@ every later version. Differences from the mods:
   option; seen on 1.16.5-1.18.2: wrapped files, no force called), so it is left as it is.
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
   cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
-  starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once
-  the server process has exited. If the helper was stopped with the server, `onLoad` swaps
-  them at the next start (`finishPreparedRestore`, above).
+  starts the engine's restore helper (`swapAtExit`) and, except on Windows, waits until it has
+  swapped the folders (above).
 - **Files.** Settings and rules live in the plugin's data folder, `plugins/DragonBackup/`
   (`DragonBackupConfig.setModDirectory`).

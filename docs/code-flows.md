@@ -127,13 +127,14 @@ sequenceDiagram
     T->>T: recordPreparedRestoreState: the state file says "prepared"
     T->>S: requestServerShutdown
     S->>E: on shutdown: complete-restore-swap (applyEngineSwap)
-    Note over E: each move recorded in the state file: one cut short<br>is finished at the next start (resumeInterruptedSwap)
+    Note over E: each move recorded in the state file: one cut short is undone<br>or finished at the next start (resumeInterruptedSwap)
 ```
 
 Any step that fails before the state says "prepared" resumes saving, deletes the session
-folder and leaves the world as it was. A game folder restore is swapped by a helper process
-once the game has exited (`startExternalEnvironmentRestoreHelper`); in singleplayer the swap
-runs on `DragonBackup-RestoreSwap` while the restore screen shows.
+folder and leaves the world as it was. A restore stopped between "prepared" and its first move
+is cancelled at the next start (`cancelUnswappedRestore`). A game folder restore
+is swapped by a helper process once the game has exited, or a server is done with its files
+(`startExternalEnvironmentRestoreHelper`); in singleplayer the swap runs on `DragonBackup-RestoreSwap` while the restore screen shows.
 
 Tests: `test_fabric_server.py`, `test_mod_commands.py`, `test_fabric_singleplayer.py`,
 `test_fabric_multiplayer.py`.

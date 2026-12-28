@@ -3,10 +3,13 @@
 (advance-tempcopy-queue, prune orphaned)."""
 import json
 import os
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
 from conftest import cli
+from java_cli import java_command
 
 
 def write(root, files):
@@ -165,30 +168,48 @@ def test_prune_deletes_leftover_temporary_copies(tmp_path):
     assert manifest['entries'] == []
 
 
-def test_a_server_that_holds_the_worlds_lock_itself_swaps_at_once(tmp_path):
-    """Bukkit's plugins load once the server holds the world's lock but before it opens the
-    world: with --world-open-here the swap does not wait for the lock, and the state says the
-    lock was held (the plugin then stops the server); not held, it does not."""
-    for held in (True, False):
-        base = tmp_path / str(held)
-        live, restored, rollback = base / 'World1', base / 'session' / 'World1', base / 'session' / 'rollback' / 'World1'
-        write(live, {'level.dat': 'old', 'session.lock': 'x'})
-        write(restored, {'level.dat': 'new'})
-        path = base / 'state.json'
-        path.write_text(json.dumps({'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
-                                    'rollback_world_path': str(rollback)}))
-        held = held and os.name != 'nt'  # Windows cannot move a folder with a locked file in it
-        with (live / 'session.lock').open('a+b') as lock:
-            if held:
-                import fcntl
-                fcntl.lockf(lock, fcntl.LOCK_EX)
-            elif os.name == 'nt':
-                lock.close()
-            proc = cli('complete-restore-swap', '--state-file', str(path), '--world-open-here')
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        state = json.loads(path.read_text())
-        assert state['status'] == 'swapped' and state.get('world_was_open', False) == held, state
-        assert (live / 'level.dat').read_text() == 'new' and (rollback / 'level.dat').read_text() == 'old'
+@pytest.mark.skipif(os.name == 'nt', reason='on Windows the helper always waits for the server to exit')
+@pytest.mark.parametrize('kind', ['prepared', 'prepared_external_swap'])
+def test_a_server_that_stays_for_its_swap_tells_the_helper_when(tmp_path, kind):
+    """A server that stays until its restore is swapped in (a container stops the helper with
+    it) says when it is done with its files: with --or-when-told the helper moves nothing while
+    the server runs and has said nothing, nor while the world is still locked, then swaps
+    without waiting for the server to exit."""
+    import fcntl
+    game, session = tmp_path / 'server', tmp_path / 'session'
+    live = game / 'World1'
+    write(game, {'World1/level.dat': 'old', 'World1/session.lock': 'x', 'config/note.txt': 'old'})
+    state = {'status': kind, 'live_world_path': str(live)}
+    if kind == 'prepared':
+        write(session / 'World1', {'level.dat': 'new'})
+        state.update(restored_world_path=str(session / 'World1'), rollback_world_path=str(session / 'rollback' / 'World1'))
+        swapped = live / 'level.dat'
+    else:
+        write(session / 'server', {'config/note.txt': 'new'})
+        state.update(restored_world_path=str(session / 'server' / 'World1'), rollback_world_path=str(tmp_path / 'old' / 'World1'),
+                     live_environment_path=str(game), restored_environment_path=str(session / 'server'),
+                     rollback_environment_path=str(tmp_path / 'old'), environment_preserve_exclude_relpaths=['World1'])
+        swapped = game / 'config' / 'note.txt'
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps(state))
+    with (live / 'session.lock').open('a+b') as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        helper = subprocess.Popen([*java_command(), 'complete-restore-swap', '--state-file', str(path), '--wait-pid', str(os.getpid()),
+                                   '--or-when-told'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            time.sleep(3)
+            assert helper.poll() is None and swapped.read_text() == 'old', 'swapped before the server said it was done'
+            helper.stdin.write(b'\n')
+            helper.stdin.flush()
+            time.sleep(2)
+            assert helper.poll() is None and swapped.read_text() == 'old', 'swapped while the world was locked'
+            fcntl.lockf(lock, fcntl.LOCK_UN)
+            out = helper.communicate(timeout=60)[0]
+        finally:
+            helper.kill()
+    assert helper.returncode == 0, out
+    assert json.loads(path.read_text())['status'] == 'swapped'
+    assert swapped.read_text() == 'new'
 
 
 def _two_folder_restore(tmp_path):

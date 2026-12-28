@@ -59,19 +59,19 @@ and folder renames are retried for about 5 seconds, which covers brief interrupt
 keeps happening, close windows showing those folders, and leave `saves/` (or the server's
 world folder) and the backup folder out of antivirus scans and cloud sync.
 
-## The server or game stops by itself while it starts, after a restore
+## A restore was cancelled because the game or the computer stopped
 
-Start it again. Some restores can only be finished once the game has closed: those of the
-game folder, and world restores on Bukkit, Spigot and Paper. A small program waits for that.
-A server in a container (as many hosting panels run them) stops that program too, so the
-restore is finished at the next start instead. By then the server has already read some of
-the old files, so it stops once, and the log says `The restore is done. The game stops now`.
-Some panels start it again by themselves. Chat says at the following start that the restore
-was finished.
+Run the restore again. If the game, the server or the computer stops after a restore is ready
+but before any file was moved, the next start cancels it, and chat says so. Nothing was
+changed. A restore is never put in place at a later stop, since that would undo what was
+played in between. [If a restore is interrupted](guide.md#if-a-restore-is-interrupted) says
+what happens at each later point.
 
-If the restore could not be finished then either, chat says so, nothing was changed, and it
-is not tried again. Chat names the folder holding the restored files, which you can copy
-into place by hand while the server is stopped. The game's log says what went wrong.
+If this happens every time on a server, something stops the server's process before it is
+done. After it has saved its worlds, a server on Linux or macOS keeps running until the
+restore is in place. That usually takes seconds, but it can take minutes when the restored
+files have to be copied from another drive. Give your hosting panel or service manager more time before it kills the
+server.
 
 ## The first backup after a Minecraft update is slow or large
 

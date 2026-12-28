@@ -24,7 +24,7 @@ public class DragonBackupPlugin extends JavaPlugin {
     @Override
     public void onLoad() {
         DragonBackupConfig.setModDirectory(getDataFolder().toPath());
-        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory(), true);
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
     }
 
     @Override

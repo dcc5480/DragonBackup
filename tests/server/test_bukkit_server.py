@@ -20,6 +20,7 @@ from files_doc import assert_documented
 from java_cli import cli
 
 LEVEL = 'survival'
+ENDED = {'swapped', 'swapped_preserve_failed', 'swap_failed'}
 X, Y, Z = 3, 100, 5  # inside chunk 0,0 in every dimension
 
 
@@ -204,13 +205,12 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
     assert (root / 'plugins' / 'DragonBackup' / 'note.txt').read_text() == 'current\n'
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='kills the helper as a Linux container does')
+@pytest.mark.skipif(os.name == 'nt', reason='kills the helper with POSIX tools')
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('paper', '1.12.2')])
-def test_a_restore_whose_helper_was_stopped_with_the_server_is_finished_at_the_next_start(tmp_path, loader, mc_version):
-    """In a container every program stops with the server, the helper that would swap the
-    restored folders in too. The next start swaps them in before any world opens, and stops
-    once if it had read what the swap replaced (from 1.16 on the world's level.dat; plugins
-    and configs always); the start after that runs on what was restored."""
+def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_path, loader, mc_version):
+    """The server and the helper that would swap a restore in stop before anything was moved (a
+    kill, a power cut): the next start cancels the restore, changes nothing and says so, no
+    later stop swaps it in, and the same restore run again works."""
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
@@ -218,18 +218,15 @@ def test_a_restore_whose_helper_was_stopped_with_the_server_is_finished_at_the_n
     note, world_note = root / 'plugins' / 'extra-notes.txt', root / LEVEL / 'made-after-the-backup.txt'
     note.write_text('v1\n')
 
-    def finish_at_start(stops):
+    def start_and_stop_again():
         mark = server.line_count()
-        if stops:
-            with pytest.raises(RuntimeError, match='exited'):
-                server.start()
-            assert server.process.wait(timeout=60) == 1
-            assert server.lines_since(mark, r'The restore is done\. The game stops now'), 'no word of why the server stopped'
-            server.stop()
-            mark = server.line_count()
         server.start()
-        assert not server.lines_since(mark, r'The game stops now')
+        assert server.lines_since(mark, r'stopped before it was put in place: it is cancelled')
         wait_until_gone(root.parent / 'dragonbackup_restore_state_server.json')
+        assert world_note.exists() and note.read_text() == 'v2\n', 'a cancelled restore changed something'
+        server.stop()
+        assert world_note.exists() and note.read_text() == 'v2\n', 'a cancelled restore was swapped in at a later stop'
+        server.start()
 
     server.start()
     try:
@@ -239,21 +236,19 @@ def test_a_restore_whose_helper_was_stopped_with_the_server_is_finished_at_the_n
             result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Environment backup #\d+ complete', timeout=900, start=mark)
             assert 'fail' not in result, result
         world_note.write_text('gone after the restore\n')
+        note.write_text('v2\n')
+        for restore, status in (('env 0', 'prepared_external_swap'), ('0', 'prepared')):
+            server.command(f'dragonbackup restore {restore}')
+            server.command('dragonbackup restore confirm')
+            stop_before_the_swap(server, status)
+            start_and_stop_again()
         server.command('dragonbackup restore 0')
         server.command('dragonbackup restore confirm')
-        stop_before_the_swap(server, 'prepared')
-        assert world_note.exists()
-        finish_at_start(stops=mc_version != '1.12.2')
-        assert not world_note.exists(), 'the restored world was not swapped in'
-
-        world_note.write_text('kept by a restore of the server folder\n')
-        note.write_text('v2\n')
-        server.command('dragonbackup restore env 0')
-        server.command('dragonbackup restore confirm')
-        stop_before_the_swap(server, 'prepared_external_swap')
-        assert note.read_text() == 'v2\n'
-        finish_at_start(stops=True)
-        assert note.read_text() == 'v1\n' and world_note.exists()
+        server.wait_for_exit(900)
+        # The server's process stayed until the restore was in place.
+        assert wait_for_restore_state(root, ENDED, timeout=5)['status'] == 'swapped'
+        assert not world_note.exists() and note.read_text() == 'v2\n'
+        server.start()
         assert 'nknown' not in server.command('dragonbackup list')
     finally:
         server.stop()

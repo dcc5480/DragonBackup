@@ -570,7 +570,7 @@ def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_ve
             server.command('dragonbackup restore env 0')
             server.command('dragonbackup restore confirm')
             server.wait_for_exit(900)
-            state = wait_for_restore_state(root, ended)
+            state = wait_for_restore_state(root, ended, timeout=5)  # the server's process stayed until the swap was done
         assert state['status'] == 'swapped', state
         assert note.read_text() == 'v1\n'
         assert (server.world / 'level.dat').exists() and (root / 'dragon_backups' / 'world' / 'store.db').exists()

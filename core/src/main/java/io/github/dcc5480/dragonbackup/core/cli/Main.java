@@ -166,9 +166,8 @@ public final class Main {
      */
     private static final List<String> FLAG_OPTIONS = Arrays.asList(
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
-            "--world-open-here", "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules",
-            "--leave-copies", "--missing-snapshots", "--no-compact",
-            "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
+            "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
+            "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
             "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--trust-times", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */

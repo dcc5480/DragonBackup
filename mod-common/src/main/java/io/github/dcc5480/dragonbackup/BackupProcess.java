@@ -9,6 +9,7 @@ import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
@@ -712,7 +713,7 @@ public class BackupProcess {
         if (restoreSessionRoot == null) {
             return false;
         }
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> startDetachedWorldRestoreHelper(server, restoreSessionRoot, true),
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> swapAtExit(server, restoreSessionRoot),
             "DragonBackup-WorldRestoreShutdownHook"));
         Log.info("The world is still in use; the restored world will be swapped in after the server process exits");
         return true;
@@ -737,7 +738,7 @@ public class BackupProcess {
         }
         Log.warn("The world is still in use after {} tries; closing the game to finish the restore", SWAP_RETRIES);
         try {
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> startDetachedWorldRestoreHelper(server, restoreSessionRoot, true),
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> swapAtExit(server, restoreSessionRoot),
                 "DragonBackup-WorldRestoreShutdownHook"));
         } catch (IllegalStateException e) {
             return false;  // the game is exiting already
@@ -780,8 +781,8 @@ public class BackupProcess {
     /**
      * For loaders that disable mods before the worlds are saved (Bukkit: onDisable runs
      * first), so {@link #onServerShutdownComplete} has no place to run: a prepared world
-     * restore is swapped by a helper process that starts as the JVM exits and waits for it
-     * to end, after the server has saved and closed its worlds.
+     * restore is swapped by a helper process that starts as the JVM exits, after the server
+     * has saved and closed its worlds (swapAtExit).
      */
     public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
         cancelRestoreNotReady(server, false);
@@ -798,10 +799,11 @@ public class BackupProcess {
             Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    startDetachedWorldRestoreHelper(server, restoreSessionRoot, true);
+                    swapAtExit(server, restoreSessionRoot);
                 }
             }, "DragonBackup-WorldRestoreShutdownHook"));
-            Log.info("The prepared world restore will be swapped in after the server process exits");
+            Log.info(staysForTheSwap(server) ? "The prepared world restore is swapped in once the server has saved its worlds; the server's process ends after that"
+                : "The prepared world restore will be swapped in after the server process exits");
         } catch (Exception e) {
             Log.error("Failed to arrange the deferred restore swap", e);
         }
@@ -1865,28 +1867,12 @@ public class BackupProcess {
             );
             return;
         }
-        if (status != null && status.startsWith("prepared") && preparedByAnEarlierRun(state)
-            && helperGone(helperLock(getRestoreStatePath(server)))) {
-            // Swapped in later, it would undo what is played from now on.
-            Log.warn("The last restore was prepared but could not be swapped in; it is given up");
-            state.addProperty("status", "swap_failed");
-            state.addProperty("swap_failure_reason", "it was not swapped in when the game closed, and could not be at this start (see"
-                + " the game's log). Nothing was changed.");
-            notifyDeferredRestoreFailure(server, state);
-            queueFailedDeferredRestore(server, state);
-            deleteRestoreState(server);
-            return;
-        }
         if (!"swapped".equals(status)) {
             return;
         }
         if (jsonString(state, "swap_resumed_at") != null) {
             enqueueStartupNotification("The last restore was cut short while it swapped folders (the game or the computer stopped);"
                 + " it was finished at this start.");
-        }
-        if (jsonString(state, "finished_at_start") != null) {
-            enqueueStartupNotification("The last restore was finished when the game started again: nothing could finish it after the game"
-                + " closed.");
         }
         if (jsonString(state, "closed_to_finish") != null) {
             enqueueStartupNotification("The restore was finished after Minecraft closed (Windows had kept some of the world's files in use).");
@@ -2012,62 +1998,137 @@ public class BackupProcess {
         return true;
     }
 
-    private static boolean startDetachedWorldRestoreHelper(ServerPlatform server, Path restoreSessionRoot, boolean waitForProcessExit) {
+    /**
+     * Whether this process stays until its restore is swapped in, rather than leaving that to a
+     * helper that outlives it: containers (most hosting panels) and service managers stop every
+     * program with the server, the helper too, which would leave such a restore undone every
+     * time. Not on Windows, which moves no file the server still has open, and not in the
+     * game's client, whose helper nothing stops.
+     */
+    private static boolean staysForTheSwap(ServerPlatform server) {
+        return !server.isClient() && !System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+    }
+
+    /** In a shutdown hook: a helper swaps the prepared world restore in, once the server is done or has exited. */
+    private static void swapAtExit(ServerPlatform server, Path restoreSessionRoot) {
         try {
             DragonBackupConfig cfg = DragonBackupConfig.load();
-            AbstractBackupTask helper = new AbstractBackupTask(server);
-            List<String> enginePrefix = helper.engineCommand(cfg);
+            List<String> enginePrefix = new AbstractBackupTask(server).engineCommand(cfg);
             if (enginePrefix == null || enginePrefix.isEmpty()) {
-                return false;
+                return;
             }
-
-            File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
-            return startDetachedWorldRestoreHelper(
+            boolean stay = staysForTheSwap(server);
+            Process helper = startDetachedWorldRestoreHelper(
                 runFromCopy(enginePrefix, restoreSessionRoot),
                 getRestoreStatePath(server).toAbsolutePath().normalize(),
-                helperLog,
-                waitForProcessExit
+                restoreSessionRoot.resolve("world-restore-helper.log").toFile(),
+                stay
             );
+            if (helper != null && stay) {
+                letHelperSwap(helper);
+            }
         } catch (Exception e) {
             Log.error("Failed to start deferred world restore helper", e);
-            return false;
         }
     }
 
-    private static boolean startDetachedWorldRestoreHelper(
-        List<String> enginePrefix,
-        Path stateFile,
-        File helperLog,
-        boolean waitForProcessExit
-    ) {
+    /** orWhenTold: the helper also starts once letHelperSwap says so, before this process has exited. Null if it could not be started. */
+    private static Process startDetachedWorldRestoreHelper(List<String> enginePrefix, Path stateFile, File helperLog, boolean orWhenTold) {
         try {
-            List<String> command = new ArrayList<String>();
-            command.addAll(enginePrefix);
-            command.add("complete-restore-swap");
-            command.add("--state-file");
-            command.add(stateFile.toAbsolutePath().toString());
-
-            if (waitForProcessExit) {
-                long pid = currentProcessIdStatic();
-                if (pid <= 0L) {
-                    return false;
-                }
-                command.add("--wait-pid");
-                command.add(String.valueOf(pid));
+            long pid = currentProcessIdStatic();
+            if (pid <= 0L) {
+                return null;
             }
-
+            List<String> command = new ArrayList<String>(enginePrefix);
+            Collections.addAll(command, "complete-restore-swap", "--state-file", stateFile.toAbsolutePath().toString(),
+                "--wait-pid", String.valueOf(pid));
+            if (orWhenTold) {
+                command.add("--or-when-told");
+            }
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
             markHelperStarting(stateFile);
-            pb.start();
-            Log.info("Spawned deferred world restore helper: {}", String.join(" ", command));
-            return true;
+            Process helper = pb.start();
+            Log.info("Spawned deferred restore helper: {}", String.join(" ", command));
+            return helper;
         } catch (Exception e) {
-            Log.error("Failed to start deferred world restore helper", e);
-            return false;
+            Log.error("Failed to start deferred restore helper", e);
+            return null;
         }
+    }
+
+    /**
+     * In a shutdown hook of a server that stays for its swap: once the server is done with its
+     * files, tells the helper so and waits until it has swapped the restore in. A server that
+     * does not finish is not waited for: the helper then waits for its exit, as elsewhere.
+     */
+    private static void letHelperSwap(Process helper) {
+        try {
+            if (!awaitServerDone()) {
+                Log.warn("The server has not finished stopping; the restore is swapped in after its process exits");
+                return;
+            }
+            Log.info("Putting the restore in place; the server's process ends after that");
+            try (OutputStream tell = helper.getOutputStream()) {
+                tell.write('\n');
+                tell.flush();
+                if (!helper.waitFor(HELPER_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                    Log.warn("The restore is still being put in place; its helper goes on");
+                }
+            }
+        } catch (IOException e) {
+            Log.warn("The restore helper ended early ({}); the next start says what became of the restore", e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static final long SERVER_DONE_MS = 5L * 60_000L;
+    private static final long OTHERS_DONE_MS = 10_000L;
+
+    /**
+     * In a shutdown hook: waits until the server thread has ended, its worlds saved and closed,
+     * then up to ten seconds for other threads still at work (other mods' shutdown hooks may
+     * save their settings). False if the server thread goes on for five minutes.
+     */
+    private static boolean awaitServerDone() throws InterruptedException {
+        long start = System.currentTimeMillis();
+        long serverDone = -1L;
+        while (true) {
+            boolean serverRuns = false;
+            boolean othersRun = false;
+            for (Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+                Thread t = e.getKey();
+                if (t == Thread.currentThread() || t.isDaemon() || e.getValue().length == 0 || waitsForExit(e.getValue())) {
+                    continue;
+                }
+                serverRuns |= t.getName().equals("Server thread");
+                othersRun |= t.getState() == Thread.State.RUNNABLE || t.getState() == Thread.State.BLOCKED;
+            }
+            long now = System.currentTimeMillis();
+            if (serverRuns) {
+                if (now - start >= SERVER_DONE_MS) {
+                    return false;
+                }
+            } else {
+                serverDone = serverDone < 0L ? now : serverDone;
+                if (!othersRun || now - serverDone >= OTHERS_DONE_MS) {
+                    return true;
+                }
+            }
+            Thread.sleep(100L);
+        }
+    }
+
+    /** A thread that called System.exit: it stays there until the shutdown hooks are done. */
+    private static boolean waitsForExit(StackTraceElement[] stack) {
+        for (StackTraceElement frame : stack) {
+            if (frame.getClassName().equals("java.lang.Shutdown")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2114,15 +2175,11 @@ public class BackupProcess {
      * server again at once would otherwise open the world, or the game folder, mid-swap.
      * Waits while the helper holds its lock, or for a minute after it was started for it to
      * take it; at most half an hour. Then a swap that was cut short (the game, the helper or
-     * the computer stopped during it) is finished, still before any world opens, and so is a
-     * restore no helper was left to swap in (finishPreparedRestore).
+     * the computer stopped during it) is undone or finished, still before any world opens
+     * (resumeInterruptedSwap), and a restore stopped before its swap began is cancelled
+     * (cancelUnswappedRestore).
      */
     public static void waitForRestoreHelper(Path gameRoot) {
-        waitForRestoreHelper(gameRoot, false);
-    }
-
-    /** worldOpenHere: this server may hold the world's lock already (Bukkit from 1.16 on, whose plugins load after that). */
-    public static void waitForRestoreHelper(Path gameRoot, boolean worldOpenHere) {
         Path root = gameRoot.toAbsolutePath().normalize();
         Path stateFile = restoreStatePath(root);
         Path lock = helperLock(stateFile);
@@ -2150,52 +2207,35 @@ public class BackupProcess {
             }
         }
         resumeInterruptedSwap(stateFile);
-        finishPreparedRestore(stateFile, worldOpenHere);
+        cancelUnswappedRestore(stateFile);
         forgetSettledHelper(stateFile);
     }
 
     /**
-     * Swaps in a restore the last run prepared but nothing swapped: its helper was stopped with
-     * the game (a container stops every program with the server, and a launcher's sandbox may),
-     * or the computer stopped first. Nothing was played since, so it is what was asked for;
-     * later it would undo what was, so a restore this cannot finish is given up at startup
-     * (finalizeDeferredRestoreCleanup). Where this process has read what the swap replaced (its
-     * mods and configs, or on Bukkit the world's level.dat), it stops at once, before it can
-     * save any of it, and the next start opens what was restored.
+     * Cancels a restore the last run prepared but nothing swapped: the server, its helper or the
+     * computer stopped first. Nothing was moved, so everything is as it was before the restore,
+     * as after a swap cut short while it moved folders, which is undone. Left prepared, it would
+     * be swapped in at some later stop, undoing what was played since. Operators hear of it once
+     * the server has started (notifyDeferredRestoreFailure).
      */
-    private static void finishPreparedRestore(Path stateFile, boolean worldOpenHere) {
-        String kind = swapStatus(stateFile);
-        if (kind == null || !kind.startsWith("prepared") || !helperGone(helperLock(stateFile))) {
+    private static void cancelUnswappedRestore(Path stateFile) {
+        String status = swapStatus(stateFile);
+        if (status == null || !status.startsWith("prepared") || !helperGone(helperLock(stateFile))) {
             return;
-        }
-        Log.warn("The last restore was prepared but not swapped in when the game closed; swapping it in before any world opens");
-        boolean openedBefore = kind.equals("prepared_external_swap");
-        try {
-            DragonBackupConfig cfg = DragonBackupConfig.load();
-            List<String> command = new ArrayList<String>(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
-                cfg.engineMemoryMB));
-            Collections.addAll(command, "complete-restore-swap", "--state-file", stateFile.toAbsolutePath().normalize().toString());
-            if (worldOpenHere) {
-                command.add("--world-open-here");
-            }
-            Log.info("Restore swap: {}", runStructuredMaintenanceCommand(command, 30L, "swap the restore in").trim());
-        } catch (Exception e) {
-            Log.error("Could not swap in the restore the last run prepared (see the state file " + stateFile + ")", e);
         }
         try {
             JsonObject state = new JsonParser().parse(new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject();
-            openedBefore |= state.has("world_was_open");
-            if ("swapped".equals(jsonString(state, "status"))) {
-                state.addProperty("finished_at_start", Instant.now().toString());  // for what the next start says
-                writeDurably(stateFile, state.toString());
+            if (!preparedByAnEarlierRun(state)) {
+                return;  // Bukkit's /reload: this run still swaps it in as it exits
             }
+            state.addProperty("status", "swap_failed");
+            state.addProperty("swap_failed_at", Instant.now().toString());
+            state.addProperty("swap_not_begun", true);
+            state.addProperty("swap_failure_reason", "the game or the computer stopped before the restore was put in place; nothing was changed");
+            writeDurably(stateFile, state.toString());
+            Log.warn("The last restore was stopped before it was put in place: it is cancelled, and nothing was changed");
         } catch (IOException | RuntimeException e) {
-            Log.warn("Could not note in {} that the restore was finished at this start: {}", stateFile, e.getMessage());
-        }
-        String after = swapStatus(stateFile);
-        if (openedBefore && after != null && after.startsWith("swapped")) {
-            Log.warn("The restore is done. The game stops now, as it had already read files the restore replaced: start it again.");
-            ProcessExit.halt(1);
+            Log.error("Could not cancel the restore the last run prepared (see the state file " + stateFile + ")", e);
         }
     }
 
@@ -2276,7 +2316,7 @@ public class BackupProcess {
             DragonBackupConfig cfg = DragonBackupConfig.load();
             List<String> engine = runFromCopy(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
                 cfg.engineMemoryMB), helperRoot);
-            started = startDetachedWorldRestoreHelper(engine, stateFile, helperRoot.resolve("restore-helper.log").toFile(), true);
+            started = startDetachedWorldRestoreHelper(engine, stateFile, helperRoot.resolve("restore-helper.log").toFile(), false) != null;
         } catch (Exception e) {
             Log.error("Could not start a helper to finish the restore swap", e);
         }
@@ -2301,7 +2341,7 @@ public class BackupProcess {
     }
 
     /**
-     * Whether no helper is left to finish a game folder restore: none holds the lock, which one
+     * Whether no helper is left to swap a prepared restore in: none holds the lock, which one
      * takes before it waits for the game to exit, and none was started in the last minute.
      */
     private static boolean helperGone(Path lock) {
@@ -2345,6 +2385,11 @@ public class BackupProcess {
 
     private static void notifyDeferredRestoreFailure(ServerPlatform server, JsonObject state) {
         String reason = jsonString(state, "swap_failure_reason");
+        if (state.has("swap_not_begun")) {
+            enqueueStartupNotification("The last restore was cancelled: the game or the computer stopped before it was put in place."
+                + " Nothing was changed. Run the restore again to restore it.");
+            return;
+        }
         if (state.has("swap_interrupted") && reason != null && reason.endsWith("put back as it was before the restore")) {
             String what = pathFromJson(state, "restored_environment_path") != null ? "the game folder" : "the world";
             Log.warn("The last restore was cut short while it swapped folders and was undone");
@@ -2734,13 +2779,14 @@ public class BackupProcess {
 
     /**
      * Where a restore keeps its state, and a game folder restore its files: the folder holding
-     * the game folder (nothing there is swapped), or, where that cannot be written to, a folder
-     * in the game folder that backups leave out and swaps keep in place. A server in a container
-     * often owns only its own folder, and a launcher's sandbox lets the game write to little else.
+     * the game folder (nothing there is swapped), or, where that cannot be written to or is on
+     * another drive, a folder in the game folder that backups leave out and swaps keep in place.
+     * A server in a container often owns only its own folder, and a launcher's sandbox lets the
+     * game write to little else; what a container keeps above a mounted folder goes with it.
      */
     static Path restoreFolder(Path gameRoot) {
         Path parent = gameRoot.getParent();
-        if (parent != null) {
+        if (parent != null && sameDrive(parent, gameRoot)) {
             try {
                 // Tried rather than asked: what Files.isWritable says does not count a sandbox.
                 Files.delete(Files.createTempFile(parent, "dragonbackup_restore_", ".tmp"));
@@ -2751,6 +2797,14 @@ public class BackupProcess {
             }
         }
         return gameRoot.resolve(WORLD_SIDE_SESSIONS);
+    }
+
+    private static boolean sameDrive(Path a, Path b) {
+        try {
+            return Files.getFileStore(a).equals(Files.getFileStore(b));
+        } catch (IOException | SecurityException e) {
+            return true;  // not known: as if it were
+        }
     }
 
     private static Path pathFromJson(JsonObject state, String key) {
@@ -4070,28 +4124,20 @@ public class BackupProcess {
                     return false;
                 }
 
-                long pid = currentProcessId();
-                if (pid <= 0L) {
-                    helper.notifyOps("Restore failed: could not determine the current process ID for deferred environment swap.");
+                final boolean stay = staysForTheSwap(server);
+                final Process swapper = startDetachedWorldRestoreHelper(runFromCopy(enginePrefix, restoreSessionRoot),
+                    getRestoreStatePath(server), restoreSessionRoot.resolve("environment-restore-helper.log").toFile(), stay);
+                if (swapper == null) {
+                    helper.notifyOps("Restore failed: could not start the deferred environment restore helper.");
                     return false;
                 }
-
-                List<String> command = new ArrayList<String>();
-                command.addAll(runFromCopy(enginePrefix, restoreSessionRoot));
-                command.add("complete-restore-swap");
-                command.add("--state-file");
-                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
-                command.add("--wait-pid");
-                command.add(String.valueOf(pid));
-
-                ProcessBuilder pb = new ProcessBuilder(command);
-                pb.redirectErrorStream(true);
-
-                File helperLog = restoreSessionRoot.resolve("environment-restore-helper.log").toFile();
-                pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
-                markHelperStarting(getRestoreStatePath(server));
-                pb.start();
-                Log.info("Spawned deferred environment restore helper: {}", String.join(" ", command));
+                if (stay) {
+                    try {
+                        Runtime.getRuntime().addShutdownHook(new Thread(() -> letHelperSwap(swapper), "DragonBackup-EnvironmentRestoreShutdownHook"));
+                    } catch (IllegalStateException e) {
+                        Log.info("The server is exiting already; the restore is swapped in after that");
+                    }
+                }
                 return true;
             } catch (Exception e) {
                 Log.error("Failed to start deferred environment restore helper", e);
@@ -4172,7 +4218,7 @@ public class BackupProcess {
                 return new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        startDetachedWorldRestoreHelper(server, restoreSessionRoot, true);
+                        swapAtExit(server, restoreSessionRoot);
                     }
                 }, "DragonBackup-WorldRestoreShutdownHook");
             } catch (Exception e) {
@@ -4200,10 +4246,6 @@ public class BackupProcess {
                 Log.error("Failed to request client shutdown", t);
                 return false;
             }
-        }
-
-        private long currentProcessId() {
-            return currentProcessIdStatic();
         }
 
         private boolean requestServerStop() {

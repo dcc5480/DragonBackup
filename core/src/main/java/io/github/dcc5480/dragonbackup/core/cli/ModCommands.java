@@ -1799,22 +1799,39 @@ final class ModCommands {
         FileOps.replaceWithRetries(tmp, stateFile);
     }
 
-    private static void waitForProcessExit(long pid) {
-        if (pid <= 0) {
-            return;
-        }
-        while (processAlive(pid)) {
+    /**
+     * Waits for the game to exit, or, with orWhenTold, for a line on standard input: the server
+     * is done with its files and stays only until the swap is (BackupProcess.letHelperSwap).
+     * True if it was told.
+     */
+    private static boolean waitForProcessExit(long pid, boolean orWhenTold) {
+        while (pid > 0 && processAlive(pid)) {
+            try {
+                if (orWhenTold && System.in.available() > 0) {
+                    return true;
+                }
+            } catch (IOException e) {
+                orWhenTold = false;  // the game is exiting without a word: its exit is waited for
+            }
             try {
                 Thread.sleep(500);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                return false;
             }
         }
+        return false;
     }
 
-    /** Whether a process exists (Java 8 compatible: uses ps / tasklist). */
+    /**
+     * Whether a process exists (Java 8 compatible: /proc, else ps / tasklist). Small container
+     * images have no ps, or one that knows no -p, which must not read as "it has exited": the
+     * swap would move the files of a running server.
+     */
     static boolean processAlive(long pid) {
+        if (Files.isDirectory(Paths.get("/proc/self"))) {
+            return Files.isDirectory(Paths.get("/proc", Long.toString(pid)));
+        }
         try {
             boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
             ProcessBuilder pb = windows
@@ -2800,23 +2817,6 @@ final class ModCommands {
         }
     }
 
-    /**
-     * Waits for the closed world's lock. --world-open-here: the caller is a server that may hold
-     * the lock itself but has not opened the world yet (Bukkit's plugins load in between); the
-     * swap goes ahead, and "world_was_open" tells the caller to stop before it uses the world.
-     */
-    private void awaitWorldUnlock(Main.ArgsView a, Map<String, Object> state, Path liveWorld) throws IOException {
-        if (a.flag("--world-open-here")) {
-            if (!sessionLockFree(liveWorld.resolve("session.lock"))) {
-                helperDiagnostic("The server that asks for the swap holds the world's lock: " + describe(liveWorld));
-                state.put("world_was_open", Boolean.TRUE);
-            }
-            return;
-        }
-        helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
-        waitForWorldUnlock(liveWorld, 120);
-    }
-
     private int completeRestoreSwapLocked(Main.ArgsView a, Path stateFile) {
         Long waitPid = a.one("--wait-pid") != null ? Long.parseLong(a.one("--wait-pid")) : null;
         try {
@@ -2829,10 +2829,11 @@ final class ModCommands {
                 }
             }
             helperDiagnostic("Helper starting for state " + stateFile + " with status=" + state.get("status") + " wait_pid=" + waitPid);
+            boolean told = false;
             if (waitPid != null) {
                 helperDiagnostic("Waiting for process exit: pid=" + waitPid);
-                waitForProcessExit(waitPid);
-                helperDiagnostic("Observed process exit: pid=" + waitPid);
+                told = waitForProcessExit(waitPid, a.flag("--or-when-told"));
+                helperDiagnostic((told ? "The server is done with its files and waits for the swap: pid=" : "Observed process exit: pid=") + waitPid);
             }
             Object status = state.get("status");
             if ("swapped".equals(status) || "swapped_preserve_failed".equals(status)) {
@@ -2882,17 +2883,22 @@ final class ModCommands {
             if ("prepared".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
                 if (!journal.resumed()) {
-                    awaitWorldUnlock(a, state, liveWorld);
+                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                    waitForWorldUnlock(liveWorld, 120);
                     helperDiagnostic("Session lock released: " + describe(liveWorld));
                 }
                 preserveStats = applyWorldSwap(state, journal);
             } else if ("prepared_chunks".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
                 if (!journal.resumed()) {
-                    awaitWorldUnlock(a, state, liveWorld);
+                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                    waitForWorldUnlock(liveWorld, 120);
                 }
                 preserveStats = applyChunkRestore(state, journal);
             } else if ("prepared_external_swap".equals(kind) || "prepared_environment_swap".equals(kind)) {
+                if (told && !journal.resumed()) {
+                    waitForWorldUnlock(requireStatePath(state, "live_world_path"), 120);
+                }
                 preserveStats = applyEnvironmentSwap(state, journal);
             } else {
                 throw new IOException("Restore state is not ready for external completion: " + status);

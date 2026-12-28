@@ -247,8 +247,7 @@ def wait_until_gone(path: Path, timeout: float = 60) -> None:
 
 def stop_before_the_swap(server: 'TestServer', status: str, timeout: float = 600) -> None:
     """Kills the server, and any restore helper it started, once a restore it prepared has
-    this status: what a container does (everything in it stops with the server), or a power
-    cut. Not for Windows."""
+    this status, as a power cut or a kill of everything would. Not for Windows."""
     root = server.root
     deadline = time.monotonic() + timeout
     while True:
