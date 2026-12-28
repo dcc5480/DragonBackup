@@ -569,18 +569,27 @@ anything differs, the jar is rebuilt and compared. `validate --full-validate` an
 
 **Memory.** Everything is bounded within the engine's default 1 GB heap (`engineMemoryMB`;
 the eight releases also ran in 384 MB): a group being filled and at most threads + 1 being
-compressed (4 MiB each, more only for a single larger entry); one jar of 8 MiB or more in
-memory at a time, read and handled by the writer; a jar of 64 MiB or more (up to 2 GiB) not
-held at all but hashed, then split as it is read in order, holding its central directory,
+compressed (4 MiB each, more only for a single larger entry, and as much again for what it
+compresses to; no more threads than fit a quarter of the heap, 16 MiB each); one jar of
+8 MiB or more in memory at a time, read and handled by the writer; a jar of 64 MiB or more
+(up to 2 GiB) not held at all but hashed, then split as it is read in order, holding its central directory,
 its skeleton and one entry at a time (each at most 64 MiB, or an eighth of the heap; a jar
 with a larger one is stored in parts as any large file); diffs only of entries up to
 16 MiB; recompression one group at a time, at most 64 MiB decompressed. Reading, recently
 used groups are shared by all threads in at most an eighth of the heap, and rebuilt jars of
 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so threads wait
-for each other rather than run out of memory. On Java before 22 a large array can fail for a
-moment all the same, so reading, splitting and compressing are tried again. A group that
-still cannot be stored fails the backup (`JarWriter.GroupLost`), as jars stored before may
-name its entries.
+for each other rather than run out of memory. A group is compressed entry by entry
+(`Compression.deflatePieces`), each let go once read, into 64 KiB segments: in one piece it
+took four to five times its size for a moment. Whether Java's zlib is standard
+(`Compression.jvmIsStandard`) is found out when first needed, not in a class's initializer,
+which running out of memory would leave failed for good. Measured with a 60 MB jar that does
+not compress, 12 threads and a 192 MB heap: memory ran out in 5 of 16 backups before these
+(Java 21), in none of 48 since (Java 17, 21 and 25), nor of 48 with 128 or 160 MB. At the
+default 1 GB it did not in 16 with the first of these alone. An array can still fail for a
+moment while other threads work, more so on Java before 22, which collects no garbage while a
+thread is inside zlib, so reading, splitting and compressing are tried again (a group's arrays
+5 times, over 3 seconds). A group that still cannot be stored fails the backup
+(`JarWriter.GroupLost`), as jars stored before may name its entries.
 
 **Editing.** Deleting or rewriting versions removes groups no jar needs any more, and in a
 group some of whose entries are still needed, overwrites the others' bytes with zeros, so

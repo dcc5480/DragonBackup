@@ -4,7 +4,10 @@ import io.github.dcc5480.dragonbackup.core.io.zlib.ExactDeflate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.function.IntFunction;
 import java.util.zip.CRC32;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
@@ -85,7 +88,7 @@ public final class Compression {
         int i = level * 2 + (nowrap ? 1 : 0);
         if (cache[i] == null) {
             cache[i] = new Deflater(level, nowrap);
-            if (Standard.TEST_OTHER_ZLIB) {
+            if (TEST_OTHER_ZLIB) {
                 cache[i].setStrategy(Deflater.FILTERED);
             }
         } else {
@@ -124,19 +127,73 @@ public final class Compression {
         }
     }
 
+    /** What {@link #deflatePieces} writes into at a time: small enough that no garbage collector gives it regions of its own. */
+    private static final int SEGMENT = 1 << 16;
+
+    /**
+     * A raw deflate stream of the pieces one after another, each let go (set to null) once
+     * read: beside the pieces it holds only what it has written so far, in small segments, and
+     * at the end the result. Each call into zlib is short, as Java before 22 collects no
+     * garbage during one. memory gives every array it takes.
+     */
+    public static byte[] deflatePieces(byte[][] pieces, int level, IntFunction<byte[]> memory) {
+        Deflater deflater = deflater(level, true);
+        List<byte[]> full = new ArrayList<>();
+        byte[] out = memory.apply(SEGMENT);
+        int n = 0;
+        for (int i = 0; i < pieces.length; i++) {
+            boolean last = i == pieces.length - 1;
+            deflater.setInput(pieces[i]);
+            pieces[i] = null;
+            if (last) {
+                deflater.finish();
+            }
+            while (last ? !deflater.finished() : !deflater.needsInput()) {
+                if (n == out.length) {
+                    full.add(out);
+                    out = memory.apply(SEGMENT);
+                    n = 0;
+                }
+                n += deflater.deflate(out, n, out.length - n);
+            }
+        }
+        byte[] whole = memory.apply(full.size() * SEGMENT + n);
+        for (int i = 0; i < full.size(); i++) {
+            System.arraycopy(full.get(i), 0, whole, i * SEGMENT, SEGMENT);
+        }
+        System.arraycopy(out, 0, whole, full.size() * SEGMENT, n);
+        return whole;
+    }
+
     public static byte[] zlibCompress(byte[] data, int level) {
         return deflate(data, level, false);
     }
 
-    /** Whether this JVM's Deflater writes standard zlib's bytes (asked once, when first needed). */
-    private static final class Standard {
-        /**
-         * Tests: dragonbackup.zlib=other stands in for a JVM whose zlib writes other bytes
-         * (its Deflater uses another strategy); =port uses the port where Java's zlib is standard.
-         */
-        static final boolean TEST_OTHER_ZLIB = "other".equals(System.getProperty("dragonbackup.zlib"));
-        static final boolean JVM = !TEST_OTHER_ZLIB && !"port".equals(System.getProperty("dragonbackup.zlib"))
-                && ExactDeflate.jvmIsStandard();
+    /**
+     * Tests: dragonbackup.zlib=other stands in for a JVM whose zlib writes other bytes
+     * (its Deflater uses another strategy); =port uses the port where Java's zlib is standard.
+     */
+    private static final boolean TEST_OTHER_ZLIB = "other".equals(System.getProperty("dragonbackup.zlib"));
+    private static final boolean TEST_PORT = "port".equals(System.getProperty("dragonbackup.zlib"));
+    private static volatile Boolean standard;
+
+    /**
+     * Whether this JVM's Deflater writes standard zlib's bytes, found out when first needed.
+     * Not in a class's initializer: one that runs out of memory leaves its class unusable for
+     * good, where here the next call tries again.
+     */
+    private static boolean jvmIsStandard() {
+        Boolean known = standard;
+        if (known == null) {
+            synchronized (Compression.class) {
+                known = standard;
+                if (known == null) {
+                    known = !TEST_OTHER_ZLIB && !TEST_PORT && ExactDeflate.jvmIsStandard();
+                    standard = known;
+                }
+            }
+        }
+        return known;
     }
 
     /**
@@ -145,17 +202,17 @@ public final class Compression {
      * restore gives the same bytes on every machine. The port takes about 1.2 times as long.
      */
     public static boolean usesPortedDeflate() {
-        return !Standard.JVM;
+        return !jvmIsStandard();
     }
 
     /** A raw deflate stream as standard zlib writes it, whatever zlib this JVM has. */
     private static byte[] deflateStandard(byte[] data, int level) {
-        return Standard.JVM ? deflate(data, level, true) : ExactDeflate.deflate(data, level);
+        return jvmIsStandard() ? deflate(data, level, true) : ExactDeflate.deflate(data, level);
     }
 
     /** A zlib stream as standard zlib writes it, whatever zlib this JVM has. */
     private static byte[] zlibStandard(byte[] data, int level) {
-        if (Standard.JVM) {
+        if (jvmIsStandard()) {
             return zlibCompress(data, level);
         }
         byte[] body = ExactDeflate.deflate(data, level);
@@ -419,7 +476,7 @@ public final class Compression {
      * standard, {@code first} (2 or ZLIB_JVM) is tried first and the other only if it misses.
      */
     public static int zlibCompressor(byte[] raw, byte[] blob, int first) {
-        if (Standard.JVM) {
+        if (jvmIsStandard()) {
             return Arrays.equals(compressChunk(raw, 2), blob) ? 2 : -1;
         }
         int second = first == ZLIB_JVM ? 2 : ZLIB_JVM;

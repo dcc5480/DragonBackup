@@ -2473,7 +2473,7 @@ public final class SnapshotCreator {
                 throw new CarriedMismatch(carriedMismatch(fr.key));
             }
             if (jars != null && JarLayout.isJarName(fr.key) && size >= JarWriter.PARALLEL_LIMIT
-                    && (size <= JarWriter.MAX_JAR || LargeFiles.isLarge(size) && size <= Integer.MAX_VALUE)) {
+                    && size <= Integer.MAX_VALUE) {
                 // By the writer: only one jar this large is in memory at a time, and one of
                 // LargeFiles.THRESHOLD or more is not held at all.
                 fr.largeJar = path;

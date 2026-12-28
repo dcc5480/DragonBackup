@@ -298,7 +298,7 @@ def test_a_jar_over_the_large_file_size_is_split_and_restored(tmp_path):
 
 
 def test_a_jar_larger_than_memory_allows_is_split_as_it_is_read(tmp_path):
-    """A jar over a quarter of the heap, which a backup cannot hold, is split as it is read,
+    """A jar of 64 MB or more is split as it is read,
     holding one entry at a time: with a 192 MB heap, versions of a 100 MB jar share entries.
     An entry too large to hold leaves the jar to be stored in parts."""
     world = tmp_path / 'world'
@@ -333,6 +333,25 @@ def test_a_jar_larger_than_memory_allows_is_split_as_it_is_read(tmp_path):
     with db(store) as c:
         assert c.execute('SELECT encoding FROM files WHERE path = "big.jar" AND version = 2').fetchone()[0] != 3
     check_all(tmp_path, store, [first, second, hashes(world)])
+
+
+def test_jars_are_split_with_many_threads_and_little_memory(tmp_path):
+    """A jar just too small to be split as it is read, with 12 threads in a 192 MB heap: held
+    once, by the writer, with no more groups under way than fit, so it is stored by entries
+    and memory does not run out (it did in about one backup of four)."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'big.jar').write_bytes(jar({f'assets/f{i}.bin': noise(i, 1 << 20) for i in range(60)}, method=zipfile.ZIP_STORED))
+    for i in range(3):
+        (world / f'small{i}.jar').write_bytes(jar({'x.bin': noise(100 + i, 900_000)}, method=zipfile.ZIP_STORED))
+    for i in range(4):
+        store = tmp_path / f'store{i}'
+        p = subprocess.run(java_command(['-Xmx192m']) + ['--store', str(store), '--threads', '12', 'backup', str(world), '--no-environment'],
+                           env=java_env(), capture_output=True, text=True)
+        assert p.returncode == 0, p.stdout + p.stderr
+        with db(store) as c:
+            assert [r[0] for r in c.execute('SELECT encoding FROM files')] == [3] * 4, p.stdout + p.stderr
+    check_all(tmp_path, store, [hashes(world)])
 
 
 def test_deleted_jars_leave_nothing_behind(tmp_path):

@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.cli.Main;
+import io.github.dcc5480.dragonbackup.core.io.Compression;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -16,11 +17,13 @@ import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
-/** Jar groups the engine runs out of memory for (on Java before 22, for a moment, with plenty free). */
+/** Jar groups, and running out of memory for them. */
 class JarWriterTest {
     @AfterEach
     void noMoreFailures() {
@@ -82,5 +85,33 @@ class JarWriterTest {
         JarWriter.failuresForTests.set(0);
         assertEquals(0, run(said, "--store", store, "backup", world.toString(), "--no-environment", "--threads", "1"), said.toString());
         assertEquals(0, run(said, "--store", store, "verify", "all", "--deep"), said.toString());
+    }
+
+    @Test
+    void piecesDeflateAsOneAndAreLetGo() throws IOException {
+        Random random = new Random(5);
+        for (int level : new int[]{0, 6}) {
+            for (int[] sizes : new int[][]{{0}, {1}, {0, 5, 0}, {1 << 16}, {3 << 20, 0, 70_000, 1}, {300_000, 300_000, 0}}) {
+                java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+                byte[][] pieces = new byte[sizes.length][];
+                for (int i = 0; i < sizes.length; i++) {
+                    pieces[i] = new byte[sizes[i]];
+                    if (i % 2 == 0) {
+                        random.nextBytes(pieces[i]);  // does not compress, the others all zeros
+                    }
+                    all.write(pieces[i]);
+                }
+                int[] largest = {0};
+                byte[] deflated = Compression.deflatePieces(pieces, level, n -> {
+                    largest[0] = Math.max(largest[0], n);
+                    return new byte[n];
+                });
+                for (byte[] piece : pieces) {
+                    assertNull(piece);
+                }
+                assertArrayEquals(all.toByteArray(), Compression.inflateRaw(deflated, 0, deflated.length, null));
+                assertEquals(Math.max(1 << 16, deflated.length), largest[0], "nothing larger than the result is held");
+            }
+        }
     }
 }

@@ -23,7 +23,6 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,8 +40,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class JarWriter {
     /** Jars this large are handled by the writer, one at a time, for the memory they take. */
     static final int PARALLEL_LIMIT = 8 << 20;
-    /** A larger jar is split as it is read ({@link #addStreamed}) rather than held. */
-    static final long MAX_JAR = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** An entry larger than this uncompressed keeps its compressed bytes. */
     private static final int MAX_CONTENT = 32 << 20;
     /** Older versions are paired when they share this much of the smaller jar's paths. */
@@ -75,7 +72,9 @@ final class JarWriter {
         this.store = store;
         this.diffs = diffs;
         this.prevFiles = prevFiles;
-        int n = Math.max(1, threads);
+        // A group takes its entries and what they compress to, twice that where the garbage
+        // collector rounds large arrays up: at most a quarter of the heap in all.
+        int n = (int) Math.max(1, Math.min(threads, Runtime.getRuntime().maxMemory() / 4 / (4L * JarGroups.GROUP_SIZE)));
         this.compressor = Executors.newFixedThreadPool(n, r -> {
             Thread t = new Thread(r, "DragonBackup-JarGroups");
             t.setDaemon(true);
@@ -764,8 +763,7 @@ final class JarWriter {
         }
         pending.add(compressor.submit(() -> {
             JarGroups.Meta m = new JarGroups.Meta(g.entries.size());
-            byte[] held = retrying(() -> new byte[(int) g.size]);
-            int at = 0;
+            byte[][] held = new byte[m.count][];
             for (int i = 0; i < m.count; i++) {
                 NewEntry e = g.entries.get(i);
                 m.form[i] = (byte) e.form;
@@ -775,12 +773,11 @@ final class JarWriter {
                 m.check[i] = e.check;
                 m.base[i] = e.base + 1;
                 m.step[i] = e.step;
-                System.arraycopy(e.held, 0, held, at, e.held.length);
-                at += e.held.length;
+                held[i] = e.held;
                 e.held = null;
             }
             // Entries kept as in the jar are deflated already: stored as they are (level 0).
-            return new Object[]{g.id, m.encode(), retrying(() -> Compression.deflate(held, g.pending ? 0 : JarGroups.LEVEL, true))};
+            return new Object[]{g.id, m.encode(), Compression.deflatePieces(held, g.pending ? 0 : JarGroups.LEVEL, JarWriter::memory)};
         }));
     }
 
@@ -788,19 +785,24 @@ final class JarWriter {
     /** Tests only: how many of the next tries run out of memory. */
     static final AtomicInteger failuresForTests = new AtomicInteger();
 
-    /** Tried again if memory runs out: on Java before 22, a large array can fail for a moment while other threads hold off the garbage collector. */
-    private static <T> T retrying(Callable<T> work) throws Exception {
+    /** An array, tried for again if memory runs out: it can for a moment, as other threads work (and, on Java before 22, hold off the garbage collector). */
+    private static byte[] memory(int length) {
         for (int attempt = 0; ; attempt++) {
             try {
                 if (failuresForTests.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     throw new OutOfMemoryError("test");
                 }
-                return work.call();
+                return new byte[length];
             } catch (OutOfMemoryError e) {
                 if (attempt >= MEMORY_RETRIES) {
                     throw e;
                 }
-                Thread.sleep(100L << attempt);
+                try {
+                    Thread.sleep(100L << attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
             }
         }
     }
