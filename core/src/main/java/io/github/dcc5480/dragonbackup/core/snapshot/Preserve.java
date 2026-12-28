@@ -60,7 +60,8 @@ public final class Preserve {
     static {
         List<String> env = new ArrayList<>(SHARED_KEPT_ON_RESTORE);
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
-                "/launcher_*", "/launcher/", "/webcache/", "/webcache2/", "/clientId.txt", "/treatment_tags.json",
+                "/launcher_*", "/launcher/", "/webcache/", "/webcache2/", "/clientId.txt", "/clientId_v2.txt",
+                "/treatment_tags.json",
                 "/feather/cef_cache/",
                 ".ReAuth.cfg", "/config/oauth.cfg",
                 "/config/dragonbackup/", "/plugins/DragonBackup/", "/.dragonbackup-restore-sessions/"));

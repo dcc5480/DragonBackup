@@ -230,6 +230,29 @@ class StoreMoveTest {
     }
 
     @Test
+    void restoresKeepTheirStateInTheGameFolderWhereItsParentCannotBeWrittenTo() throws Exception {
+        Path parent = Files.createDirectories(dir.resolve("home"));
+        Path game = Files.createDirectories(parent.resolve("container"));
+        String name = "dragonbackup_restore_state_container.json";
+        assertEquals(parent, BackupProcess.restoreFolder(game));
+        assertEquals(parent.resolve(name), BackupProcess.restoreStatePath(game));
+        try (java.util.stream.Stream<Path> left = Files.list(parent)) {
+            assertEquals(1, left.count(), "trying the folder left a file in it");
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(parent.toFile().setWritable(false) && !parent.resolve("x").toFile().mkdir(),
+            "Windows, or an administrator: the folder can be written to all the same");
+        try {
+            Path inside = game.resolve(".dragonbackup-restore-sessions");
+            assertEquals(inside, BackupProcess.restoreFolder(game));
+            Files.createDirectories(inside);
+            Files.write(inside.resolve(name), "{\"status\": \"swapped\"}".getBytes(StandardCharsets.UTF_8));
+            assertEquals(inside.resolve(name), BackupProcess.restoreStatePath(game), "found again at the next start");
+        } finally {
+            assertTrue(parent.toFile().setWritable(true));
+        }
+    }
+
+    @Test
     void startupWaitsWhileARestoreHelperHoldsItsLock() throws Exception {
         Path game = Files.createDirectories(dir.resolve("server"));
         Path state = dir.resolve("dragonbackup_restore_state_server.json");

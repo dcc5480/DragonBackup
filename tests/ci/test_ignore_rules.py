@@ -147,7 +147,7 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
         '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat', 'config/x/do_not_share.json', 'launcher_accounts.json',
         'launcher_accounts_microsoft_store.json', 'launcher_msa_credentials.bin', 'launcher_profiles.json',
         'launcher_ui_state.json', 'launcher_log.txt', '.ReAuth.cfg', 'config/oauth.cfg', 'config/launcher_x.json',
-        'webcache2/Default/Cookies', 'webcache/Cookies', 'clientId.txt', 'treatment_tags.json', 'assets/objects/ab/abcd',
+        'webcache2/Default/Cookies', 'webcache/Cookies', 'clientId.txt', 'clientId_v2.txt', 'treatment_tags.json', 'assets/objects/ab/abcd',
         'launcher/launcher.so', 'feather/cef_cache/Cookies', 'feather/cache/x.bin', 'feather/mods.json', 'config/launcher/a.cfg',
         'config/x/webcache/map.bin', 'options.txt')})
     store = tmp_path / 'dragon_backups' / 'world'
@@ -160,7 +160,7 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
 
 def test_launchers_records_of_the_instance_are_private(tmp_path):
     env = tmp_path / 'game'
-    records = {'instance.json', 'instance.json.bak', 'minecraftinstance.json', 'allowed_symlinks.txt'}
+    records = {'instance.json', 'instance.json.bak', 'minecraftinstance.json', '.curseclient', 'allowed_symlinks.txt'}
     write(env, {name: 'x' for name in records | {'config/instance.json', 'options.txt'}})
     store = tmp_path / 'dragon_backups' / 'world'
     proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),

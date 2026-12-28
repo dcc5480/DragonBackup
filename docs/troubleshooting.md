@@ -59,6 +59,20 @@ and folder renames are retried for about 5 seconds, which covers brief interrupt
 keeps happening, close windows showing those folders, and leave `saves/` (or the server's
 world folder) and the backup folder out of antivirus scans and cloud sync.
 
+## The server or game stops by itself while it starts, after a restore
+
+Start it again. Some restores can only be finished once the game has closed: those of the
+game folder, and world restores on Bukkit, Spigot and Paper. A small program waits for that.
+A server in a container (as many hosting panels run them) stops that program too, so the
+restore is finished at the next start instead. By then the server has already read some of
+the old files, so it stops once, and the log says `The restore is done. The game stops now`.
+Some panels start it again by themselves. Chat says at the following start that the restore
+was finished.
+
+If the restore could not be finished then either, chat says so, nothing was changed, and it
+is not tried again. Chat names the folder holding the restored files, which you can copy
+into place by hand while the server is stopped. The game's log says what went wrong.
+
 ## The first backup after a Minecraft update is slow or large
 
 When Minecraft updates a world to a new version, it rewrites the chunks it loads (or every

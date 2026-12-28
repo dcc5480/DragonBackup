@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            held_lock, wait_for_restore_state)
+                            held_lock, wait_for_restore_state, wait_until_gone)
 from harness.world import block_at, day_time, entities_in_chunk
 from files_doc import assert_documented
 from java_cli import cli
@@ -532,6 +532,55 @@ def test_a_swap_that_cannot_be_settled_at_startup_stops_the_server(tmp_path, mc_
     with server:
         server.wait_for_log(r'cut short while it swapped folders and was undone', timeout=60, start=mark)
     assert (world / 'level.dat').exists() and not state_file.exists()
+
+
+@pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='a read-only folder stops only a user')
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_version):
+    """The folder holding the server's cannot be written to, as in a container or a launcher's
+    sandbox: a world restore and a game folder restore keep their files in the server folder,
+    and clean up after themselves."""
+    root = tmp_path / 'home' / 'server'
+    server = TestServer(root, mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    server.prepare()
+    note, added = root / 'config' / 'note.txt', server.world / 'made-after-the-backup.txt'
+    note.write_text('v1\n')
+    sessions = root / '.dragonbackup-restore-sessions'
+    state_file = sessions / 'dragonbackup_restore_state_server.json'
+    ended = {'swapped', 'swapped_preserve_failed', 'swap_failed'}
+    os.chmod(root.parent, 0o500)
+    try:
+        with server:
+            assert 'succeeded' in start_backup(server)
+            mark = server.line_count()
+            server.command('dragonbackup start env')
+            assert 'fail' not in server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark).lower()
+            added.write_text('gone after the restore\n')
+            server.command('dragonbackup restore 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_exit(900)
+        assert wait_for_restore_state(root, ended, timeout=10)['status'] == 'swapped'
+        assert state_file.exists() and not added.exists()
+
+        with server:
+            wait_until_gone(state_file)
+            wait_until_gone(sessions)  # empty: nothing is kept in it after a world restore
+            note.write_text('v2\n')
+            server.command('dragonbackup restore env 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_exit(900)
+            state = wait_for_restore_state(root, ended)
+        assert state['status'] == 'swapped', state
+        assert note.read_text() == 'v1\n'
+        assert (server.world / 'level.dat').exists() and (root / 'dragon_backups' / 'world' / 'store.db').exists()
+        [replaced] = sessions.glob('server__dragonbackup_old_*')
+        assert (replaced / 'config' / 'note.txt').read_text() == 'v2\n', 'what the restore replaced is not kept'
+        with server:
+            wait_until_gone(state_file)
+    finally:
+        os.chmod(root.parent, 0o700)
+    assert sorted(p.name for p in root.parent.iterdir()) == ['server'], 'something was written beside the server folder'
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])

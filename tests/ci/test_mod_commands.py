@@ -165,6 +165,32 @@ def test_prune_deletes_leftover_temporary_copies(tmp_path):
     assert manifest['entries'] == []
 
 
+def test_a_server_that_holds_the_worlds_lock_itself_swaps_at_once(tmp_path):
+    """Bukkit's plugins load once the server holds the world's lock but before it opens the
+    world: with --world-open-here the swap does not wait for the lock, and the state says the
+    lock was held (the plugin then stops the server); not held, it does not."""
+    for held in (True, False):
+        base = tmp_path / str(held)
+        live, restored, rollback = base / 'World1', base / 'session' / 'World1', base / 'session' / 'rollback' / 'World1'
+        write(live, {'level.dat': 'old', 'session.lock': 'x'})
+        write(restored, {'level.dat': 'new'})
+        path = base / 'state.json'
+        path.write_text(json.dumps({'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
+                                    'rollback_world_path': str(rollback)}))
+        held = held and os.name != 'nt'  # Windows cannot move a folder with a locked file in it
+        with (live / 'session.lock').open('a+b') as lock:
+            if held:
+                import fcntl
+                fcntl.lockf(lock, fcntl.LOCK_EX)
+            elif os.name == 'nt':
+                lock.close()
+            proc = cli('complete-restore-swap', '--state-file', str(path), '--world-open-here')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        state = json.loads(path.read_text())
+        assert state['status'] == 'swapped' and state.get('world_was_open', False) == held, state
+        assert (live / 'level.dat').read_text() == 'new' and (rollback / 'level.dat').read_text() == 'old'
+
+
 def _two_folder_restore(tmp_path):
     """The layout of test_world_swap_of_several_folders, as entries the engine records."""
     saves, session = tmp_path / 'server', tmp_path / 'session'

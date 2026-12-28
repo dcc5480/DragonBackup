@@ -1865,12 +1865,28 @@ public class BackupProcess {
             );
             return;
         }
+        if (status != null && status.startsWith("prepared") && preparedByAnEarlierRun(state)
+            && helperGone(helperLock(getRestoreStatePath(server)))) {
+            // Swapped in later, it would undo what is played from now on.
+            Log.warn("The last restore was prepared but could not be swapped in; it is given up");
+            state.addProperty("status", "swap_failed");
+            state.addProperty("swap_failure_reason", "it was not swapped in when the game closed, and could not be at this start (see"
+                + " the game's log). Nothing was changed.");
+            notifyDeferredRestoreFailure(server, state);
+            queueFailedDeferredRestore(server, state);
+            deleteRestoreState(server);
+            return;
+        }
         if (!"swapped".equals(status)) {
             return;
         }
         if (jsonString(state, "swap_resumed_at") != null) {
             enqueueStartupNotification("The last restore was cut short while it swapped folders (the game or the computer stopped);"
                 + " it was finished at this start.");
+        }
+        if (jsonString(state, "finished_at_start") != null) {
+            enqueueStartupNotification("The last restore was finished when the game started again: nothing could finish it after the game"
+                + " closed.");
         }
         if (jsonString(state, "closed_to_finish") != null) {
             enqueueStartupNotification("The restore was finished after Minecraft closed (Windows had kept some of the world's files in use).");
@@ -2098,13 +2114,17 @@ public class BackupProcess {
      * server again at once would otherwise open the world, or the game folder, mid-swap.
      * Waits while the helper holds its lock, or for a minute after it was started for it to
      * take it; at most half an hour. Then a swap that was cut short (the game, the helper or
-     * the computer stopped during it) is finished, still before any world opens.
+     * the computer stopped during it) is finished, still before any world opens, and so is a
+     * restore no helper was left to swap in (finishPreparedRestore).
      */
     public static void waitForRestoreHelper(Path gameRoot) {
+        waitForRestoreHelper(gameRoot, false);
+    }
+
+    /** worldOpenHere: this server may hold the world's lock already (Bukkit from 1.16 on, whose plugins load after that). */
+    public static void waitForRestoreHelper(Path gameRoot, boolean worldOpenHere) {
         Path root = gameRoot.toAbsolutePath().normalize();
-        Path parent = root.getParent() != null ? root.getParent() : root;
-        String name = root.getFileName() == null ? "environment" : root.getFileName().toString().replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        Path stateFile = parent.resolve(RESTORE_STATE_FILE_PREFIX + (name.isEmpty() ? "environment" : name) + ".json");
+        Path stateFile = restoreStatePath(root);
         Path lock = helperLock(stateFile);
         long start = System.currentTimeMillis();
         long nextNote = start;
@@ -2130,7 +2150,63 @@ public class BackupProcess {
             }
         }
         resumeInterruptedSwap(stateFile);
+        finishPreparedRestore(stateFile, worldOpenHere);
         forgetSettledHelper(stateFile);
+    }
+
+    /**
+     * Swaps in a restore the last run prepared but nothing swapped: its helper was stopped with
+     * the game (a container stops every program with the server, and a launcher's sandbox may),
+     * or the computer stopped first. Nothing was played since, so it is what was asked for;
+     * later it would undo what was, so a restore this cannot finish is given up at startup
+     * (finalizeDeferredRestoreCleanup). Where this process has read what the swap replaced (its
+     * mods and configs, or on Bukkit the world's level.dat), it stops at once, before it can
+     * save any of it, and the next start opens what was restored.
+     */
+    private static void finishPreparedRestore(Path stateFile, boolean worldOpenHere) {
+        String kind = swapStatus(stateFile);
+        if (kind == null || !kind.startsWith("prepared") || !helperGone(helperLock(stateFile))) {
+            return;
+        }
+        Log.warn("The last restore was prepared but not swapped in when the game closed; swapping it in before any world opens");
+        boolean openedBefore = kind.equals("prepared_external_swap");
+        try {
+            DragonBackupConfig cfg = DragonBackupConfig.load();
+            List<String> command = new ArrayList<String>(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
+                cfg.engineMemoryMB));
+            Collections.addAll(command, "complete-restore-swap", "--state-file", stateFile.toAbsolutePath().normalize().toString());
+            if (worldOpenHere) {
+                command.add("--world-open-here");
+            }
+            Log.info("Restore swap: {}", runStructuredMaintenanceCommand(command, 30L, "swap the restore in").trim());
+        } catch (Exception e) {
+            Log.error("Could not swap in the restore the last run prepared (see the state file " + stateFile + ")", e);
+        }
+        try {
+            JsonObject state = new JsonParser().parse(new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject();
+            openedBefore |= state.has("world_was_open");
+            if ("swapped".equals(jsonString(state, "status"))) {
+                state.addProperty("finished_at_start", Instant.now().toString());  // for what the next start says
+                writeDurably(stateFile, state.toString());
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.warn("Could not note in {} that the restore was finished at this start: {}", stateFile, e.getMessage());
+        }
+        String after = swapStatus(stateFile);
+        if (openedBefore && after != null && after.startsWith("swapped")) {
+            Log.warn("The restore is done. The game stops now, as it had already read files the restore replaced: start it again.");
+            ProcessExit.halt(1);
+        }
+    }
+
+    /** Whether a restore was prepared before this process started, so no swap this run arranged is still to come. */
+    private static boolean preparedByAnEarlierRun(JsonObject state) {
+        try {
+            return Instant.parse(jsonString(state, "prepared_at")).toEpochMilli()
+                < java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** The helper settleAfterExit started has done its work: its log goes to the game's, its folder away. */
@@ -2220,6 +2296,19 @@ public class BackupProcess {
                 .getAsJsonObject(), "status");
             return status != null && (status.startsWith("prepared") || status.equals("swapping"));
         } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether no helper is left to finish a game folder restore: none holds the lock, which one
+     * takes before it waits for the game to exit, and none was started in the last minute.
+     */
+    private static boolean helperGone(Path lock) {
+        try {
+            return !helperHolds(lock) && (!Files.exists(lock)
+                || System.currentTimeMillis() - Files.getLastModifiedTime(lock).toMillis() >= HELPER_START_MS);
+        } catch (IOException e) {
             return false;
         }
     }
@@ -2344,8 +2433,9 @@ public class BackupProcess {
                 }
             }
         }
-        List<Path> bases = new ArrayList<Path>();
+        Set<Path> bases = new java.util.LinkedHashSet<Path>();
         bases.add(helper.resolveRestoreSessionBase());
+        bases.add(helper.resolveGameRoot().resolve(WORLD_SIDE_SESSIONS));  // see restoreFolder
         Path worldParent = worldRoot.toAbsolutePath().getParent();
         if (worldParent != null) {
             bases.add(worldParent.resolve(WORLD_SIDE_SESSIONS));
@@ -2434,7 +2524,12 @@ public class BackupProcess {
     }
 
     private static void writeRestoreState(ServerPlatform server, JsonObject state) throws IOException {
-        writeDurably(getRestoreStatePath(server), state.toString());
+        Path path = getRestoreStatePath(server);
+        Path gameRoot = new AbstractBackupTask(server).resolveGameRoot();
+        if (!path.startsWith(gameRoot)) {
+            path = restoreFolder(gameRoot).resolve(path.getFileName());
+        }
+        writeDurably(path, state.toString());
     }
 
     /**
@@ -2463,7 +2558,16 @@ public class BackupProcess {
     }
 
     private static void deleteRestoreState(ServerPlatform server) throws IOException {
-        Files.deleteIfExists(getRestoreStatePath(server));
+        Path path = getRestoreStatePath(server);
+        Files.deleteIfExists(path);
+        if (path.getParent() != null && path.getParent().endsWith(WORLD_SIDE_SESSIONS)) {
+            Files.deleteIfExists(helperLock(path));
+            try {
+                Files.deleteIfExists(path.getParent());
+            } catch (IOException notEmpty) {
+                // what the restore replaced is kept in it for now
+            }
+        }
     }
 
     private static void enqueueStartupNotification(String message) {
@@ -2613,13 +2717,40 @@ public class BackupProcess {
     }
 
     private static Path getRestoreStatePath(ServerPlatform server) {
-        AbstractBackupTask helper = new AbstractBackupTask(server);
-        Path gameRoot = helper.resolveGameRoot();
+        return restoreStatePath(new AbstractBackupTask(server).resolveGameRoot());
+    }
+
+    /**
+     * A game folder's restore state: beside the game folder, or in it where the folder holding
+     * it could not be written to (see restoreFolder). The one inside is the newer if both are
+     * there: the one beside is left from when that folder could be written to.
+     */
+    static Path restoreStatePath(Path gameRoot) {
+        String name = gameRoot.getFileName() == null ? "" : gameRoot.getFileName().toString().replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        String file = RESTORE_STATE_FILE_PREFIX + (name.isEmpty() ? "environment" : name) + ".json";
+        Path inside = gameRoot.resolve(WORLD_SIDE_SESSIONS).resolve(file);
+        return Files.exists(inside) || gameRoot.getParent() == null ? inside : gameRoot.getParent().resolve(file);
+    }
+
+    /**
+     * Where a restore keeps its state, and a game folder restore its files: the folder holding
+     * the game folder (nothing there is swapped), or, where that cannot be written to, a folder
+     * in the game folder that backups leave out and swaps keep in place. A server in a container
+     * often owns only its own folder, and a launcher's sandbox lets the game write to little else.
+     */
+    static Path restoreFolder(Path gameRoot) {
         Path parent = gameRoot.getParent();
-        if (parent == null) {
-            parent = gameRoot;
+        if (parent != null) {
+            try {
+                // Tried rather than asked: what Files.isWritable says does not count a sandbox.
+                Files.delete(Files.createTempFile(parent, "dragonbackup_restore_", ".tmp"));
+                return parent;
+            } catch (IOException | SecurityException e) {
+                Log.info("Restores keep their files in {}: {} cannot be written to ({})", gameRoot.resolve(WORLD_SIDE_SESSIONS), parent,
+                    e.toString());
+            }
         }
-        return parent.resolve(RESTORE_STATE_FILE_PREFIX + helper.resolveEnvironmentName(gameRoot) + ".json");
+        return gameRoot.resolve(WORLD_SIDE_SESSIONS);
     }
 
     private static Path pathFromJson(JsonObject state, String key) {
@@ -3038,11 +3169,7 @@ public class BackupProcess {
                         helper.notifyOps("Restore aborted: world root is not inside the current environment root.");
                         return;
                     }
-                    Path sessionParent = liveEnvironmentRoot.getParent();
-                    if (sessionParent == null) {
-                        sessionParent = liveEnvironmentRoot;
-                    }
-                    restoreSessionRoot = sessionParent.resolve("dragonbackup_env_restore_" + startTime);
+                    restoreSessionRoot = restoreFolder(liveEnvironmentRoot).resolve("dragonbackup_env_restore_" + startTime);
                     restoredEnvironmentRoot = restoreSessionRoot.resolve(liveEnvironmentRoot.getFileName().toString());
                     restoredWorldRoot = restoredEnvironmentRoot.resolve(worldRelativePath);
                 } else {
@@ -3086,9 +3213,8 @@ public class BackupProcess {
                         cleanupRestoreArtifacts();
                         return;
                     }
-                    Path rollbackEnvironmentRoot = liveEnvironmentRoot.getParent() != null
-                        ? liveEnvironmentRoot.getParent().resolve(liveEnvironmentRoot.getFileName().toString() + "__dragonbackup_old_" + startTime)
-                        : liveEnvironmentRoot.resolveSibling(liveEnvironmentRoot.getFileName().toString() + "__dragonbackup_old_" + startTime);
+                    Path rollbackEnvironmentRoot = restoreSessionRoot.resolveSibling(
+                        liveEnvironmentRoot.getFileName().toString() + "__dragonbackup_old_" + startTime);
                     Path rollbackWorldRoot = rollbackEnvironmentRoot.resolve(worldRelativePath);
                     recordPreparedEnvironmentRestoreState(
                         liveWorldRoot,
@@ -3500,7 +3626,7 @@ public class BackupProcess {
                 return true;
             }
             Path place = chunks != null ? liveWorldRoot : environmentSnapshotVersion != null
-                ? (liveEnvironmentRoot.getParent() != null ? liveEnvironmentRoot.getParent() : liveEnvironmentRoot)
+                ? restoreFolder(liveEnvironmentRoot)
                 : sessionBase;
             long reserve = AbstractBackupTask.reserveFor(restoreBytes);
             // Where the restore is written, then where its pre-restore backup copies the world and

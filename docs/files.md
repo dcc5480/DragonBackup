@@ -31,6 +31,8 @@ a page of their own.
 │       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
 ├── saves/.dragonbackup-restore-sessions/  a world restore prepared beside the world, when the
 │                                        short-lived copies are on another drive (as restore-sessions/)
+├── .dragonbackup-restore-sessions/      a restore's files, where the folder holding the game folder
+│                                        cannot be written to (see below)
 ├── dragon_backups/                      the backups (setting backupStore)
 │   ├── <world>/                         one store per world, named after its folder
 │   ├── _environments/<game folder>/     the environment store (the game folder: mods, configs)
@@ -69,7 +71,7 @@ The same as singleplayer, with these differences:
 │   └── cli/dragonbackup-cli-<id>.jar
 ├── world/, world_nether/, world_the_end/, <plugin worlds>/
 │                                        each its own world, with its own store
-├── .dragonbackup-restore-sessions/      as for singleplayer
+├── .dragonbackup-restore-sessions/      as for singleplayer, both of them
 └── dragon_backups/
     ├── world/, world_nether/, ...       one store per world folder
     ├── _environments/<server folder>/   the environment store
@@ -156,6 +158,11 @@ folders:
 | `dragonbackup_env_restore_<time>/` | an environment restore being prepared (with the engine copy that swaps it in, and its log) |
 | `dragonbackup_restore_state_<game folder>.json.helper/` | where a game folder restore that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
 | `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before an environment restore; deleted at the second backup after it |
+
+Some games and servers can write only inside their own folder: a server in a container (as
+many hosting panels run them), or a game a launcher runs in a sandbox. A restore then keeps
+these files in `.dragonbackup-restore-sessions/` in the game folder instead. Backups leave
+that folder out, and restores leave it where it is.
 
 A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`
 until the second backup after it. Chat names each of these when it matters.

@@ -8,12 +8,13 @@ The plugin takes every folder from the server, backs them up as one snapshot and
 them together; a custom level-name makes sure no folder name is assumed.
 """
 
+import os
 import re
 
 import pytest
 
 from harness.fetch import release
-from harness.server import TestServer, built_bukkit_plugin_jar, wait_for_restore_state
+from harness.server import TestServer, built_bukkit_plugin_jar, stop_before_the_swap, wait_for_restore_state, wait_until_gone
 from harness.world import block_at, day_time, dimension
 from files_doc import assert_documented
 from java_cli import cli
@@ -201,6 +202,61 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
     assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
     assert (root / 'lobby' / 'level.dat').read_bytes() == b'\x1f\x8b current'
     assert (root / 'plugins' / 'DragonBackup' / 'note.txt').read_text() == 'current\n'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='kills the helper as a Linux container does')
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('paper', '1.12.2')])
+def test_a_restore_whose_helper_was_stopped_with_the_server_is_finished_at_the_next_start(tmp_path, loader, mc_version):
+    """In a container every program stops with the server, the helper that would swap the
+    restored folders in too. The next start swaps them in before any world opens, and stops
+    once if it had read what the swap replaced (from 1.16 on the world's level.dat; plugins
+    and configs always); the start after that runs on what was restored."""
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    note, world_note = root / 'plugins' / 'extra-notes.txt', root / LEVEL / 'made-after-the-backup.txt'
+    note.write_text('v1\n')
+
+    def finish_at_start(stops):
+        mark = server.line_count()
+        if stops:
+            with pytest.raises(RuntimeError, match='exited'):
+                server.start()
+            assert server.process.wait(timeout=60) == 1
+            assert server.lines_since(mark, r'The restore is done\. The game stops now'), 'no word of why the server stopped'
+            server.stop()
+            mark = server.line_count()
+        server.start()
+        assert not server.lines_since(mark, r'The game stops now')
+        wait_until_gone(root.parent / 'dragonbackup_restore_state_server.json')
+
+    server.start()
+    try:
+        for command in ('start', 'start env'):
+            mark = server.line_count()
+            server.command(f'dragonbackup {command}')
+            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Environment backup #\d+ complete', timeout=900, start=mark)
+            assert 'fail' not in result, result
+        world_note.write_text('gone after the restore\n')
+        server.command('dragonbackup restore 0')
+        server.command('dragonbackup restore confirm')
+        stop_before_the_swap(server, 'prepared')
+        assert world_note.exists()
+        finish_at_start(stops=mc_version != '1.12.2')
+        assert not world_note.exists(), 'the restored world was not swapped in'
+
+        world_note.write_text('kept by a restore of the server folder\n')
+        note.write_text('v2\n')
+        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore confirm')
+        stop_before_the_swap(server, 'prepared_external_swap')
+        assert note.read_text() == 'v2\n'
+        finish_at_start(stops=True)
+        assert note.read_text() == 'v1\n' and world_note.exists()
+        assert 'nknown' not in server.command('dragonbackup list')
+    finally:
+        server.stop()
 
 
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3'), ('spigot', '1.21.1')])

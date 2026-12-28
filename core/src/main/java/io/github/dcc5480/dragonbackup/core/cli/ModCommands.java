@@ -2800,6 +2800,23 @@ final class ModCommands {
         }
     }
 
+    /**
+     * Waits for the closed world's lock. --world-open-here: the caller is a server that may hold
+     * the lock itself but has not opened the world yet (Bukkit's plugins load in between); the
+     * swap goes ahead, and "world_was_open" tells the caller to stop before it uses the world.
+     */
+    private void awaitWorldUnlock(Main.ArgsView a, Map<String, Object> state, Path liveWorld) throws IOException {
+        if (a.flag("--world-open-here")) {
+            if (!sessionLockFree(liveWorld.resolve("session.lock"))) {
+                helperDiagnostic("The server that asks for the swap holds the world's lock: " + describe(liveWorld));
+                state.put("world_was_open", Boolean.TRUE);
+            }
+            return;
+        }
+        helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+        waitForWorldUnlock(liveWorld, 120);
+    }
+
     private int completeRestoreSwapLocked(Main.ArgsView a, Path stateFile) {
         Long waitPid = a.one("--wait-pid") != null ? Long.parseLong(a.one("--wait-pid")) : null;
         try {
@@ -2865,16 +2882,14 @@ final class ModCommands {
             if ("prepared".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
                 if (!journal.resumed()) {
-                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
-                    waitForWorldUnlock(liveWorld, 120);
+                    awaitWorldUnlock(a, state, liveWorld);
                     helperDiagnostic("Session lock released: " + describe(liveWorld));
                 }
                 preserveStats = applyWorldSwap(state, journal);
             } else if ("prepared_chunks".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
                 if (!journal.resumed()) {
-                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
-                    waitForWorldUnlock(liveWorld, 120);
+                    awaitWorldUnlock(a, state, liveWorld);
                 }
                 preserveStats = applyChunkRestore(state, journal);
             } else if ("prepared_external_swap".equals(kind) || "prepared_environment_swap".equals(kind)) {

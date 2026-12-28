@@ -42,7 +42,7 @@ WORLDS = {('bukkit', 'world/'), ('bukkit', 'world_nether/'), ('bukkit', 'world_t
 # and whose contents the page leaves open (short-lived, or the mod's own working files).
 TEMP = 'dragon_backups/.temp-copies/'
 SESSION = TEMP + 'restore-sessions/dragonbackup_restore_<time>/'
-OPAQUE = {('singleplayer', 'saves/.dragonbackup-restore-sessions/'), ('bukkit', '.dragonbackup-restore-sessions/'),
+OPAQUE = {('singleplayer', 'saves/.dragonbackup-restore-sessions/'), ('singleplayer', '.dragonbackup-restore-sessions/'), ('bukkit', '.dragonbackup-restore-sessions/'),
           ('singleplayer', TEMP + 'dragonbackup_<time>_<n>/<world>/'), ('singleplayer', TEMP + 'dragonbackup_<time>_<n>/worlds/'),
           ('singleplayer', SESSION + '<world>/'), ('singleplayer', SESSION + 'rollback/'),
           ('singleplayer', SESSION + 'rollback-chunks/'), ('bukkit', 'plugins/DragonBackup/rules/')}

@@ -43,7 +43,8 @@ JourneyMap's and VoxelMap's explored maps.
 them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as account-switcher mods name theirs; the official
 launcher's files at the top of the game folder (`launcher_*`: its accounts and tokens, and
 `launcher_profiles.json`, where older launchers kept them; `webcache/` and `webcache2/`: its
-browser's data, with cookies; `clientId.txt` and `treatment_tags.json`); the Feather client's
+browser's data, with cookies; `clientId.txt`, `clientId_v2.txt` and
+`treatment_tags.json`); the Feather client's
 browser data (`feather/cef_cache/`); and saved logins of account mods (`.ReAuth.cfg`,
 `config/oauth.cfg`). A restore leaves the current ones as they are; if
 the game folder is lost, the launcher makes its list of installations again with its
@@ -153,9 +154,9 @@ players, holds their addresses or describes this computer:
   the client's server list, command history and screenshots; map mods' maps and waypoints of
   servers; Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
   folders by full path); what some launchers record there about the instance, which can name
-  an account and folders by full path (`instance.json` from ATLauncher and the FTB App,
-  `minecraftinstance.json` from the CurseForge app); `allowed_symlinks.txt`, which names
-  folders too; Finder aliases (which hold full paths) and symbolic links.
+  an account, folders by full path and the instance's ID (`instance.json` from ATLauncher and
+  the FTB App, `minecraftinstance.json` and `.curseclient` from the CurseForge app);
+  `allowed_symlinks.txt`, which names folders too; Finder aliases (which hold full paths) and symbolic links.
 
 These are backed up and restored like the rest. A store copied without `private/` restores
 the same, without the private files (a restore says they are missing).
@@ -210,11 +211,13 @@ it holds little until you add rules:
   restore changes both. Copies made with hard links or clones need nothing: they are backed
   up as ordinary files, and a restore does not change the other instance.
 - **Dawn** (which replaced Feather) has Auto Sync. Profiles using it share one game folder,
-  and each profile's own `mods/`, `resourcepacks/` and `shaderpacks/` are linked into it
-  while the game runs. Worlds are backed up as usual. For the rest, add the rules `>/mods`,
-  `>/resourcepacks` and `>/shaderpacks` to `environment-backup.txt`. Turn Auto Sync off for
-  the profile before you restore the game folder: such a restore has not been tested with
-  Auto Sync on.
+  but each keeps its own mods, resource packs and shader packs elsewhere. Worlds and configs
+  are backed up as usual. On Windows, Dawn may show those mods and packs only to the game
+  itself. The backup then holds an empty `mods/` folder, no warning appears, and no rule can
+  add them. On macOS and Linux they are links while the game runs, so you can add the rules
+  `>/mods`, `>/resourcepacks` and `>/shaderpacks` to `environment-backup.txt`. To have a
+  profile's mods in its backups on any system, turn Auto Sync off for it. Turn it off before
+  you restore the game folder too: such a restore has not been tested with Auto Sync on.
 - **The Modrinth app** copies mods into each instance (some earlier versions used hard
   links), so it needs nothing.
 

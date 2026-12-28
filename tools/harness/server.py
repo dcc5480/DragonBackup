@@ -214,12 +214,14 @@ class held_lock:
 
 
 def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
-    """The restore state the mod writes beside the game folder, once its status is one of
+    """The restore state the mod writes beside the game folder (or in it, where the folder
+    holding it cannot be written to), once its status is one of
     statuses. Any end but "swapped" is printed with why and the restore helper's log (pytest
     shows a failed test's output)."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for path in root.parent.glob('dragonbackup_restore_state_*.json'):
+        for path in [*root.parent.glob('dragonbackup_restore_state_*.json'),
+                     *root.glob('.dragonbackup-restore-sessions/dragonbackup_restore_state_*.json')]:
             try:
                 state = json.loads(path.read_text())
             except (OSError, ValueError):
@@ -233,26 +235,72 @@ def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
     raise TimeoutError(f'restore state never reached {statuses}')
 
 
+def wait_until_gone(path: Path, timeout: float = 60) -> None:
+    """Waits until what the mod deletes once the server has started is gone (a server answers
+    commands a moment before that)."""
+    deadline = time.monotonic() + timeout
+    while path.exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f'{path} is still there')
+        time.sleep(0.1)
+
+
+def stop_before_the_swap(server: 'TestServer', status: str, timeout: float = 600) -> None:
+    """Kills the server, and any restore helper it started, once a restore it prepared has
+    this status: what a container does (everything in it stops with the server), or a power
+    cut. Not for Windows."""
+    root = server.root
+    deadline = time.monotonic() + timeout
+    while True:
+        states = [*root.parent.glob('dragonbackup_restore_state_*.json'),
+                  *root.glob('.dragonbackup-restore-sessions/dragonbackup_restore_state_*.json')]
+        try:
+            if states and json.loads(states[0].read_text()).get('status') == status:
+                break
+        except (OSError, ValueError):
+            pass  # being written
+        if time.monotonic() > deadline:
+            raise TimeoutError(f'no restore was {status}')
+        time.sleep(0.02)
+    if status == 'prepared_external_swap':
+        # The helper is started now, and first: it would swap as soon as the server is gone.
+        # Its command line names this test's own server process.
+        helper = ['pkill', '-KILL', '-f', re.escape(states[0].name) + '.*--wait-pid ' + str(server.process.pid)]
+        while subprocess.run(helper).returncode != 0:
+            if time.monotonic() > deadline:
+                raise TimeoutError('no restore helper was started')
+            time.sleep(0.02)
+    server.process.kill()
+    server.process.wait(timeout=60)
+    server.stop()
+    state = json.loads(states[0].read_text())
+    assert state['status'] == status, f"swapped before it could be stopped: {state['status']}"
+    lock = states[0].with_name(states[0].name + '.lock')
+    if lock.exists():
+        os.utime(lock, (time.time() - 600,) * 2)  # else the next start gives the helper a minute to appear
+
+
 def check_helpers_run_outside(root: Path) -> None:
     """Fails if a restore helper ran its jar from a folder the swap moves: Windows refuses to
     move a folder holding an open file, so such a swap fails there (and only there). The store
-    stays in place, so its restore sessions are fine."""
+    and .dragonbackup-restore-sessions/ stay in place, so restore sessions in them are fine."""
     log = root / 'harness-server.log'
     if not log.exists():
         return
-    store = (root / 'dragon_backups').resolve()
+    in_place = [(root / name).resolve() for name in ('dragon_backups', '.dragonbackup-restore-sessions')]
     for line in log.read_text(errors='replace').splitlines():
         if 'Spawned deferred' not in line or ' -jar ' not in line:
             continue
         jar = Path(line.split(' -jar ', 1)[1].split(' --', 1)[0]).resolve()
-        if jar.is_relative_to(root.resolve()) and not jar.is_relative_to(store):
+        if jar.is_relative_to(root.resolve()) and not any(jar.is_relative_to(d) for d in in_place):
             raise AssertionError(f'a restore helper runs from {jar}, inside a folder the swap moves: {line}')
 
 
 def print_restore_failure(root: Path, state: dict) -> None:
     print(f"restore ended {state.get('status')}: {state.get('swap_failure_reason') or state.get('ignored_preserve_error')}")
     sessions = root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
-    for log in [*root.parent.glob('dragonbackup_env_restore_*/world-restore-helper.log'),
+    for log in [*root.parent.glob('dragonbackup_env_restore_*/*-restore-helper.log'),
+                *root.glob('.dragonbackup-restore-sessions/dragonbackup_env_restore_*/*-restore-helper.log'),
                 *sessions.glob('*/world-restore-helper.log'), *sessions.glob('*/environment-restore-helper.log')]:
         print(f'--- {log}, last 40 lines')
         print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]))
