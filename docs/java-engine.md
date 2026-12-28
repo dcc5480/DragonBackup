@@ -577,7 +577,10 @@ with a larger one is stored in parts as any large file); diffs only of entries u
 16 MiB; recompression one group at a time, at most 64 MiB decompressed. Reading, recently
 used groups are shared by all threads in at most an eighth of the heap, and rebuilt jars of
 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so threads wait
-for each other rather than run out of memory.
+for each other rather than run out of memory. On Java before 22 a large array can fail for a
+moment all the same, so reading, splitting and compressing are tried again. A group that
+still cannot be stored fails the backup (`JarWriter.GroupLost`), as jars stored before may
+name its entries.
 
 **Editing.** Deleting or rewriting versions removes groups no jar needs any more, and in a
 group some of whose entries are still needed, overwrites the others' bytes with zeros, so

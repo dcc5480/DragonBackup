@@ -23,10 +23,12 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Stores a backup's changed jars by entries (store format 13; java-engine.md, "Jars"). The
@@ -762,7 +764,7 @@ final class JarWriter {
         }
         pending.add(compressor.submit(() -> {
             JarGroups.Meta m = new JarGroups.Meta(g.entries.size());
-            byte[] held = new byte[(int) g.size];
+            byte[] held = retrying(() -> new byte[(int) g.size]);
             int at = 0;
             for (int i = 0; i < m.count; i++) {
                 NewEntry e = g.entries.get(i);
@@ -778,8 +780,39 @@ final class JarWriter {
                 e.held = null;
             }
             // Entries kept as in the jar are deflated already: stored as they are (level 0).
-            return new Object[]{g.id, m.encode(), Compression.deflate(held, g.pending ? 0 : JarGroups.LEVEL, true)};
+            return new Object[]{g.id, m.encode(), retrying(() -> Compression.deflate(held, g.pending ? 0 : JarGroups.LEVEL, true))};
         }));
+    }
+
+    static final int MEMORY_RETRIES = 5;
+    /** Tests only: how many of the next tries run out of memory. */
+    static final AtomicInteger failuresForTests = new AtomicInteger();
+
+    /** Tried again if memory runs out: on Java before 22, a large array can fail for a moment while other threads hold off the garbage collector. */
+    private static <T> T retrying(Callable<T> work) throws Exception {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                if (failuresForTests.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                    throw new OutOfMemoryError("test");
+                }
+                return work.call();
+            } catch (OutOfMemoryError e) {
+                if (attempt >= MEMORY_RETRIES) {
+                    throw e;
+                }
+                Thread.sleep(100L << attempt);
+            }
+        }
+    }
+
+    /**
+     * A group could not be stored. Jars of this backup may name its entries already, so the
+     * backup fails: storing only the jar at hand whole would leave the others unrestorable.
+     */
+    static final class GroupLost extends RuntimeException {
+        GroupLost(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private void writeOldest() throws IOException {
@@ -791,9 +824,11 @@ final class JarWriter {
             groupBytes += meta.length + data.length;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("Backup interrupted", e);
+            throw new GroupLost("Backup interrupted", e);
         } catch (ExecutionException e) {
-            throw new IOException("Cannot compress a jar group: " + e.getCause(), e.getCause());
+            throw new GroupLost("Cannot compress a jar group: " + e.getCause(), e.getCause());
+        } catch (RuntimeException e) {
+            throw new GroupLost("Cannot store a jar group: " + e.getMessage(), e);
         }
     }
 

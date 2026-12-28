@@ -2603,6 +2603,8 @@ public final class SnapshotCreator {
                     Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
                     return null;
                 }
+            } catch (JarWriter.GroupLost e) {
+                throw e;
             } catch (IOException | RuntimeException e) {
                 Log.warning("A jar is stored whole: " + e);
                 return null;
@@ -2642,6 +2644,8 @@ public final class SnapshotCreator {
                     Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
                     return null;
                 }
+            } catch (JarWriter.GroupLost e) {
+                throw e;
             } catch (IOException | RuntimeException e) {
                 Log.warning("A jar is stored whole: " + e);
                 return null;
