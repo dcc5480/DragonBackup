@@ -1,11 +1,11 @@
 """Reads the trees and the table of docs/files.md, so that tests can check that every file
-Dragon Backup leaves in and beside a game folder is one the page names.
+Dragon Backup leaves in a game folder is one the page names, and that it leaves none beside it.
 
     undocumented(game_folder, layout, worlds=..., backup_root=..., allow=...)
 
 lists what is not: the paths in Dragon Backup's own places (its settings folder, the backup
 folder and each store in it, each world's dragonbackup/ folder, the game folder's entries
-named after it, and what restores leave beside the game folder) that no line of the page
+named after it, what restores keep in it, and anything beside it) that no line of the page
 matches. The game tests call it after their backups and restores (assert_documented), so the
 page cannot fall behind what the mods write.
 
@@ -46,6 +46,7 @@ OPAQUE = {('singleplayer', 'saves/.dragonbackup-restore-sessions/'), ('singlepla
           ('singleplayer', TEMP + 'dragonbackup_<time>_<n>/<world>/'), ('singleplayer', TEMP + 'dragonbackup_<time>_<n>/worlds/'),
           ('singleplayer', SESSION + '<world>/'), ('singleplayer', SESSION + 'rollback/'),
           ('singleplayer', SESSION + 'rollback-chunks/'), ('bukkit', 'plugins/DragonBackup/rules/')}
+RESTORES = '.dragonbackup-restore-sessions'
 TREE_CHARS = '│├└─ '
 
 
@@ -143,10 +144,10 @@ def rules(layout: str, text: str = None, names: dict = None) -> list:
     return [(r, k) for r, k in out if r]
 
 
-def beside(game_folder_name: str, text: str = None) -> list:
-    """Regexes of what restores leave beside the game folder (the table), for this name."""
+def restores(game_folder_name: str, text: str = None) -> list:
+    """Regexes of what restores keep in the game folder's RESTORES (the table), for this name."""
     text = DOC.read_text(encoding='utf-8') if text is None else text
-    body = section(text, 'Beside the game folder, during and after restores')
+    body = section(text, 'What restores keep, during and after')
     out = []
     for path in re.findall(r'^\| `([^`]+)` \|', body, re.M):
         parts = re.split(r'(<[^>]*>)', path)
@@ -220,12 +221,15 @@ def undocumented(game_folder: Path, layout: str, worlds=(), backup_root: Path = 
     names = {'world': [Path(w).name for w in worlds], 'game folder': [game_folder.name],
              'server folder': [game_folder.name]} if worlds else None
     out = [p for kind, p in found if p not in allow and not matches(p, kind, text, names)]
-    patterns = beside(game_folder.name, text)
+    patterns = restores(game_folder.name, text)
+    kept = game_folder / RESTORES
+    for p in sorted(kept.iterdir()) if kept.is_dir() else ():
+        name = p.name + ('/' if p.is_dir() else '')
+        if not any(re.fullmatch(pattern, name) for pattern in patterns):
+            out.append(f'{RESTORES}/{name}')
     for p in game_folder.parent.iterdir():
-        if p != game_folder and (p.name.startswith('dragonbackup_') or '__dragonbackup_' in p.name):
-            name = p.name + ('/' if p.is_dir() else '')
-            if not any(re.fullmatch(pattern, name) for pattern in patterns):
-                out.append('../' + name)
+        if p != game_folder and (p.name.startswith(('dragonbackup_', RESTORES)) or '__dragonbackup_' in p.name):
+            out.append('../' + p.name + ('/' if p.is_dir() else ''))
     return out
 
 

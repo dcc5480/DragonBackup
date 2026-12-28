@@ -126,11 +126,12 @@ the world when its drive has room (`worldRestoreSessionBase`), so the swap renam
 of copying across drives.
 
 The restore's state file, and a game folder restore's session and what it replaced, are kept
-in the folder holding the game folder (`restoreFolder`). Where a file cannot be made there (a
-container, a launcher's sandbox), or that folder is on another drive (a game folder mounted
-into a container, where the rest is thrown away with the container), they are kept in
-`.dragonbackup-restore-sessions` in the game folder, which environment backups leave out and
-swaps keep in place. `restoreStatePath` looks in both.
+in `.dragonbackup-restore-sessions` in the game folder (`restoreFolder`), never beside it: a
+container or a launcher's sandbox may let the game write nowhere else, and what is above a
+folder mounted into a container is thrown away with the container. Environment backups leave
+the folder out and swaps keep it in place, whatever the rules say (`environmentExcludePaths`;
+the engine's `applyEnvironmentSwap`). Test builds before 2026-12-28 kept the state beside the
+game folder; `restoreStatePath` still finds one there, and the next write moves it.
 
 A game folder restore, and every Bukkit world restore, is swapped by a helper once the game is
 done with its files. In a container, and under most service managers, every program stops with

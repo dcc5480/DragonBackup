@@ -14,7 +14,8 @@ import re
 import pytest
 
 from harness.fetch import release
-from harness.server import TestServer, built_bukkit_plugin_jar, stop_before_the_swap, wait_for_restore_state, wait_until_gone
+from harness.server import (TestServer, built_bukkit_plugin_jar, restore_state_file, stop_before_the_swap, wait_for_restore_state,
+                            wait_until_gone)
 from harness.world import block_at, day_time, dimension
 from files_doc import assert_documented
 from java_cli import cli
@@ -222,7 +223,7 @@ def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_pa
         mark = server.line_count()
         server.start()
         assert server.lines_since(mark, r'stopped before it was put in place: it is cancelled')
-        wait_until_gone(root.parent / 'dragonbackup_restore_state_server.json')
+        wait_until_gone(restore_state_file(root))
         assert world_note.exists() and note.read_text() == 'v2\n', 'a cancelled restore changed something'
         server.stop()
         assert world_note.exists() and note.read_text() == 'v2\n', 'a cancelled restore was swapped in at a later stop'

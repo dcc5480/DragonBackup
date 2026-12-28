@@ -2262,7 +2262,7 @@ final class ModCommands {
 
     private static final String MOVES_FIRST = "moves_first";
 
-    /** Where restores are prepared beside a folder (the mods' WORLD_SIDE_SESSIONS). */
+    /** Where a game folder restore is prepared, in it, and others beside a folder (the mods' WORLD_SIDE_SESSIONS). */
     private static final String SIDE_SESSIONS = ".dragonbackup-restore-sessions";
 
     @SuppressWarnings("unchecked")
@@ -2726,6 +2726,10 @@ final class ModCommands {
             }
             for (Path child : FileOps.children(restoredEnv)) {
                 names.add(child.getFileName().toString());
+            }
+            names.remove(SIDE_SESSIONS);  // this restore's own files, whatever the rules say (or an old snapshot holds)
+            if (Files.exists(liveEnv.resolve(SIDE_SESSIONS), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                inPlace.add(SIDE_SESSIONS);
             }
             for (String name : names) {
                 Path live = liveEnv.resolve(name);

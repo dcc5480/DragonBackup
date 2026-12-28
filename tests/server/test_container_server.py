@@ -3,7 +3,8 @@ server's process (it is the container's first), so nothing is left to finish a r
 
     DRAGONBACKUP_SERVER_TESTS=1 DRAGONBACKUP_CONTAINER_TESTS=1 python -m pytest tests/server/test_container_server.py -v
 
-Needs Docker running; pulls the two Java images below. One is Alpine, as many hosts use: its ps
+Optional: needs Docker running, which pulls the two Java images below (public ones, about 800 MB,
+once); nothing else is to be set up. One is Alpine, as many hosts use: its ps
 knows no -p, so a helper that asks it whether the server still runs learns nothing.
 """
 
@@ -14,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.server import (TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, fabric_api_jar_for, wait_for_restore_state,
-                            wait_until_gone)
+from harness.server import (TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, fabric_api_jar_for, restore_state_file,
+                            wait_for_restore_state, wait_until_gone)
 
 pytestmark = pytest.mark.skipif(not os.environ.get('DRAGONBACKUP_CONTAINER_TESTS'),
                                 reason='set DRAGONBACKUP_CONTAINER_TESTS=1 to run servers in Docker containers')
@@ -62,7 +63,7 @@ def test_restores_in_a_container(tmp_path, loader, mc_version, image):
     note.parent.mkdir(exist_ok=True)
     note.write_text('v1\n')
     world_note = server.world / 'made-after-the-backup.txt'
-    state_file = root / '.dragonbackup-restore-sessions' / 'dragonbackup_restore_state_server.json'
+    state_file = restore_state_file(root)
 
     def restore(what):
         server.command(f'dragonbackup restore {what}')

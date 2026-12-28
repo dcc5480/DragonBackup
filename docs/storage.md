@@ -108,9 +108,8 @@ With the store (or `tempCopyBase`) on another drive than the world:
   folders.
 - Without that room it is prepared on the backups' drive, and the swap copies both worlds
   across drives while the world is closed, which takes longer.
-- A restore of the game folder is always prepared beside the game folder, on its drive, or
-  inside it where the folder holding it cannot be written to
-  ([files and folders](files.md#beside-the-game-folder-during-and-after-restores)).
+- A restore of the game folder is always prepared inside the game folder, so on its drive
+  ([files and folders](files.md#what-restores-keep-during-and-after)).
 
 ## Mirrors
 

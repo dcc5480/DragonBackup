@@ -41,14 +41,16 @@ def test_a_game_folder_is_checked_against_the_page(tmp_path):
           'dragon_backups/.temp-copies/restore-sessions/dragonbackup_restore_1/other/level.dat',
           'dragon_backups/.temp-copies/dragonbackup_1_2/carried.json', 'dragon_backups/other/store.db',
           'dragon_backups/orphaned-data.json', 'dragonbackup-unknown.txt')
-    write(tmp_path, 'dragonbackup_restore_state_server.json', 'server__dragonbackup_old_123/', 'dragonbackup_other.txt',
-          'unrelated.txt')
+    write(game, *('.dragonbackup-restore-sessions/' + name for name in (
+        'dragonbackup_restore_state_server.json', 'server__dragonbackup_old_123/', 'dragonbackup_other.txt')))
+    write(tmp_path, 'dragonbackup_restore_state_server.json', 'unrelated.txt')
     missing = files_doc.undocumented(game, 'server', worlds=[game / 'survival'], allow=['config/dragonbackup/note.txt'])
     session = 'dragon_backups/.temp-copies/restore-sessions/dragonbackup_restore_1/'
     # A placeholder stands for the names the test gives: the world, the game folder.
     assert missing == [session + 'other/', session + 'other/level.dat', 'dragon_backups/other/',
                        'dragon_backups/other/store.db', store + 'private/logs/notify/other.json', store + 'stray.txt',
-                       'dragonbackup-unknown.txt', '../dragonbackup_other.txt']
+                       'dragonbackup-unknown.txt', '.dragonbackup-restore-sessions/dragonbackup_other.txt',
+                       '../dragonbackup_restore_state_server.json']
 
 
 def test_a_store_outside_the_game_folder_is_checked_against_the_page(tmp_path):

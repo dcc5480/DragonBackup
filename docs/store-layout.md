@@ -382,7 +382,7 @@ applied to its base, which may itself be a diff.
 
 The backup folder after backups by a mod, and a mirror folder. The environment store and
 the mirrors have the world store's layout, with the differences noted. The mods' own
-files, temporary copies and what restores leave beside the game folder are in
+files, temporary copies and what restores keep are in
 [files and folders](files.md).
 
 ```text

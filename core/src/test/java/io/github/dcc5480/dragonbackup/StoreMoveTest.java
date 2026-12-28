@@ -230,32 +230,27 @@ class StoreMoveTest {
     }
 
     @Test
-    void restoresKeepTheirStateInTheGameFolderWhereItsParentCannotBeWrittenTo() throws Exception {
+    void restoresKeepTheirStateInTheGameFolder() throws Exception {
         Path parent = Files.createDirectories(dir.resolve("home"));
-        Path game = Files.createDirectories(parent.resolve("container"));
-        String name = "dragonbackup_restore_state_container.json";
-        assertEquals(parent, BackupProcess.restoreFolder(game));
+        Path game = Files.createDirectories(parent.resolve("server"));
+        String name = "dragonbackup_restore_state_server.json";
+        Path inside = game.resolve(".dragonbackup-restore-sessions");
+        assertEquals(inside, BackupProcess.restoreFolder(game));
+        assertEquals(inside.resolve(name), BackupProcess.restoreStatePath(game));
+        // One an earlier version left beside the game folder, just before an update, is still settled.
+        byte[] swapped = "{\"status\": \"swapped\"}".getBytes(StandardCharsets.UTF_8);
+        Files.write(parent.resolve(name), swapped);
         assertEquals(parent.resolve(name), BackupProcess.restoreStatePath(game));
-        try (java.util.stream.Stream<Path> left = Files.list(parent)) {
-            assertEquals(1, left.count(), "trying the folder left a file in it");
-        }
-        org.junit.jupiter.api.Assumptions.assumeTrue(parent.toFile().setWritable(false) && !parent.resolve("x").toFile().mkdir(),
-            "Windows, or an administrator: the folder can be written to all the same");
-        try {
-            Path inside = game.resolve(".dragonbackup-restore-sessions");
-            assertEquals(inside, BackupProcess.restoreFolder(game));
-            Files.createDirectories(inside);
-            Files.write(inside.resolve(name), "{\"status\": \"swapped\"}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(inside.resolve(name), BackupProcess.restoreStatePath(game), "found again at the next start");
-        } finally {
-            assertTrue(parent.toFile().setWritable(true));
-        }
+        Files.createDirectories(inside);
+        Files.write(inside.resolve(name), swapped);
+        assertEquals(inside.resolve(name), BackupProcess.restoreStatePath(game), "the newer one");
     }
 
     @Test
     void startupWaitsWhileARestoreHelperHoldsItsLock() throws Exception {
         Path game = Files.createDirectories(dir.resolve("server"));
-        Path state = dir.resolve("dragonbackup_restore_state_server.json");
+        Path state = BackupProcess.restoreStatePath(game);
+        Files.createDirectories(state.getParent());
         Files.write(state, "{\"status\": \"prepared\"}".getBytes(StandardCharsets.UTF_8));
         long t0 = System.nanoTime();
         BackupProcess.waitForRestoreHelper(game);  // no helper was started
@@ -286,7 +281,8 @@ class StoreMoveTest {
     @Test
     void aRestoreStoppedBeforeItsSwapIsCancelledAtTheNextStart() throws Exception {
         Path game = Files.createDirectories(dir.resolve("server"));
-        Path state = dir.resolve("dragonbackup_restore_state_server.json");
+        Path state = BackupProcess.restoreStatePath(game);
+        Files.createDirectories(state.getParent());
         for (String status : new String[]{"prepared", "prepared_chunks", "prepared_external_swap"}) {
             Files.write(state, ("{\"status\": \"" + status + "\", \"prepared_at\": \"2026-01-01T00:00:00Z\"}").getBytes(StandardCharsets.UTF_8));
             BackupProcess.waitForRestoreHelper(game);

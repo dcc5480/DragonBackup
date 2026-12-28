@@ -362,7 +362,7 @@ final class Orphans {
      * Why an entry's path must not be deleted, or null. The manifest is a file in the backup
      * folder, which a downloaded pack or a copied folder could bring along, so only what
      * Dragon Backup makes is deleted, recognised by name: temp copies and what restores
-     * replaced ("dragonbackup_..." folders, "...__dragonbackup_old_..." beside the game
+     * replaced ("dragonbackup_..." folders, "...__dragonbackup_old_..." for a game
      * folder, and what is inside them), a store's ".tmp" files in its snapshots/ folder, and
      * a moved store's old folder only while it holds nothing but stores. Never a drive's
      * root, the home folder, or a folder holding the current folder.

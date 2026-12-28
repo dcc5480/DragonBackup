@@ -2306,8 +2306,8 @@ public class BackupProcess {
     /**
      * The swap could not be settled from inside the game: on Windows a game folder restore
      * moves files this process has open (its own jars), which cannot be moved while it runs.
-     * No world may open half moved, so a helper, run from a copy of the engine outside the
-     * game folder, settles it once this process has exited, and the game stops now.
+     * No world may open half moved, so a helper, run from a copy of the engine that the swap
+     * leaves in place, settles it once this process has exited, and the game stops now.
      */
     private static void settleAfterExit(Path stateFile) {
         boolean started = false;
@@ -2480,7 +2480,7 @@ public class BackupProcess {
         }
         Set<Path> bases = new java.util.LinkedHashSet<Path>();
         bases.add(helper.resolveRestoreSessionBase());
-        bases.add(helper.resolveGameRoot().resolve(WORLD_SIDE_SESSIONS));  // see restoreFolder
+        bases.add(restoreFolder(helper.resolveGameRoot()));
         Path worldParent = worldRoot.toAbsolutePath().getParent();
         if (worldParent != null) {
             bases.add(worldParent.resolve(WORLD_SIDE_SESSIONS));
@@ -2569,12 +2569,9 @@ public class BackupProcess {
     }
 
     private static void writeRestoreState(ServerPlatform server, JsonObject state) throws IOException {
-        Path path = getRestoreStatePath(server);
         Path gameRoot = new AbstractBackupTask(server).resolveGameRoot();
-        if (!path.startsWith(gameRoot)) {
-            path = restoreFolder(gameRoot).resolve(path.getFileName());
-        }
-        writeDurably(path, state.toString());
+        writeDurably(restoreFolder(gameRoot).resolve(restoreStateName(gameRoot)), state.toString());
+        deleteEarlierRestoreState(gameRoot);
     }
 
     /**
@@ -2603,15 +2600,24 @@ public class BackupProcess {
     }
 
     private static void deleteRestoreState(ServerPlatform server) throws IOException {
-        Path path = getRestoreStatePath(server);
+        Path gameRoot = new AbstractBackupTask(server).resolveGameRoot();
+        Path path = restoreFolder(gameRoot).resolve(restoreStateName(gameRoot));
         Files.deleteIfExists(path);
-        if (path.getParent() != null && path.getParent().endsWith(WORLD_SIDE_SESSIONS)) {
+        deleteEarlierRestoreState(gameRoot);
+        try {
             Files.deleteIfExists(helperLock(path));
-            try {
-                Files.deleteIfExists(path.getParent());
-            } catch (IOException notEmpty) {
-                // what the restore replaced is kept in it for now
-            }
+            Files.deleteIfExists(path.getParent());
+        } catch (IOException e) {
+            // what the restore replaced is kept in it for now (or Windows still has the lock open)
+        }
+    }
+
+    /** The state a version before 2026-12-28 kept beside the game folder (earlierRestoreStatePath): it must not be found again. */
+    private static void deleteEarlierRestoreState(Path gameRoot) throws IOException {
+        Path earlier = earlierRestoreStatePath(gameRoot);
+        if (earlier != null && Files.exists(earlier)) {
+            Files.delete(earlier);
+            Files.deleteIfExists(helperLock(earlier));
         }
     }
 
@@ -2766,45 +2772,34 @@ public class BackupProcess {
     }
 
     /**
-     * A game folder's restore state: beside the game folder, or in it where the folder holding
-     * it could not be written to (see restoreFolder). The one inside is the newer if both are
-     * there: the one beside is left from when that folder could be written to.
+     * A game folder's restore state, in restoreFolder. Versions before 2026-12-28 kept it beside
+     * the game folder: one still there, from a restore just before an update, is used until it
+     * is settled.
      */
     static Path restoreStatePath(Path gameRoot) {
+        Path inside = restoreFolder(gameRoot).resolve(restoreStateName(gameRoot));
+        Path earlier = earlierRestoreStatePath(gameRoot);
+        return earlier != null && !Files.exists(inside) && Files.exists(earlier) ? earlier : inside;
+    }
+
+    private static Path earlierRestoreStatePath(Path gameRoot) {
+        return gameRoot.getParent() == null ? null : gameRoot.getParent().resolve(restoreStateName(gameRoot));
+    }
+
+    private static String restoreStateName(Path gameRoot) {
         String name = gameRoot.getFileName() == null ? "" : gameRoot.getFileName().toString().replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        String file = RESTORE_STATE_FILE_PREFIX + (name.isEmpty() ? "environment" : name) + ".json";
-        Path inside = gameRoot.resolve(WORLD_SIDE_SESSIONS).resolve(file);
-        return Files.exists(inside) || gameRoot.getParent() == null ? inside : gameRoot.getParent().resolve(file);
+        return RESTORE_STATE_FILE_PREFIX + (name.isEmpty() ? "environment" : name) + ".json";
     }
 
     /**
-     * Where a restore keeps its state, and a game folder restore its files: the folder holding
-     * the game folder (nothing there is swapped), or, where that cannot be written to or is on
-     * another drive, a folder in the game folder that backups leave out and swaps keep in place.
-     * A server in a container often owns only its own folder, and a launcher's sandbox lets the
-     * game write to little else; what a container keeps above a mounted folder goes with it.
+     * Where a restore keeps its state, and a game folder restore its files and what it replaced:
+     * a folder in the game folder that backups leave out and swaps keep in place. Never outside
+     * the game folder: a server in a container often owns only its own folder (and what is above
+     * a mounted one goes with the container), a launcher's sandbox lets the game write to little
+     * else, and in here every move is a rename on one drive.
      */
     static Path restoreFolder(Path gameRoot) {
-        Path parent = gameRoot.getParent();
-        if (parent != null && sameDrive(parent, gameRoot)) {
-            try {
-                // Tried rather than asked: what Files.isWritable says does not count a sandbox.
-                Files.delete(Files.createTempFile(parent, "dragonbackup_restore_", ".tmp"));
-                return parent;
-            } catch (IOException | SecurityException e) {
-                Log.info("Restores keep their files in {}: {} cannot be written to ({})", gameRoot.resolve(WORLD_SIDE_SESSIONS), parent,
-                    e.toString());
-            }
-        }
         return gameRoot.resolve(WORLD_SIDE_SESSIONS);
-    }
-
-    private static boolean sameDrive(Path a, Path b) {
-        try {
-            return Files.getFileStore(a).equals(Files.getFileStore(b));
-        } catch (IOException | SecurityException e) {
-            return true;  // not known: as if it were
-        }
     }
 
     private static Path pathFromJson(JsonObject state, String key) {
@@ -5540,7 +5535,7 @@ public class BackupProcess {
             }
         }
 
-        /** Directories environment backups leave out: world folders, the backup store, temporary copies. */
+        /** Directories environment backups leave out, and restores in place, whatever the rules: world folders, the backup store, temporary copies, restores' own files. */
         List<Path> environmentExcludePaths(Path worldRoot) {
             java.util.LinkedHashSet<Path> paths = new java.util.LinkedHashSet<Path>();
             if (worldRoot != null) {
@@ -5554,6 +5549,7 @@ public class BackupProcess {
             }
             paths.add(new File(DragonBackupConfig.getBackupStore()).toPath().toAbsolutePath().normalize());
             paths.add(new File(DragonBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize());
+            paths.add(restoreFolder(resolveGameRoot()));
             return new ArrayList<Path>(paths);
         }
 

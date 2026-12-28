@@ -129,6 +129,29 @@ def test_environment_restore_keeps_every_world_whole(tmp_path):
     }
 
 
+def test_restores_leave_their_own_files_in_the_game_folder_whatever_the_rules_say(tmp_path):
+    """A game folder restore is prepared inside the game folder, and what it replaced is kept
+    there: the swap leaves that folder in place, also with rules that say otherwise and a
+    snapshot that holds one."""
+    live, prepared, state = game_folders(tmp_path)
+    sessions = live / '.dragonbackup-restore-sessions'
+    restored = sessions / 'dragonbackup_env_restore_1' / 'server'
+    write(prepared, {'.dragonbackup-restore-sessions/old.txt': 'from the snapshot'})
+    restored.parent.mkdir(parents=True)
+    prepared.rename(restored)
+    write(sessions, {'server__dragonbackup_old_0/config/mod.cfg': 'replaced by an earlier restore'})
+    write(live, {'dragonbackup/rules/restore.txt': '!/.dragonbackup-restore-sessions/\n',
+                 'dragonbackup/rules/backup.txt': '!/.dragonbackup-restore-sessions/\n'})
+    replaced = sessions / 'server__dragonbackup_old_1'
+    swap(tmp_path, dict(state, environment_only_restore=True, restored_environment_path=str(restored),
+                        rollback_environment_path=str(replaced), rollback_world_path=str(replaced / 'survival')))
+    assert (live / 'config' / 'mod.cfg').read_text() == 'old config'
+    assert (live / 'survival' / 'level.dat').read_text() == 'current'
+    assert (replaced / 'config' / 'mod.cfg').read_text() == 'current config'
+    assert (sessions / 'server__dragonbackup_old_0' / 'config' / 'mod.cfg').exists()
+    assert not (sessions / 'old.txt').exists() and not (replaced / sessions.name).exists()
+
+
 def test_world_and_environment_restore_does_not_leak_current_files_into_the_world(tmp_path):
     """Restoring a world with its environment: the world is the restored one alone (no
     region file explored since then), and the other worlds are kept whole."""

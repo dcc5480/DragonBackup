@@ -11,7 +11,7 @@ import pytest
 
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            held_lock, wait_for_restore_state)
+                            held_lock, restore_state_file, wait_for_restore_state)
 from harness.world import block_at, day_time
 from files_doc import assert_documented
 
@@ -109,7 +109,9 @@ def test_restore_closes_the_game_when_the_world_stays_in_use(tmp_path):
     client.prepare()
     install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
     world = client.saves / WORLD
-    busy = client.root.parent / f'dragonbackup_restore_state_{client.root.name}.json.test-busy'
+    state_file = restore_state_file(client.root)
+    busy = state_file.with_name(state_file.name + '.test-busy')
+    busy.parent.mkdir()
 
     client.start()
     try:

@@ -1111,7 +1111,7 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('')
     w('The backup folder after backups by a mod, and a mirror folder. The environment store and')
     w("the mirrors have the world store's layout, with the differences noted. The mods' own")
-    w('files, temporary copies and what restores leave beside the game folder are in')
+    w('files, temporary copies and what restores keep are in')
     w('[files and folders](files.md).')
     w('')
     w('```text')

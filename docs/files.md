@@ -31,8 +31,8 @@ a page of their own.
 │       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
 ├── saves/.dragonbackup-restore-sessions/  a world restore prepared beside the world, when the
 │                                        short-lived copies are on another drive (as restore-sessions/)
-├── .dragonbackup-restore-sessions/      a restore's files, where the folder holding the game folder
-│                                        cannot be written to (see below)
+├── .dragonbackup-restore-sessions/      what restores keep while they run, and what a restore of the
+│                                        game folder replaced (see below)
 ├── dragon_backups/                      the backups (setting backupStore)
 │   ├── <world>/                         one store per world, named after its folder
 │   ├── _environments/<game folder>/     the environment store (the game folder: mods, configs)
@@ -91,6 +91,8 @@ same layout:
 ```text
 <store>/
 ├── store.db                             chunks and files, every version (SQLite)
+├── store.db-wal, store.db-shm           part of it while something uses the store, or after that was
+│                                        stopped midway: never delete them; the next use tidies them up
 ├── write.lock                           held by the backup or command writing the store
 ├── snapshots/
 │   ├── <time>_<number>.json             each snapshot's summary: name, note, time, statistics
@@ -146,24 +148,28 @@ does:
 └── dragonbackup-game-folder.txt         which game folder this one belongs to
 ```
 
-## Beside the game folder, during and after restores
+## What restores keep, during and after
 
-A restore writes these next to the game folder (in its parent folder), never inside other
-folders:
+Restores write only inside the game folder, unless your [settings](settings.md) say otherwise:
+backups or temporary copies kept elsewhere, or restores allowed to go through links. While a
+restore runs, and for a while after a restore of the game folder, these files are in
+`.dragonbackup-restore-sessions/` in the game folder:
 
 | Path | What it is |
 |---|---|
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
 | `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in as the game or server closes; a server started meanwhile waits |
-| `dragonbackup_env_restore_<time>/` | an environment restore being prepared (with the engine copy that swaps it in, and its log) |
-| `dragonbackup_restore_state_<game folder>.json.helper/` | where a game folder restore that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
-| `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before an environment restore; deleted at the second backup after it |
+| `dragonbackup_env_restore_<time>/` | a restore of the game folder being prepared (with the engine copy that swaps it in, and its log) |
+| `dragonbackup_restore_state_<game folder>.json.helper/` | where a restore of the game folder that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
+| `<game folder>__dragonbackup_old_<time>/` | what a restore of the game folder replaced; deleted at the second backup after it |
+| `dragonbackup_restore_<time>/` | a server's world restore, when the backups are on another drive (as in `restore-sessions/`) |
 
-Some games and servers can write only inside their own folder: a server in a container (as
-many hosting panels run them), or a game a launcher runs in a sandbox. In others the
-game folder is a drive of its own, mounted in another folder. A restore then keeps these
-files in `.dragonbackup-restore-sessions/` in the game folder instead. Backups leave
-that folder out, and restores leave it where it is.
+Backups leave this folder out, and restores leave it where it is. Until what a restore replaced
+is deleted, the game folder takes that much more space, and a launcher that copies or exports the
+whole game folder copies it too. `/dragonbackup prune orphaned all` deletes it sooner.
+
+Test builds before 2026-12-28 kept these files next to the game folder, in the folder that holds
+it. What a restore by such a build left there is still deleted at the second backup after it.
 
 A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`
 until the second backup after it. Chat names each of these when it matters.

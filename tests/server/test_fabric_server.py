@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            held_lock, wait_for_restore_state, wait_until_gone)
+                            held_lock, restore_state_file, wait_for_restore_state, wait_until_gone)
 from harness.world import block_at, day_time, entities_in_chunk
 from files_doc import assert_documented
 from java_cli import cli
@@ -475,7 +475,7 @@ def test_a_restore_swap_cut_short_is_undone_before_the_world_opens(tmp_path, mc_
     (world / 'backups' / 'other-mod.zip').write_text('kept through restores\n')
     rollback.parent.mkdir(parents=True)
     os.rename(world, rollback)  # cut short after moving the live world away
-    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    state_file = tmp_path / 'dragonbackup_restore_state_server.json'  # where versions before 2026-12-28 kept it
     state_file.write_text(json.dumps({
         'status': 'swapping', 'swap_of': 'prepared', 'swap_entry': 0, 'swap_step': 'move_restored',
         'swap_entries': [[str(world), str(restored), str(rollback)]],
@@ -511,7 +511,8 @@ def test_a_swap_that_cannot_be_settled_at_startup_stops_the_server(tmp_path, mc_
     shutil.copytree(world, restored)
     rollback.parent.mkdir(parents=True)
     os.rename(world, rollback)
-    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    state_file = restore_state_file(server.root)
+    state_file.parent.mkdir()
     state_file.write_text(json.dumps({
         'status': 'swapping', 'swap_of': 'prepared', 'swap_entry': 0, 'swap_step': 'move_restored',
         'swap_entries': [[str(world), str(restored), str(rollback)]],
@@ -525,7 +526,7 @@ def test_a_swap_that_cannot_be_settled_at_startup_stops_the_server(tmp_path, mc_
         assert server.process.wait(timeout=60) == 1
         assert server.lines_since(mark, r'the game stops now'), 'no word of why the server stopped'
         assert not server.lines_since(mark, r'Preparing (level|spawn)'), 'a world opened half moved'
-        assert (tmp_path / (state_file.name + '.helper') / 'restore-helper.log').exists(), 'no helper was started'
+        assert (state_file.with_name(state_file.name + '.helper') / 'restore-helper.log').exists(), 'no helper was started'
     finally:
         os.chmod(rollback.parent, 0o700)
     mark = server.line_count()
@@ -537,9 +538,8 @@ def test_a_swap_that_cannot_be_settled_at_startup_stops_the_server(tmp_path, mc_
 @pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='a read-only folder stops only a user')
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_version):
-    """The folder holding the server's cannot be written to, as in a container or a launcher's
-    sandbox: a world restore and a game folder restore keep their files in the server folder,
-    and clean up after themselves."""
+    """Restores write only in the server folder, so they work where the folder holding it cannot
+    be written to, as in a container or a launcher's sandbox, and clean up after themselves."""
     root = tmp_path / 'home' / 'server'
     server = TestServer(root, mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         dragonbackup_config=TestServer.engine_config())
@@ -547,7 +547,7 @@ def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_ve
     note, added = root / 'config' / 'note.txt', server.world / 'made-after-the-backup.txt'
     note.write_text('v1\n')
     sessions = root / '.dragonbackup-restore-sessions'
-    state_file = sessions / 'dragonbackup_restore_state_server.json'
+    state_file = restore_state_file(root)
     ended = {'swapped', 'swapped_preserve_failed', 'swap_failed'}
     os.chmod(root.parent, 0o500)
     try:
@@ -611,7 +611,7 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
             except subprocess.TimeoutExpired:
                 stopped_in_time = False
         server.process.wait(timeout=300)
-    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    state_file = restore_state_file(server.root)
     assert json.loads(state_file.read_text())['status'] == 'cancelled', 'prepared after the world closed'
     assert stopped_in_time, 'the server waited for the restore to be prepared before it stopped'
     mark = server.line_count()
