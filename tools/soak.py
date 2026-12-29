@@ -179,7 +179,7 @@ def main():
     if args.players:
         mods.append(fetch.modrinth_file('carpet', fetch.modrinth_newest('carpet', args.version)))
     server = TestServer(out / 'server', args.version, mods=mods,
-                        dragonbackup_config=TestServer.engine_config(**({'backupThreads': args.backup_threads} if args.backup_threads else {})),
+                        dragonbackup_config=TestServer.engine_config(skipIfNobodyPlayed=False, **({'backupThreads': args.backup_threads} if args.backup_threads else {})),
                         memory='4G' if args.players else '3G',
                         # From 1.21.2 an empty server pauses after a minute: no ticks, so
                         # no play time for the schedule and no TNT going off.

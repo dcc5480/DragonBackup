@@ -345,6 +345,7 @@ class DragonBackupPermissionsTest {
         boolean singleplayer;
         boolean hardcore;
         String world = "world";
+        long time;
 
         FakeServer(Path root) {
             this.root = root;
@@ -425,7 +426,7 @@ class DragonBackupPermissionsTest {
 
         @Override
         public long worldTime() {
-            return 0;
+            return time;
         }
 
         @Override

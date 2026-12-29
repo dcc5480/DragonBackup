@@ -277,6 +277,41 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             shutil.rmtree(outside, ignore_errors=True)
 
 
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_problems_are_listed_and_an_empty_server_is_not_backed_up_again(tmp_path, mc_version):
+    """backupEnvironment false: a backup of the world alone, unless asked for the game folder. A
+    failed backup and a mirror that cannot be updated are in /dragonbackup problems (nobody was
+    online to see them) until a backup goes well. The first scheduled backup is made, the next is
+    not, as nobody has played (skipIfNobodyPlayed)."""
+    (tmp_path / 'file').write_text('no folder can be made in a file')
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        properties={'pause-when-empty-seconds': '0'},
+                        dragonbackup_config=TestServer.engine_config(backupEnvironment=False, mirrorFolders=[str(tmp_path / 'file' / 'mirror')]))
+    stores = server.root / 'dragon_backups'
+    with server:
+        assert 'No errors or warnings' in server.command('dragonbackup problems')
+        mark = server.line_count()
+        assert 'succeeded' in start_backup(server)
+        assert not (stores / '_environments').exists(), 'the game folder was backed up unasked'
+        server.wait_for_log(r'\[chat\] .*irror', timeout=120, start=mark)
+        listed = server.command('dragonbackup problems')
+        assert 'backup warning: ' in listed and 'irror' in listed, listed
+        assert 'The latest backup had 1 warning: see /dragonbackup problems' in server.command('dragonbackup status')
+        mark = server.line_count()
+        server.command('dragonbackup start environment')
+        server.wait_for_log(r'\[chat\] .*Environment backup #0 complete', timeout=600, start=mark)
+        assert len(list(stores.glob('_environments/*/snapshots/*.json'))) == 1
+
+        mark = server.line_count()
+        server.command('dragonbackup schedule 0 1')
+        result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=240, start=mark)
+        assert 'succeeded' in result, result
+        assert 'if anyone comes online by then' in server.command('dragonbackup schedule')
+        server.wait_for_log(r'Scheduled backup skipped: nobody has been online since the last one', timeout=240, start=mark)
+        assert len(list(stores.glob('world/snapshots/*.json'))) == 2, 'one asked for and the first scheduled'
+        server.command('dragonbackup schedule off')
+
+
 @pytest.mark.skipif(sys.platform != 'darwin', reason='makes a small disk with hdiutil (macOS)')
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_backups_keep_space_free(tmp_path, mc_version):

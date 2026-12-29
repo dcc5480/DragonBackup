@@ -40,7 +40,7 @@ final class DragonBackupPlayers {
         String name;
     }
 
-    private static String key(CommandSender player) {
+    static String key(CommandSender player) {
         return player.uuid() != null ? player.uuid().toLowerCase(Locale.ROOT) : "name:" + player.name().toLowerCase(Locale.ROOT);
     }
 

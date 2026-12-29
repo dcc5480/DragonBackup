@@ -35,6 +35,9 @@ public class DragonBackupConfig {
         "?/players/",
         "?/advancements/",
         "?/stats/",
+        "DistantHorizons.sqlite*",
+        "/voxy/",
+        "/voxyserver/",
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
@@ -77,6 +80,9 @@ public class DragonBackupConfig {
         "?/xaero/world-map/Multiplayer_*",
         "?/mods/VoxelMods/voxelMap/cache/",
         "?/voxelmap/cache/",
+        "?/Distant_Horizons_server_data/",
+        "?/.voxy/",
+        "?/.bobby/",
         "?/plugins/Essentials/userdata/",
         "?/plugins/AuthMe/",
         "?/config/dragonbackup/",
@@ -100,6 +106,16 @@ public class DragonBackupConfig {
         "/plugins/DragonBackup/cli/",
         "/xaero/world-map/*/*/cache*/",
         "/xaero/world-map/*/*/caves/*/cache*/",
+        "/dynmap/web/tiles/",
+        "/plugins/dynmap/web/tiles/",
+        "/bluemap/web/maps/",
+        "/squaremap/web/tiles/",
+        "/plugins/squaremap/web/tiles/",
+        "/config/pl3xmap/web/tiles/",
+        "/plugins/Pl3xMap/web/tiles/",
+        "/.fabric/processedMods/",
+        "/.fabric/remappedJars/",
+        "/.mixin.out/",
         "/launcher_*",
         "/launcher/",
         "/webcache/",
@@ -263,6 +279,9 @@ public class DragonBackupConfig {
 
     // Backup configuration
     public boolean backupEnabled = true;
+    // The game or server folder (mods, configs) is backed up along with every backup of the
+    // world; false: only when asked for (start environment, start all), and before a restore of it.
+    public boolean backupEnvironment = true;
     public String backupStore = "./dragon_backups";
     public String tempCopyBase = null;
     // Set once the one-time note that backups inside the game folder go with it (a launcher's
@@ -354,6 +373,9 @@ public class DragonBackupConfig {
     // Scheduler configuration
     public boolean schedulerEnabled = true;
     public int schedulerIntervalHours = 1;
+    // A server's scheduled backup that comes due when nobody has been online since the last one
+    // started is skipped (some servers' worlds run on while empty). The first after a start is made.
+    public boolean skipIfNobodyPlayed = true;
 
 
     /**

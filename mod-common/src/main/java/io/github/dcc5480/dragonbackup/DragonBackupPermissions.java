@@ -152,16 +152,19 @@ public final class DragonBackupPermissions {
         return level >= BACKUP ? -1 : cfg.chunkRangeBackupLimit;
     }
 
-    /** Sends a notification to the online players who should see it (all, or only those with level 0 or more). */
-    static void broadcast(ServerPlatform server, String message, boolean opsOnly) {
+    /** Sends a notification to the online players who should see it (all, or only those with level 0 or more); returns them. */
+    static List<CommandSender> broadcast(ServerPlatform server, String message, boolean opsOnly) {
         // The log keeps full paths; players see them shortened (ChatPaths).
         Log.info("[chat] {}", message.replaceAll("§.", ""));
         String shown = ChatPaths.redact(message);
+        List<CommandSender> told = new ArrayList<CommandSender>();
         for (CommandSender player : server.onlinePlayers()) {
             if (!opsOnly || level(server, player) >= INFO) {
                 player.sendMessage(shown);
+                told.add(player);
             }
         }
+        return told;
     }
 
     static boolean hasRecipients(ServerPlatform server, boolean opsOnly) {

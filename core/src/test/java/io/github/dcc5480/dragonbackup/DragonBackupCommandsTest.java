@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup;
 import io.github.dcc5480.dragonbackup.DragonBackupPermissionsTest.FakeSender;
 import io.github.dcc5480.dragonbackup.DragonBackupPermissionsTest.FakeServer;
 import io.github.dcc5480.dragonbackup.platform.Position;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +24,16 @@ class DragonBackupCommandsTest {
     @TempDir
     Path dir;
     private FakeServer server;
+
+    /** Space estimates and lookups go on in threads of their own, which must not write into a folder being deleted. */
+    @AfterEach
+    void waitForBackgroundThreads() throws InterruptedException {
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.getName().startsWith("DragonBackup-")) {
+                t.join(10000);
+            }
+        }
+    }
 
     @BeforeEach
     void setUp() throws Exception {

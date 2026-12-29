@@ -191,6 +191,7 @@ public class BackupProcess {
             return false;
         }
         currentBackupTask = new AbstractBackupTask(server, "Chunk backup", false);
+        currentBackupTask.problemKind = RecentProblems.CHUNK_BACKUP;
         currentBackupTask.request = request;
         currentBackupTask.chunkRange = range;
         currentBackupTask.start();
@@ -503,6 +504,7 @@ public class BackupProcess {
 
     public static void onServerStarted(ServerPlatform server) {
         DragonBackupCommands.forgetPendingConfirmations();
+        BackupScheduler.onServerStarted();
         try {
             finalizeDeferredRestoreCleanup(server);
         } catch (Exception e) {
@@ -581,6 +583,7 @@ public class BackupProcess {
 
     public static void onServerTick(ServerPlatform server) {
         flushPendingStartupNotifications(server);
+        RecentProblems.onServerTick(server);
     }
 
     /**
@@ -1129,7 +1132,7 @@ public class BackupProcess {
                 return warnings;
             }
 
-            long environmentSize = estimateIncludedSize(
+            long environmentSize = !cfg.backupEnvironment ? 0L : estimateIncludedSize(
                 cfg,
                 gameRoot,
                 "environment",
@@ -1137,7 +1140,7 @@ public class BackupProcess {
                 DragonBackupConfig.getEnvironmentPolicyFile(),
                 Arrays.asList(worldRoot, tempBase, DragonBackupConfig.load().getBackupStoreDir().toPath())
             );
-            boolean firstEnvironmentBackup = !Files.exists(environmentStoreDir.resolve("store.db"));
+            boolean firstEnvironmentBackup = cfg.backupEnvironment && !Files.exists(environmentStoreDir.resolve("store.db"));
 
             long worldTempRequired = worldSize;
             long environmentTempRequired = environmentSize;
@@ -2772,6 +2775,7 @@ public class BackupProcess {
         }
 
         AbstractBackupTask helper = new AbstractBackupTask(server);
+        helper.problemKind = RecentProblems.RESTORE;  // what a start has to tell of is nearly always one
         for (String message : messages) {
             helper.notifyOps(message);
         }
@@ -3208,6 +3212,7 @@ public class BackupProcess {
             this.snapshotVersion = snapshotVersion;
             this.environmentSnapshotVersion = environmentSnapshotVersion;
             this.helper = new AbstractBackupTask(server);
+            this.helper.problemKind = RecentProblems.RESTORE;
             this.setDaemon(false);
         }
 
@@ -3312,7 +3317,7 @@ public class BackupProcess {
                 Process preRestoreBackup = helper.spawnBackupProcess(
                     buildCurrentWorldPreRestoreBackupName(),
                     true,
-                    true,
+                    environmentSnapshotVersion != null || DragonBackupConfig.load().backupEnvironment,
                     progressFilePath.toAbsolutePath().toString()
                 );
                 if (preRestoreBackup == null) {
@@ -3460,6 +3465,9 @@ public class BackupProcess {
                 if (screen && !prepared) {
                     SingleplayerRestoreFlow.ended();  // back to the world, with what happened in chat
                 }
+                if (prepared || !helper.canceller.cancelled()) {
+                    helper.problemsOver();
+                }
                 if (lockout != null && !prepared) {
                     lockout.stop();  // prepared: it lasts until the server closes for the swap
                 }
@@ -3590,6 +3598,8 @@ public class BackupProcess {
 
         private StandaloneBackupResult runTrackedStandaloneWorldBackup(WorldBackupTarget target) {
             AbstractBackupTask trackedHelper = new AbstractBackupTask(server);
+            trackedHelper.problemKind = helper.problemKind;
+            trackedHelper.problemRun = helper.problemRun;
             trackedHelper.request = helper.request;
             trackedHelper.canceller = helper.canceller;
             Path previousLiveWorldRoot = trackedHelper.liveWorldRoot;
@@ -4556,6 +4566,8 @@ public class BackupProcess {
                 if (canceller.cancelled()) {
                     helper.finishCancelled("All-world backup cancelled by " + canceller.by() + " after " + successCount + " world"
                         + (successCount == 1 ? "" : "s") + ".");
+                } else {
+                    helper.problemsOver();
                 }
                 helper.tracker.end(false);  // several worlds' speeds are not one world's
                 running = false;
@@ -4635,6 +4647,7 @@ public class BackupProcess {
         public void run() {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
+            helper.problemKind = RecentProblems.ENVIRONMENT_BACKUP;
             helper.request = request;
             helper.canceller = canceller;
             String storeMissing = StoreLocation.unavailable();
@@ -4665,7 +4678,7 @@ public class BackupProcess {
                     JsonObject notify = helper.readNotificationFile();
                     helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
                     MirrorSyncs.start(null, notifyPath(notify, "environment_store_path"),
-                        problem -> helper.notifyOps("§e[DragonBackup] " + problem));
+                        problem -> helper.warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false));
                     return;
                 }
 
@@ -4681,6 +4694,8 @@ public class BackupProcess {
             } finally {
                 if (canceller.cancelled() && !succeeded) {
                     helper.finishCancelled("Environment backup cancelled by " + canceller.by() + ".");
+                } else {
+                    helper.problemsOver();
                 }
                 helper.tracker.end(false);  // the game folder's speeds are not the world's
                 running = false;
@@ -4869,6 +4884,10 @@ public class BackupProcess {
         /** Follows this operation's progress (its engine processes report into the tracker's file); may be null. */
         ProgressTracker tracker;
 
+        /** What its errors and warnings are kept as (RecentProblems), and this operation's number there. */
+        String problemKind = RecentProblems.BACKUP;
+        long problemRun = RecentProblems.nextRun();
+
         /** The server's ticks around this backup (run only). */
         private LagMeter.Measurement lag;
 
@@ -4991,6 +5010,12 @@ public class BackupProcess {
                     if (canceller.closing()) {
                         enqueueStartupNotification(message);
                     }
+                }
+                if (succeeded || !canceller.cancelled()) {
+                    problemsOver();
+                }
+                if (scheduledBackup && !succeeded) {
+                    BackupScheduler.backupStillDue();
                 }
                 endMeasurements(succeeded);
                 activeBackupProcess = null;
@@ -5494,12 +5519,11 @@ public class BackupProcess {
                 return false;
             }
             if (scheduledBackup && lowest < reserve + worldBytes) {
-                final String warning = "§eLow disk space: " + formatBytes(lowest) + " free on the disk holding " + lowestPlace
+                final String warning = "Low disk space: " + formatBytes(lowest) + " free on the disk holding " + lowestPlace
                     + "; backups stop before less than " + formatBytes(reserve) + " is left there, and delete a temp copy cut"
                     + " short at once (it is a copy of the world as it is) so the game has room to save.";
-                Log.warn(warning.substring(2));
-                runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + warning.substring(2),
-                    DragonBackupWorldSettings.shouldNotifyOpsOnly(server)), "broadcast low space");
+                Log.warn(warning);
+                warn(warning, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false);
             }
             return true;
         }
@@ -5624,7 +5648,7 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName) {
-            return spawnBackupProcess(snapshotName, false, true, null);
+            return spawnBackupProcess(snapshotName, false, DragonBackupConfig.load().backupEnvironment, null);
         }
 
         private Process spawnEnvironmentBackupProcess(String snapshotName, boolean forceValidate) {
@@ -5725,10 +5749,6 @@ public class BackupProcess {
             paths.add(new File(DragonBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize());
             paths.add(restoreFolder(resolveGameRoot()));
             return new ArrayList<Path>(paths);
-        }
-
-        private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {
-            return spawnBackupProcess(snapshotName, forceValidate, true, null);
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate, boolean includeEnvironment) {
@@ -5952,11 +5972,9 @@ public class BackupProcess {
             if (copy.isEmpty()) {
                 return;
             }
-            runServerTaskSafely(() -> {
-                for (String warning : copy) {
-                    broadcastMessage("§e[DragonBackup] " + warning, true);
-                }
-            }, "broadcast backup warnings");
+            for (String warning : copy) {
+                warn(warning, true, true);
+            }
         }
 
         private void handleBackupResult(int exitCode) {
@@ -5996,8 +6014,7 @@ public class BackupProcess {
             Log.info("Backup succeeded in {} seconds: {}", durationSeconds, message.replace('\n', ' '));
             // Mirrors (mirrorFolders), in the background: one that cannot be updated is a problem, shown even when quiet.
             MirrorSyncs.start(notifyPath(notify, "store_path"), notifyPath(notify, "environment_store_path"),
-                problem -> runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + problem,
-                    DragonBackupWorldSettings.shouldNotifyOpsOnly(server)), "broadcast mirror problem"));
+                problem -> warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false));
         }
 
         /**
@@ -6174,10 +6191,30 @@ public class BackupProcess {
                 Log.info("Not shown, as the operation was cancelled: {}", message);
                 return;
             }
+            String chatMessage = formatNotificationMessage(message);
+            boolean error = chatMessage.startsWith("§c") && !message.equals(SCHEDULED_BACKUP_FAILURE_WARNING);
+            tell(chatMessage, DragonBackupWorldSettings.shouldNotifyOpsOnly(server),
+                error ? RecentProblems.add(server, problemKind, problemRun, true, false, message.replaceAll("§.", "")) : 0L);
+        }
+
+        /** A warning for operators, in chat and in the list of recent problems; once: the engine does not repeat it. */
+        void warn(String warning, boolean opsOnly, boolean once) {
+            tell("§e[DragonBackup] " + warning, opsOnly, RecentProblems.add(server, problemKind, problemRun, false, once, warning));
+        }
+
+        /** Sends a chat message to who should see it; problem: its number in the list of recent problems, or 0. */
+        private void tell(String chatMessage, boolean opsOnly, long problem) {
             runServerTaskSafely(() -> {
-                String chatMessage = formatNotificationMessage(message);
-                broadcastMessage(chatMessage, DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
+                List<io.github.dcc5480.dragonbackup.platform.CommandSender> told = DragonBackupPermissions.broadcast(server, chatMessage, opsOnly);
+                if (problem != 0L) {
+                    RecentProblems.seen(server, problem, told);
+                }
             }, "broadcast backup warning");
+        }
+
+        /** The operation ended, not cancelled: earlier ones' problems no longer matter. */
+        void problemsOver() {
+            RecentProblems.finished(server, problemKind, problemRun);
         }
 
         private void announceTempCopyQueueSummary(TempCopyQueueSummary summary) {
@@ -6208,7 +6245,7 @@ public class BackupProcess {
         private boolean isFirstBackup() {
             try {
                 return !Files.isRegularFile(snapshotStore(this, false).resolve("store.db"))
-                    || !Files.isRegularFile(snapshotStore(this, true).resolve("store.db"));
+                    || DragonBackupConfig.load().backupEnvironment && !Files.isRegularFile(snapshotStore(this, true).resolve("store.db"));
             } catch (IOException | RuntimeException e) {
                 return false;
             }

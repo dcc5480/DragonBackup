@@ -18,7 +18,8 @@ final class CommandHelp {
 
     static {
         topic("start",
-            "/dragonbackup start [note]: backs up this world and the game folder around it (mods, configs). Needs level 2.",
+            "/dragonbackup start [note]: backs up this world and the game folder around it (mods, configs; only the world if the "
+                + "setting backupEnvironment is false). Needs level 2.",
             "/dragonbackup start environment [note]: only the game folder.",
             "/dragonbackup start all [note]: every world in saves/, one after another; run it twice to confirm.",
             DragonBackupCommands.CHUNK_BACKUP_USAGE + ": only the chunks between two corners (block coordinates, as on the F3 "
@@ -35,6 +36,11 @@ final class CommandHelp {
         topic("status",
             "/dragonbackup status: what is running, how far along it is and the time left; the last backup; the schedule; your "
                 + "level.");
+        topic("problems",
+            "/dragonbackup problems [page]: the errors and warnings of this world's last backups and restores, newest first (at "
+                + "most 50 are kept).",
+            "Red and yellow ones are from the latest backup or restore; gray ones are over, as a later one went without them. "
+                + "Operators who join are told if the latest had any.");
         topic("progress",
             DragonBackupCommands.PROGRESS_USAGE + ": whether you see a progress bar above the hotbar. Without on or off, says "
                 + "which.",
@@ -52,7 +58,8 @@ final class CommandHelp {
             "/dragonbackup schedule: the schedule and when the next backup runs.",
             "/dragonbackup schedule <hours> [minutes]: a backup every so often, counting only time the world runs. Needs level 3.",
             "/dragonbackup schedule off: no more scheduled backups.",
-            "Unless changed, every world backs up each hour of play.");
+            "Unless changed, every world backs up each hour of play. On a server, a backup that comes due when nobody has been "
+                + "online since the last one is skipped.");
         topic("quiet",
             DragonBackupCommands.QUIET_USAGE + ": on, scheduled backups say nothing when they start and finish (problems are "
                 + "still shown); off, they do. Without on or off, says which. Changing it needs level 3.");

@@ -28,7 +28,7 @@ public final class DragonBackupCommands {
     /** Chunk range commands waiting for their player to mark the corners, by player. */
     private static final Map<String, MarkSession> markSessions = new ConcurrentHashMap<String, MarkSession>();
 
-    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "progress", "list", "info", "note", "restore",
+    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "problems", "progress", "list", "info", "note", "restore",
         "schedule", "quiet", "cancel", "mark", "prune", "op", "deop", "help");
     private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
 
@@ -159,6 +159,11 @@ public final class DragonBackupCommands {
                 }
                 case "status":
                     return showStatus(server, source, level);
+                case "problems":
+                    if (args.length > 2) {
+                        return usage(source, "/dragonbackup problems [page]");
+                    }
+                    return showProblems(server, source, args.length == 2 ? integer(args[1], 1, Integer.MAX_VALUE) : 1);
                 case "progress":
                     if (args.length > 2) {
                         return usage(source, PROGRESS_USAGE);
@@ -433,6 +438,7 @@ public final class DragonBackupCommands {
     private static int sendHelp(CommandSender source, int level, int page) {
         List<String> lines = new ArrayList<String>();
         lines.add("/dragonbackup status");
+        lines.add("/dragonbackup problems [page]");
         lines.add(PROGRESS_USAGE);
         lines.add("/dragonbackup list [environment] [page]");
         lines.add(INFO_USAGE);
@@ -705,6 +711,20 @@ public final class DragonBackupCommands {
             source.sendMessage("§eNo successful backups have been recorded in this world yet.");
         }
         source.sendMessage(BackupScheduler.describeSchedule(server));
+        String problems = RecentProblems.notice(server, source);
+        if (problems != null) {
+            source.sendMessage(problems);
+        }
+        return 1;
+    }
+
+    private static int showProblems(ServerPlatform server, CommandSender source, int page) {
+        List<String> lines = RecentProblems.lines(server, source);
+        if (lines.isEmpty()) {
+            source.sendMessage("§aNo errors or warnings from this world's backups and restores.");
+            return 1;
+        }
+        ChatPages.send(source, "Recent problems (UTC)", lines, page, "/dragonbackup problems");
         return 1;
     }
 

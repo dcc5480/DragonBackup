@@ -13,12 +13,31 @@ public final class BackupScheduler {
     private static volatile long lastWarningTick = Long.MIN_VALUE;
     private static volatile String lastWarningWorldKey = null;
 
+    /** Ticks between looks at whether anyone is online. */
+    private static final int LOOK_EVERY = 20;
+    private static int ticksToLook = 0;
+    /**
+     * Whether anyone has been online since the last scheduled backup started (skipIfNobodyPlayed).
+     * True after a start: who played before it is not recorded, so its first backup is made.
+     */
+    static volatile boolean playedSinceBackup = true;
+
     private BackupScheduler() {
     }
 
     /** The platform delivers server ticks (so schedules can run). */
     public static void setTickAvailable(boolean available) {
         tickAvailable = available;
+    }
+
+    static void onServerStarted() {
+        playedSinceBackup = true;
+        ticksToLook = 0;
+    }
+
+    /** A scheduled backup that did not succeed: the next is made even if nobody comes online before it. */
+    static void backupStillDue() {
+        playedSinceBackup = true;
     }
 
     public static synchronized Integer setSchedule(ServerPlatform server, int intervalHours, int intervalMinutes) {
@@ -79,9 +98,11 @@ public final class BackupScheduler {
 
         long ticksUntil = Math.max(0L, settings.schedulerNextRunTick - currentTick);
         return String.format(
-            "§aScheduled backups every %s of play; next in %s of play.",
+            "§aScheduled backups every %s of play; next in %s of play%s.",
             formatScheduleInterval(settings.schedulerIntervalMinutes),
-            formatGameplayDuration(ticksUntil)
+            formatGameplayDuration(ticksUntil),
+            playedSinceBackup || !DragonBackupConfig.load().skipIfNobodyPlayed ? ""
+                : ", if anyone comes online by then (nobody has since the last one)"
         );
     }
 
@@ -92,6 +113,11 @@ public final class BackupScheduler {
 
         if (!DragonBackupConfig.isEnabled() || !DragonBackupWorldSettings.areBackupsAllowed(server)) {
             return;
+        }
+
+        if (--ticksToLook <= 0) {
+            ticksToLook = LOOK_EVERY;
+            playedSinceBackup |= !server.onlinePlayers().isEmpty();
         }
 
         DragonBackupWorldSettings.ResolvedWorldSettings settings = DragonBackupWorldSettings.resolve(server);
@@ -121,6 +147,12 @@ public final class BackupScheduler {
             return;
         }
 
+        if (!playedSinceBackup && DragonBackupConfig.load().skipIfNobodyPlayed) {
+            DragonBackupWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
+            Log.info("Scheduled backup skipped: nobody has been online since the last one (skipIfNobodyPlayed)");
+            return;
+        }
+
         String envIssue = BackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
             if (lastWarningTick != settings.schedulerNextRunTick || (settings.worldKey != null && !settings.worldKey.equals(lastWarningWorldKey))) {
@@ -140,6 +172,7 @@ public final class BackupScheduler {
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
         if (startResult == BackupProcess.ScheduledBackupStartResult.STARTED) {
+            playedSinceBackup = !server.onlinePlayers().isEmpty();  // they play on while it is made
             Log.info("Starting scheduled backup (every {})", formatScheduleInterval(intervalMinutes));
         }
     }
