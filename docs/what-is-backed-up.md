@@ -21,7 +21,21 @@ restore can bring back the game folder from the same time.
 ## What is left out by default
 
 Both kinds leave out other backup folders (`backup/`, `backups/`) and Dragon Backup's own
-backups. Environment backups also leave out what has a backup of its own or is rebuilt:
+backups. World backups also leave out the distant terrain that some mods draw from the world and
+can draw again:
+
+- Distant Horizons' databases (`DistantHorizons.sqlite` in each dimension's `data/` folder);
+- Voxy's (the `voxy/` folder of a world, and `voxyserver/`).
+
+These files are large, and most of their content is written again whenever the world changes, so
+they would take more space than the rest of the backups. A restore keeps the ones the world has
+now. The mods correct a place in them when its chunks load, so distant terrain can look newer
+than the restored world until then. If the world folder was lost, Distant Horizons generates the
+terrain again as you play, and Voxy's `/voxy import current` command reads it from the world's chunks. To
+back these files up anyway, add `!DistantHorizons.sqlite*` or `!/voxy/` to
+`world-backup.txt` ([below](#leaving-more-out)).
+
+Environment backups also leave out what has a backup of its own or is rebuilt:
 
 - the worlds (`saves/`, and a server's world folders);
 - a launcher's download cache at the top of the game folder (`cache/`: copies of the pack's
@@ -34,7 +48,13 @@ backups. Environment backups also leave out what has a backup of its own or is r
 - the backup engine Dragon Backup unpacks from its jar (`config/dragonbackup/cli/`); the
   Dragon Backup jar in `mods/` is backed up like any mod;
 - Xaero's World Map's rendered map (the `cache*` folders under `xaero/world-map/`), which it
-  draws again from the world. Its maps of servers (region zips) are kept.
+  draws again from the world. Its maps of servers (region zips) are kept;
+- the pictures web map plugins draw of the worlds: dynmap's, squaremap's and Pl3xMap's
+  `web/tiles/`, and BlueMap's `bluemap/web/maps/`. Their settings and markers are kept. If the
+  server folder was lost, BlueMap draws its maps again on its own, and the others when told to
+  (`/dynmap fullrender`, for example);
+- the mods Fabric Loader unpacks at start (`.fabric/processedMods/`, `.fabric/remappedJars/`),
+  and `.mixin.out/`.
 
 Other folders named `cache` are backed up, as some hold what cannot be made again, such as
 JourneyMap's and VoxelMap's explored maps.
@@ -154,7 +174,8 @@ players, holds their addresses or describes this computer:
 - in a world: each player's file, advancements and statistics;
 - in the game folder: the lists of players who joined, operators, the whitelist and bans;
   the client's server list, command history and screenshots; map mods' maps and waypoints of
-  servers; Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
+  servers, and the terrain Distant Horizons, Voxy and Bobby keep of servers (which only visiting
+  the server again could replace); Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
   folders by full path); what some launchers record there about the instance, which can name
   an account, folders by full path and the instance's ID (`instance.json` from ATLauncher and
   the FTB App, `minecraftinstance.json` and `.curseclient` from the CurseForge app);

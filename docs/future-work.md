@@ -100,8 +100,9 @@ the game closes, would cover them (the private section already takes what names 
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
 time. Leaving such folders out by default, mod by mod and after checking that each mod
-rebuilds them, saves that space; one world map mod's rendered map is left out so far
-(checked in a client: it is drawn again from the world's region files). A world restore leaves
+rebuilds them, saves that space. Left out so far are one world map mod's rendered map
+(checked in a client: it is drawn again from the world's region files), two distant terrain
+mods' databases, and the pictures of the web map plugins ([list](what-is-backed-up.md)). A world restore leaves
 that rendered map as it was drawn from the newer world, since it lives in the game folder (a
 restore of the game folder drops it): deleting the restored world's cache folders after a
 world restore would have it drawn again, but means changing another mod's files from ours,
@@ -117,6 +118,29 @@ include them), the folders and files each writes, how large they grow and how th
 change, and whether each is rebuilt, from mod descriptions, source repositories where
 open, and backups of test worlds played with each. Like the survey of other backup mods, the
 reading could be split among several agents, each reviewing a share of the mods.
+
+**Chunk diffs compressed in groups.** Each chunk's diff is compressed on its own (with the
+shared [dictionary](java-engine.md#diff-dictionary)) and is often 100-300 bytes, so what the diffs
+of one backup have in common is stored in each. Compressed together in groups of 16-64 KiB with
+the same dictionary, they took 81-83% of their size in a world in active play, hour by hour, 75-97%
+in small test worlds, and 16-24% where most changed chunks had only been saved again (measured
+2026-12-29). Jar entries are kept in groups this way already. To settle: a restore of a few chunks
+and the check of a chain would read whole groups, deleting a snapshot would write the groups it
+shares again, and it is a new store format.
+
+**Large databases that change a little at a time.** Plugins and mods that keep their data in a
+database file (block logs, for example) can make it hundreds of megabytes. A file of 64 MiB or
+more is stored in 8 MiB parts and only the parts that changed are stored again, but a database's
+changes are spread over the file, so a few small ones can touch most parts. Parts the size of the
+database's own pages (SQLite's are 4 KiB by default), or a diff of each changed part, would keep
+little more than what changed.
+
+**Restoring from the world list.** A world that crashes the game as it opens cannot be
+restored with a command in game; the [command line](command-line.md) does it
+([steps](troubleshooting.md)). A button on the singleplayer world list could open a list of
+the selected world's backups, with the choice to restore the game folder as well. The
+restore itself is the one that runs now once a world is left; the work is one more screen
+for each group of versions whose screens differ.
 
 **Chunk formats of mods that store chunks their own way.** Cubic Chunks (Minecraft
 1.10-1.12.2) keeps worlds in `region2d/*.2dr` (32x32 columns) and `region3d/*.3dr`

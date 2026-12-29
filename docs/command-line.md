@@ -475,8 +475,9 @@ first.
   unless `--outside-links ignore` restores it without them, or `--outside-links on` makes them
   again too. Use `on` only for your own backups
   ([symbolic links](what-is-backed-up.md#symbolic-links)).
-- **Partial snapshots** (an import from a zip cut off before its end, or a backup cut off
-  before it finished and kept with `--keep-cut-off`) are restored only with `--allow-partial`,
+- **Partial snapshots** (an import from a zip cut off before its end or from an incremental
+  backup, or a backup cut off before it finished and kept with `--keep-cut-off`) are restored
+  only with `--allow-partial`,
   and never in game. What such a snapshot lacks is as the snapshot before it had it.
 
 Restores keep space free as backups do. With less free on the output's disk than the
@@ -712,6 +713,24 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
   falls in is kept as `.dragonbackup-partial/<path>`, restored only by
   `restore-files --path /.dragonbackup-partial/`. `--no-partial` treats cut-off zips as
   unreadable instead.
+- **Incremental and differential backups:** some backup mods save space by zipping only the files
+  that changed since the last backup (incremental) or since the last full one (differential). On
+  its own, such a zip is missing most of the world. `import` joins it to the snapshot before it:
+  the files it lacks are listed as they were there, so the snapshot holds the whole world. Give
+  the full backup and all the zips after it together, and they are imported in order.
+  - It recognizes them by a `metadata.json` that lists them, by names ending in `-partial`, or by
+    what they hold: files of the last whole world are missing, and none of the region files that
+    are there is unchanged. A copy of a whole world nearly always has unchanged region files, so
+    a world with trimmed chunks or a deleted dimension is still imported whole.
+  - Each one gives a warning that says how it was recognized. If one that you import is not
+    recognized, name it after `--incremental`. If a whole world is taken for one, add
+    `--no-incremental`.
+  - These zips do not record which files were deleted, so a file deleted between two of them stays
+    in the snapshots until the next full backup. For that reason the snapshots are partial, named
+    `Partial: incremental backup`: `restore` needs `--allow-partial`, and the game does not
+    restore them.
+  - A warning names the zips a chain needs that were not given. Files that changed only in those
+    are as they were before.
 - **Warnings:** paths the rules leave out (a mod's `backup/` folder, for example), sources out
   of order or tied, and damaged region files (kept as ordinary files, see
   [validation](validation.md#what-byte-exact-means)) go to the terminal and the store's log.

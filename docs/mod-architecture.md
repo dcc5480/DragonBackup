@@ -12,7 +12,7 @@ The mods for different loaders and Minecraft versions share almost all of their 
 |---|---|---|
 | `core/` | The backup engine and its command-line interface. Built as `dragonbackup-cli.jar` and embedded in every mod jar. | none |
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, restore swaps, notifications, the `/dragonbackup` command, the schedule, settings. | none (Gson only) |
-| `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14-26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
+| `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14-26.4.1): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
 | `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version range ([versions](versions.md)). | NeoForge, Mojang names |
 | `forge-modern/` | Forge 1.17.1-1.20.1 adapter, one jar per version range. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
 | `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
@@ -64,7 +64,7 @@ but `forge-legacy`, whose client exit (Forge 1.5.2 and 1.6.4) calls `System.exit
 | The engine | `EmbeddedEngine` extracts the engine and builds its command lines; `ProgressTracker` follows a running operation's progress file, for `/dragonbackup status` and the progress bar; `ProgressEstimate` turns it into a time left; `MirrorSyncs` runs `recompress-jars` and `mod-mirror` after backups; `ProcessExit` ends the process. |
 | The save before a backup | `UnforcedSave` leaves the disk flush out of the save (1.16+); `UnforcedChannel` is the region file channel that skips `force()` (Bukkit 1.16-1.17); `SaveKeepAlive` keeps vanilla's watchdog quiet during the save; `LagMeter` measures how the server kept up around each backup. |
 | Commands and chat | `DragonBackupCommands` is `/dragonbackup` for every loader; `CommandHelp` is its help; `DragonBackupPermissions` its levels; `ChatPages` cuts long answers into pages that fit the closed chat; `ChatPaths` shows paths relative to the game folder. |
-| Settings and state | `DragonBackupConfig` is `dragonbackup.json` ([settings.md](settings.md)); `DragonBackupWorldSettings` is each world's schedule and history (`dragonbackup-worlds.json`); `DragonBackupPlayers` each player's choices (`dragonbackup-players.json`); `StoreLocation` records where the backups are, and `StoreMove` moves them when `backupStore` changes; `BackupScheduler` counts world ticks to the next scheduled backup; `Log` is the log sink each loader installs. |
+| Settings and state | `DragonBackupConfig` is `dragonbackup.json` ([settings.md](settings.md)); `DragonBackupWorldSettings` is each world's schedule and history (`dragonbackup-worlds.json`); `DragonBackupPlayers` each player's choices (`dragonbackup-players.json`); `RecentProblems` keeps each world's last errors and warnings for `/dragonbackup problems` (`dragonbackup-problems.json`) and tells operators who join, whom it finds by looking at who is online once a second, so no loader needs a join hook; `StoreLocation` records where the backups are, and `StoreMove` moves them when `backupStore` changes; `BackupScheduler` counts world ticks to the next scheduled backup; `Log` is the log sink each loader installs. |
 | `platform/` | `ServerPlatform` and `CommandSender` (below); `ServerTaskQueue` runs tasks on the server thread where Minecraft has no executor; `Position` is where a player stands. |
 
 Each loader adds an entry class and a few hooks:
@@ -344,9 +344,21 @@ plugin. The NeoForge and Forge 1.17+ mods use Mojang names for every version. Al
 take their version-specific calls from `mojang-compat/`, chosen per version in their
 `build.gradle`.
 
+From 26.4 the game stops while starting if a command's requirement is a plain predicate. It
+now also asks for the requirement without a command source, for the commands it offers a
+player and while it reads data pack functions. `PermissionCompat.requirement` wraps
+`DragonBackupCommands.canUse` in what each loader accepts (`permission-v264-fabric`,
+`-neoforge` and `-forge`). Forge's kind is not told which player it is about, and
+NeoForge's own is missing from its builds for 26.4 itself, so there everyone is offered
+`/dragonbackup`. On every loader `execute` checks the level again. The
+command's argument and its completions must also be the game's own kinds from 26.4
+(`ArgumentCompat`), not Brigadier's.
+
 ### Fabric
 
-Fabric compiles one jar per Minecraft version from the same sources. Calls whose names or
+Fabric compiles one jar per Minecraft version from the same sources. Each version names its Loom
+(`loom_version`): 26.4 needs Loom 1.19, whose Gradle (9.8) builds the earlier versions with their
+older Loom as well. Calls whose names or
 signatures changed live in `fabric-mod/src/compat/<feature>-<variant>/`, and
 `fabric-mod/build.gradle` picks one variant per feature by version. Calls are direct, so
 Loom remaps them; reflection by Yarn name does not work in production, where names are
@@ -393,7 +405,7 @@ and split tick events by phase: those builds take `ForgeServerEvents` and `Forge
 `forge-modern/src/ticks-v115`). On Forge 26, `ModList`'s lookups became static, which
 `DragonBackupForge.version` handles reflectively. Jars: 1.20.2; 1.20.4 (1.20.3-1.20.4);
 1.21.1 (1.20.6-1.21.5); 1.21.10 (1.21.6-1.21.10); 1.21.11; 26.1.2 (26.1-26.1.2); 26.3
-(26.2-26.3). Both projects also build the singleplayer test autopilot.
+(26.2-26.3); 26.4.1 (26.4-26.4.1). Both projects also build the singleplayer test autopilot.
 
 ### Forge 1.17.1-1.20.1
 

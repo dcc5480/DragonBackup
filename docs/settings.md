@@ -30,8 +30,10 @@ every file Dragon Backup makes.
 | Setting | Default | What it does |
 |---|---|---|
 | `backupEnabled` | `true` | `false` turns every backup off, scheduled or asked for. |
+| `backupEnvironment` | `true` | Whether each backup of the world also backs up the game folder (mods, configs, scripts). `false`: only the world is backed up, and the game folder only when someone runs `/dragonbackup start environment` or `start all`, or restores it. A game folder that did not change adds a few kilobytes to a backup. |
 | `schedulerEnabled` | `true` | Whether worlds back up on a schedule. `false`: no scheduled backups, except in worlds given a schedule of their own with `/dragonbackup schedule`, which always takes precedence over this setting. |
 | `schedulerIntervalHours` | `1` | Hours of play between scheduled backups, for worlds without a schedule of their own. |
+| `skipIfNobodyPlayed` | `true` | On a server, skip a scheduled backup when nobody has been online since the last one ([scheduled backups](guide.md#scheduled-backups)). `false`: back up on schedule whether or not anyone plays. |
 | `quietScheduledBackups` | `false` | `true`: scheduled backups say nothing when they start and finish; failures and warnings still show. `/dragonbackup quiet on` and `off` change it. |
 | `validate` | `true` | Check each backup against the world before it counts as done ([validation](validation.md)). Turning it off saves a little time and gives up that check. |
 | `readAllFiles` | `false` | `true`: read every file at every backup. By default, a backup skips files whose size and modification time have not changed since the last one, which makes backups much faster. To be safe, those files are also read again from time to time: each backup reads about 1/24 of them, a different share each time, so every file is read at least once every 24 backups. |

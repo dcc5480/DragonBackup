@@ -877,6 +877,30 @@ pass; `restore-files` restores its files one by one (those listed as before come
 snapshot before). Validation and the import's restore check compare only what the source
 has. The next backup goes on from it as from any snapshot.
 
+**Incremental backups.** Some backup mods zip only the files changed since the last backup, or
+since the last full one. `import` makes such a source a partial snapshot the same way
+(`ImportCommand.joinChanged`, reason `"incremental backup"`): every file in it is whole, and the
+rest is listed as before. `ChangedFilesOnly` finds them. Two layouts are known by their files: a
+`metadata.json` that lists the source among a full backup's `children`, and names ending in
+`-partial` beside ones ending in `-full` (in a folder named `differential`, only the full one is
+needed before it). Otherwise it compares the source with the last snapshot of a whole world:
+
+- nothing is missing: a whole world;
+- region files or files are missing, and a region file that is there has the recorded size and
+  XXH3 of that snapshot's: a whole world that lost files. An incremental zip never holds an
+  unchanged region file, since the game changes the timestamps in its header whenever it writes to
+  it. If over half of the region files are missing, a warning says so;
+- region files are missing and none that is there is unchanged: incremental;
+- every region file is there and changed (a small world): incremental if more of the other files
+  are missing than are there unchanged. Mods write some files again at each save as they were, so
+  a few unchanged ones do not decide it.
+
+Region files that Minecraft moved (26.1's `dimensions/`) count as neither missing nor unchanged.
+A missing chunk never counts: worlds have region files with few chunks or none. For a
+differential zip, the files listed as before come from the snapshot before it, not from the full
+backup. The two differ only for a file that changed and then went back to exactly what it was in
+the full backup.
+
 ## Cut-off backups
 
 A backup cut off before its snapshot was written (a crash, a kill, a power cut) leaves rows

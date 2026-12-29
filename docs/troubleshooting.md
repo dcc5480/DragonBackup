@@ -3,6 +3,46 @@
 Common problems and what to do about them. When a backup or restore fails, chat says why;
 the details are in the logs ([below](#logs)).
 
+## A world no longer opens
+
+The in-game restore works on the world you have open. If a world crashes the game or does not
+open, restore it with the command-line tool, which is inside the Dragon Backup jar in your
+`mods/` folder:
+
+1. Close the game (or stop the server).
+2. Open a terminal in the game folder, the one that holds `saves/` and `mods/`. On Windows, open
+   the folder in File Explorer, type `cmd` in the address bar and press Enter.
+3. List the world's backups. Replace `MyWorld` with the name of the world's folder in `saves/`,
+   and the jar's name with yours:
+
+   ```bash
+   java -jar mods/dragonbackup-<version>-mc.1.21.11-fabric.jar --store dragon_backups/MyWorld list
+   ```
+
+4. Restore one from before the problem, by its number, into a new folder in `saves/`:
+
+   ```bash
+   java -jar mods/dragonbackup-<version>-mc.1.21.11-fabric.jar --store dragon_backups/MyWorld restore 42 saves/MyWorld-restored
+   ```
+
+5. Start the game. The restored world is in the world list beside the broken one, under the same
+   name (its folder name, shown below the name, is different).
+6. When the restored world is as you want it, close the game, move the broken world's folder out
+   of `saves/`, and rename `MyWorld-restored` to `MyWorld`. Later backups then go on in the same
+   store. A folder with another name gets a store of its own.
+
+On a server, restore into a new folder beside the world folder, move the broken world folder
+elsewhere, and give the restored one its name.
+
+If the terminal says that `java` is not found, use the Java that your launcher installed. The
+launcher's settings for the installation show where it is; put that path, in quotes, in place of
+`java`.
+
+If the game itself no longer starts after a mod or config changed, restore the game folder the
+same way into a new folder, then copy back what you need, such as `mods/` and `config/`. Its
+backups are in `dragon_backups/_environments/<name of the game folder>`, and `restore` needs
+`--confirm` for them ([restoring from the command line](command-line.md#restoring)).
+
 ## `/dragonbackup` is missing
 
 1. Check that the jar is the one for your loader and Minecraft version
@@ -19,6 +59,11 @@ the details are in the logs ([below](#logs)).
 
 Forge 1.12.2 and older run only on Java 8. Choose Java 8 in your launcher's settings for
 that installation.
+
+## "The latest backup had 1 error"
+
+You were not online when it happened. `/dragonbackup problems` lists the errors and warnings of
+recent backups and restores, newest first ([errors and warnings](guide.md#errors-and-warnings)).
 
 ## A backup fails: the temporary copy
 

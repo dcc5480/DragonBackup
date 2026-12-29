@@ -85,8 +85,8 @@ cd forge-1202
 # build/dist/dragonbackup-<version>-mc.1.21.1-forge.jar
 
 cd forge-12111
-./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
-# build/dist/dragonbackup-<version>-mc.26.3-forge.jar
+./gradlew build -Pminecraft_version=26.4.1 -Pforge_version=68.0.2 -Pjava_release=25
+# build/dist/dragonbackup-<version>-mc.26.4.1-forge.jar
 ```
 
 ## Forge 1.7.10 and 1.12.2

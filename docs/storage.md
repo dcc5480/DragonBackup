@@ -126,7 +126,22 @@ With the store (or `tempCopyBase`) on another drive than the world:
 A store is one folder on one drive: a failing drive, a folder deleted by mistake or damage
 that creeps in takes every backup in it. A **mirror** is a second, complete copy of each
 store in another place (another drive, a network share, a synced folder), brought up to
-date after each backup. List the folders in `mirrorFolders` in the [settings](settings.md),
+date after each backup.
+
+**To keep a copy in the cloud,** put a mirror in the folder that your cloud storage program
+(Google Drive, OneDrive, iCloud Drive, Dropbox) keeps in sync. The store stays on your own drive,
+where backups are quick and safe, and the program uploads the mirror. For example, on Windows:
+
+```json
+"mirrorFolders": ["D:/OneDrive/Minecraft backups"]
+```
+
+Dragon Backup does not upload anything itself, so check now and then that the program has
+finished. Each backup changes the mirror's `store.db`, and some programs upload the whole file
+again when it changes; the cloud then needs room for the whole mirror, and a large one can take a
+while to upload.
+
+List the folders in `mirrorFolders` in the [settings](settings.md),
 or give `backup --mirror <folder>` on the command line. Each folder holds the mirrors laid
 out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`, in a
 folder per game folder (`<folder>/<pack name>/<world>`) when the folder is outside the game

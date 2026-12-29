@@ -21,7 +21,8 @@ checking and editing backups, importing backups made with other tools.
 
 - **World backup:** a copy of one world (every dimension, player data, mods' data in the
   world). **Environment backup:** a copy of the game folder (mods, configs, resource packs),
-  without its worlds. `/dragonbackup start` makes one of each.
+  without its worlds. `/dragonbackup start` makes one of each, unless the setting
+  `backupEnvironment` is `false`.
 - **Snapshot:** one backup, with a number. World and environment snapshots are numbered
   separately; `/dragonbackup list` shows the numbers.
 - **Store:** the folder that holds every backup of one world (or one game folder), in
@@ -40,6 +41,7 @@ command.
 |---|---|---|
 | `help [command] [page]` | 0 | The commands your level allows, or what one command does |
 | `status` | 0 | What is running (how far along, and the time left), the last backup, the schedule, your level |
+| `problems [page]` | 0 | The errors and warnings of recent backups and restores ([errors and warnings](#errors-and-warnings)) |
 | `progress [on\|off]` | 0 | Whether you see a progress bar above the hotbar ([progress](#progress)) |
 | `list [environment] [page]` | 0 | Backups, newest first ([listing backups](#listing-backups)) |
 | `info [environment] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
@@ -85,7 +87,9 @@ The op levels are the setting `minecraftOpLevels` ([settings](settings.md#who-ca
   to `dragonbackup.oplevel.4` give a player that op level. Over RCON, a command that answers
   after a moment (`list`, `info`, `note`, restore checks) first replies that it is working;
   its answer does not reach RCON, so use the console or the
-  [command line](command-line.md) for these.
+  [command line](command-line.md) for these. Players who may not use Dragon Backup are not
+  offered `/dragonbackup` while typing, except on Forge for Minecraft 26.4 and later and on
+  NeoForge for 26.4 itself, where they are offered it and refused when they run it.
 - **Singleplayer:** you can use everything, without cheats. Players who join a world you
   open to LAN get level 0 (status and backup messages) if you open it with cheats allowed,
   and none without (setting `lanGuestLevel`). `/dragonbackup op` gives one player another
@@ -142,6 +146,10 @@ Environment #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
 "Store total" is the space all of that world's (or game folder's) backups take now;
 `/dragonbackup info` shows it as it was after each backup. Mod jars are compressed further in
 the background after a backup, which lowers it a little more.
+
+To back up the game folder only when you ask for it, set `backupEnvironment` to `false` in the
+[settings](settings.md). `/dragonbackup start` and scheduled backups then back up only the
+world.
 
 The first backup of a world stores all of it and takes longest (seconds to a few minutes for
 a large world); later ones store only what changed. Each backup is checked against the world
@@ -205,7 +213,17 @@ The numbers are hours, then minutes. The schedule belongs to the world, and coun
 the world is running: a paused singleplayer game or a stopped server does not move it
 forward, so you never come back to a pile of identical backups. A scheduled backup that
 comes due while another backup is running is skipped (chat says so, unless scheduled backups
-are quiet), and the next one runs on time. Changing the schedule needs level 3, since it decides every backup to come. The
+are quiet), and the next one runs on time.
+
+On a server, a scheduled backup is also skipped when nobody has been online since the last one
+started, so an empty server does not add backups. When players leave, the next scheduled backup
+still runs and holds everything they did. The first scheduled backup after the server starts
+always runs. Chunk loaders and farms can change the world while nobody is online; the next backup
+that runs includes those changes. To back up on schedule even then, set `skipIfNobodyPlayed` to
+`false` in the [settings](settings.md). (By default, Minecraft 1.21.2 and later servers also pause
+after a minute with nobody online, which stops the schedule. Paper does not.)
+
+Changing the schedule needs level 3, since it decides every backup to come. The
 settings `schedulerEnabled` and `schedulerIntervalHours` change the default for every world.
 
 By default, scheduled backups announce themselves like any other: a line when they start
@@ -219,6 +237,23 @@ and when they finish, to players with a Dragon Backup level.
 With `quiet on`, scheduled backups tell no one when they start and finish; failures and
 warnings still show. Backups someone starts with `/dragonbackup start` always say when they
 finish.
+
+### Errors and warnings
+
+Chat shows the errors and warnings of a backup or restore to the players who are online when
+they happen. Dragon Backup also keeps the last 50 of each world, so nobody has to be online to
+find out about them:
+
+```text
+/dragonbackup problems            the newest first
+```
+
+Red lines are errors and yellow lines are warnings. Gray lines are over: a later backup or
+restore of the same kind did not have that problem.
+
+When a player with a Dragon Backup level joins, chat tells them if the latest backup had errors
+or warnings, and how many. An error of the latest backup is repeated each time they join, until a
+backup succeeds. A warning is not repeated to someone who has already seen it.
 
 ### Progress
 

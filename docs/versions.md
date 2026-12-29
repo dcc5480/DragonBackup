@@ -8,10 +8,11 @@ and `<version>` in a jar's name is Dragon Backup's own version, such as `1.0.0`.
 ## Fabric (Fabric Loader + Fabric API)
 
 Jars are named `dragonbackup-<version>-mc.<version>-fabric.jar` after the version they were
-built for. Together they cover every release from 1.14.1 to 26.3.
+built for. Together they cover every release from 1.14.1 to 26.4.1.
 
 | Jar | Minecraft versions | Also tested on |
 |---|---|---|
+| 26.4.1 | 26.4-26.4.1 | 26.4 |
 | 26.3 | 26.2-26.3 | 26.2 |
 | 26.1.2 | 26.1-26.1.2 | 26.1 |
 | 1.21.11 | 1.21.11 | |
@@ -33,6 +34,7 @@ Jars are named `dragonbackup-<version>-mc.<version>-neoforge.jar`.
 
 | Jar | Minecraft versions | NeoForge | Also tested on |
 |---|---|---|---|
+| 26.4.1 | 26.4-26.4.1 | 26.4.0.34-beta+ | 26.4 |
 | 26.3 | 26.2-26.3 | 26.2.0.88+ | 26.2 |
 | 26.1.2 | 26.1-26.1.2 | 26.1.0.19-beta+ | 26.1 |
 | 1.21.11 | 1.21.11 | 21.11.45+ | |
@@ -47,6 +49,7 @@ ever had beta builds; the 1.21.1 jar is tested on the last one.
 
 | Jar | Minecraft versions | Forge | Also tested on |
 |---|---|---|---|
+| `dragonbackup-<version>-mc.26.4.1-forge.jar` | 26.4-26.4.1 | 67.0.8+ | 26.4 |
 | `dragonbackup-<version>-mc.26.3-forge.jar` | 26.2-26.3 | 65.1.0+ | 26.2 |
 | `dragonbackup-<version>-mc.26.1.2-forge.jar` | 26.1-26.1.2 | 62.0.9+ | 26.1 |
 | `dragonbackup-<version>-mc.1.21.11-forge.jar` | 1.21.11 | 61.2.0+ | |
@@ -79,7 +82,7 @@ on Paper 1.19.4+ and Spigot 1.18+, the waits for the storage threads that let th
 before a backup leave out the disk flush (Paper's own; Minecraft's, found by type, on
 Spigot), and on Spigot 1.16-1.17 the region files' channels, wrapped so their save forces
 none and does not wait for the disk (see [mod architecture](mod-architecture.md#bukkit-spigot-paper)). Tested on Paper 1.8.8, 1.12.2, 1.16.5, 1.17.1, 1.18.2, 1.19.4, 1.20.6,
-1.21.1 and 26.3, Purpur 1.21.11 and 26.3, and Spigot 1.16.5, 1.17.1, 1.18.2, 1.20.4 and 1.21.1. Folia is not supported yet ([future work](future-work.md)).
+1.21.1, 26.3 and 26.4.1, Purpur 1.21.11 and 26.3, and Spigot 1.16.5, 1.17.1, 1.18.2, 1.20.4 and 1.21.1. Folia is not supported yet ([future work](future-work.md)).
 
 ## Command line
 

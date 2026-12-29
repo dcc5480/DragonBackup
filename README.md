@@ -39,16 +39,19 @@ numbers as a rough estimate, not a guarantee
 - **Restores of a whole world, part of it, or single files.** You can recover the whole
   world, the game folder (mods and configs), a rectangle of chunks (a griefed base, say) or
   one player's inventory. Every restore first backs up what it replaces, so it can be undone.
+- **Copies on another drive or in the cloud.** Dragon Backup can keep a second, complete copy
+  of all your backups ([mirrors](docs/storage.md#mirrors)), brought up to date after each one:
+  on another drive, on a network drive, or in a folder that Google Drive, OneDrive, iCloud Drive
+  or Dropbox uploads for you. If the computer is lost, you can restore from that copy.
 - **Backups include mods and configs.** The game or server folder is backed up along with
-  the world.
-- **Customizable.** You can change where backups are stored (another drive, with a second
-  copy elsewhere), how often they run, who on a server may use them, what they leave out,
+  the world, so you can also undo a mod or config change. A setting turns this off.
+- **Customizable.** You can change where backups are stored, how often they run, who on a server may use them, what they leave out,
   and how much processing power and memory they use, all in the
   [settings](docs/settings.md).
 - **Usable without the game.** A [command-line tool](docs/command-line.md) can list, check,
   restore and edit backups, and import backups made with other tools.
-- **Support for Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.3 (every release),
-  NeoForge 1.20.3-26.3, Forge 1.5.2-26.3 (most releases), Bukkit (Spigot, Paper) 1.8.8 and
+- **Support for Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.4.1 (every
+  release), NeoForge 1.20.3-26.4.1, Forge 1.5.2-26.4.1 (most releases), Bukkit (Spigot, Paper) 1.8.8 and
   later ([version coverage](docs/versions.md)). Modded worlds included.
 - **Nothing else to install.** The backup engine is inside the jar and runs on the game's
   own Java.
@@ -72,7 +75,7 @@ For players and server operators:
 - [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
 - [Settings](docs/settings.md): what you can change, and the defaults
 - [What is backed up](docs/what-is-backed-up.md): rules, the private section, sharing backups
-- [Where backups are kept](docs/storage.md): space, other drives, mirrors, a full disk
+- [Where backups are kept](docs/storage.md): space, other drives, copies in the cloud, a full disk
 - [Troubleshooting](docs/troubleshooting.md)
 - [Files and folders](docs/files.md), [the command-line tool](docs/command-line.md),
   [version coverage](docs/versions.md), [validation](docs/validation.md),

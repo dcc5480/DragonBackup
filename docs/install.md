@@ -24,9 +24,9 @@ modpack, it already has a loader.
 
 | Loader | Minecraft versions |
 |---|---|
-| Fabric (with Fabric API) | every release from 1.14.1 to 26.3 |
-| NeoForge | 1.20.3-26.3 |
-| Forge | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-26.3 |
+| Fabric (with Fabric API) | every release from 1.14.1 to 26.4.1 |
+| NeoForge | 1.20.3-26.4.1 |
+| Forge | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-26.4.1 |
 | Forge | 1.12.2, 1.10.2, 1.8.9, 1.7.10, 1.6.4, 1.5.2 |
 | Bukkit: Spigot, Paper and forks (not Folia yet) | 1.8.8 and later |
 
