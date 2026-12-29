@@ -259,7 +259,7 @@ object of a list.
 | `chunk_range.from` | ✓ |  |  | ✓ | chunk range | one corner, in chunks |
 | `chunk_range.region_dir` | ✓ |  |  | ✓ | chunk range | the folder of the region files it covers |
 | `chunk_range.to` | ✓ |  |  | ✓ | chunk range | the other corner |
-| `metadata.partial` | ✓ |  |  | ✓ | cut-off backup kept | metadata of a partial snapshot: one imported from a zip cut off before its end, {"reason": "cut-off zip", "archive", "member_cut", ...}, or a backup cut off before it finished and kept (CutOffBackups), {"reason": "cut-off backup", ...} (format 12) |
+| `metadata.partial` | ✓ |  |  | ✓ | cut-off backup kept | metadata of a partial snapshot: one imported from a zip cut off before its end, {"reason": "cut-off zip", "archive", "member_cut", ...}, or a backup cut off before it finished and kept (CutOffBackups), {"reason": "cut-off backup", ...}, or one imported from an incremental backup (PARTIAL_INCREMENTAL) (format 12) |
 | `metadata.partial.chunks_written` | ✓ |  |  | ✓ | cut-off backup kept | chunks the cut-off backup had written |
 | `metadata.partial.files_written` | ✓ |  |  | ✓ | cut-off backup kept | files the cut-off backup had written |
 | `metadata.partial.listed_as_before_from` | ✓ |  |  | ✓ | cut-off backup kept | the snapshot what it lacks is listed as |

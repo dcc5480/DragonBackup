@@ -637,6 +637,14 @@ Checks and output:
                            chunks), restores refuse it unless --allow-partial, and
                            private/logs/partial-snapshot-N.json in the store lists what
                            the zip held
+  --incremental SOURCE...  These sources hold only the files changed since an earlier
+                           backup. Each becomes a partial snapshot ("Partial: incremental
+                           backup"): the files it lacks are listed as in the snapshot
+                           before, and restores refuse it unless --allow-partial. Most
+                           such backups are recognized without this, by the names some
+                           backup mods give them or by what they hold, with a warning
+  --no-incremental         Import every source as the whole world, even one that looks
+                           like it holds only changed files
   --report F               Append one JSON line per snapshot to F (sizes, timings, stats)
   --keep-free SIZE         Space to keep free where the store and those copies are, such as
                            2GB (default auto: 1 GB, or a tenth of what is imported if

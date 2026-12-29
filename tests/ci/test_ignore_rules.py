@@ -107,6 +107,36 @@ def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip'}
 
 
+def test_what_map_mods_draw_again_from_the_world_is_left_out(tmp_path):
+    """Distant terrain and web maps, made again from the chunks; what only a server had to give is kept, privately."""
+    root = world(tmp_path / 'world')
+    write(root, {
+        'data/DistantHorizons.sqlite': 'drawn again', 'data/DistantHorizons.sqlite-wal': 'drawn again',
+        'data/DistantHorizons.sqlite-shm': 'drawn again', 'DIM-1/data/DistantHorizons.sqlite': 'drawn again',
+        'dimensions/minecraft/the_end/data/DistantHorizons.sqlite': 'drawn again',
+        'voxy/0123/storage/LOCK': 'drawn again', 'voxyserver/0123/storage/000004.log': 'drawn again',
+        'data/raids.dat': 'kept', 'data/voxy/notes.txt': 'kept', 'ledger.sqlite': 'kept',
+    })
+    env = tmp_path / 'game'
+    drawn = ['dynmap/web/tiles/world/flat/0_0/0_0.jpg', 'plugins/dynmap/web/tiles/world/flat/0_0/0_0.jpg',
+             'bluemap/web/maps/world/tiles/0/x0/z0.prbm.gz', 'bluemap/web/maps/world/rstate/x0/z0.dat',
+             'squaremap/web/tiles/minecraft_overworld/3/0_0.png', 'plugins/squaremap/web/tiles/minecraft_overworld/3/0_0.png',
+             'config/pl3xmap/web/tiles/world/0/basic/0_0.png', 'plugins/Pl3xMap/web/tiles/world/0/basic/0_0.png',
+             '.fabric/remappedJars/x/a.jar', '.fabric/processedMods/b.jar', '.mixin.out/class/C.class']
+    kept = ['dynmap/markers.yml', 'dynmap/configuration.txt', 'plugins/dynmap/markers.yml', 'bluemap/web/settings.json',
+            'config/bluemap/core.conf', 'squaremap/config.yml', 'config/pl3xmap/config.yml']
+    private = ['Distant_Horizons_server_data/example.org/overworld/DistantHorizons.sqlite', '.voxy/saves/example.org/config.json',
+               '.bobby/example.org/0/minecraft/overworld/r.0.0.mca']
+    write(env, {n: 'x' for n in drawn + kept + private})
+    stores = tmp_path / 'dragon_backups'
+    proc = cli('--store', str(stores / 'world'), 'backup', str(root), '--environment', str(env), '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert backed_up_files(stores / 'world') == {'level.dat', 'region/.keep', 'data/raids.dat', 'data/voxy/notes.txt', 'ledger.sqlite'}
+    game = stores / '_environments' / 'game'
+    assert backed_up_files(game) == set(kept)
+    assert backed_up_files(game / 'private' / 'store') == set(private)
+
+
 def test_a_negated_rule_overrides_a_default(tmp_path):
     root = world(tmp_path / 'world')
     write(root, {'dragonbackup/rules/backup.txt': '!backups/\n', 'backups/old.zip': 'keep me'})

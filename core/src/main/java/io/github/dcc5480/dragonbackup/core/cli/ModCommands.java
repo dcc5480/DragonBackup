@@ -1265,6 +1265,12 @@ final class ModCommands {
     static String partialRefusal(int version, Map<String, Object> manifest) {
         Object partial = ((Map<?, ?>) manifest.get("metadata")).get(Manifests.PARTIAL_KEY);
         Object archive = partial instanceof Map ? ((Map<?, ?>) partial).get("archive") : null;
+        if (partial instanceof Map && Manifests.PARTIAL_INCREMENTAL.equals(((Map<?, ?>) partial).get("reason"))) {
+            return "Snapshot " + version + " is partial: it was imported from " + archive + ", which holds only the files that changed"
+                    + " since an earlier backup. It lists the others as the snapshot before it had them, also any deleted in between."
+                    + " Nothing was restored. To restore it anyway, use the command line with --allow-partial;"
+                    + " restore-files restores its files one by one.";
+        }
         return "Snapshot " + version + " is partial: " + (archive != null ? "it was imported from " + archive + ", which" : "its backup")
                 + " was cut off before its end, and it lists what it lost as the snapshot before it had it."
                 + " Nothing was restored. To restore it anyway, use the command line with --allow-partial;"

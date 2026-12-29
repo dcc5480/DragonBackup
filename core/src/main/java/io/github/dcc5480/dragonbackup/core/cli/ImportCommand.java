@@ -54,6 +54,13 @@ final class ImportCommand {
     private final Map<String, ImportSources.Partial> partials = new HashMap<>();
     /** What the zip of the snapshot being made held (partial), written beside the store's log once it has a number. */
     private Map<String, Object> partialList;
+    /** Sources --incremental names (absolute paths or links). */
+    private final java.util.Set<String> incremental = new java.util.HashSet<>();
+    /** Every world source of this import and of the store's snapshots before it, by key. */
+    private final java.util.Set<String> known = new java.util.HashSet<>();
+    /** The last snapshot of a whole world, for ChangedFilesOnly.byContent: its number and manifest. */
+    private int wholeVersion = -1;
+    private Map<String, Object> whole;
     /** The environment store (opened with the first environment), its path and name. */
     private BackupStore envStore;
     private Path envStorePath;
@@ -248,6 +255,21 @@ final class ImportCommand {
         }
         boolean skipUnreadable = a.flag("--skip-unreadable-sources");
         SourceTimes.cutOffZips = !a.flag("--no-partial");
+        for (Source s : sources(withGaps(a.all("--incremental")))) {
+            if (s != null) {
+                incremental.add(s.key);
+            }
+        }
+        for (Item it : items) {
+            if (it.world != null) {
+                known.add(it.world.key);
+            }
+        }
+        for (String s : incremental) {
+            if (!known.contains(s)) {
+                throw new Main.UsageException("--incremental names a source that is not imported: " + s);
+            }
+        }
         List<Unreadable> unreadable = new ArrayList<>();
         if (sort.equals("saved")) {
             orderBySaveTime(items, worldPath, unreadable);
@@ -324,6 +346,9 @@ final class ImportCommand {
                     continue;
                 }
                 Map<?, ?> md = (Map<?, ?>) meta;
+                if (md.get("import_source") instanceof String) {
+                    known.add((String) md.get("import_source"));
+                }
                 if (worldName == null && m.get("world_name") instanceof String) {
                     worldName = (String) m.get("world_name");
                 }
@@ -508,6 +533,9 @@ final class ImportCommand {
                         }
                         opt.metadata = meta;
                         partial(s, world, null, opt, meta, prefix);
+                        if (!opt.partial && !a.flag("--no-incremental")) {
+                            joinChanged(backupStore, s, world, opt, meta, prefix);
+                        }
                         TerminalProgress meter = TerminalProgress.start(err, quiet, prefix);
                         if (meter != null) {
                             opt.scan = io.github.dcc5480.dragonbackup.core.snapshot.SourceScan.scan(world, true, policy);
@@ -1137,6 +1165,84 @@ final class ImportCommand {
             }
             partialList.put("cut_chunks_lost", part.lostChunks == null ? null : lost);
         }
+    }
+
+    /**
+     * A world source that holds only the files changed since an earlier backup
+     * (ChangedFilesOnly; --no-incremental: never): its snapshot is partial, as for a zip cut
+     * off, so what it lacks is listed as in the snapshot before. Its files are whole, but such
+     * backups do not record which files were deleted, so those are listed too.
+     */
+    private void joinChanged(BackupStore store, Source s, Path world, SnapshotCreator.Options opt, Map<String, Object> meta, String prefix)
+            throws IOException {
+        Integer before = null;
+        for (int v : store.snapshotVersions()) {
+            before = before == null || v > before ? Integer.valueOf(v) : before;
+        }
+        ChangedFilesOnly changed = incremental.contains(s.key) ? ChangedFilesOnly.asked() : ChangedFilesOnly.byName(s.key, s.isUrl());
+        if (changed == null) {
+            ChangedFilesOnly.Compared compared = loadWhole(store) ? ChangedFilesOnly.byContent(store, wholeVersion, whole, world) : null;
+            changed = compared == null ? null : compared.found;
+            if (changed == null) {
+                if (compared != null && compared.regionsMissing * 2 > compared.regions) {
+                    warn(prefix + ": " + compared.regionsMissing + " of the " + compared.regions + " region files of snapshot " + wholeVersion
+                            + " are not in it. It is imported as the whole world, as it holds unchanged ones; if it is a backup of only the"
+                            + " files that changed, import it with --incremental", null);
+                }
+                return;
+            }
+        }
+        String archive = s.key.substring(Math.max(s.key.lastIndexOf('/'), s.key.lastIndexOf('\\')) + 1);
+        List<String> held = new ArrayList<>();
+        try (java.util.stream.Stream<Path> files = Files.walk(world)) {
+            files.filter(Files::isRegularFile).forEach(f -> held.add(SourceScan.relative(world, f)));
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
+        }
+        Collections.sort(held);
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("reason", Manifests.PARTIAL_INCREMENTAL);
+        info.put("archive", archive);
+        info.put("members_whole", (long) held.size());
+        meta.put(Manifests.PARTIAL_KEY, info);
+        opt.partial = true;
+        String label = opt.name;
+        opt.name = "Partial: incremental backup";
+        meta.put("note", (label != null ? label + ": " : "") + archive + " holds only changed files"
+                + (before == null ? "" : ", joined to snapshot " + before));
+        warn(prefix + ": holds only the files that changed since an earlier backup (" + changed.because + "). "
+                + (before == null ? "There is no snapshot before it to join it to, so its snapshot holds only those files."
+                : "It is joined to snapshot " + before + ": the files it lacks are listed as they were there, also any deleted since.")
+                + " The snapshot is partial, and restores refuse it unless --allow-partial"
+                + (changed.before.isEmpty() ? " (--no-incremental imports it as a whole world)" : ""), null);
+        List<String> gone = new ArrayList<>(changed.before);
+        gone.removeAll(known);
+        if (!gone.isEmpty()) {
+            warn(prefix + ": " + gone.size() + " backup(s) it builds on are not imported, so files that changed only in them are as they"
+                    + " were before: " + preview(gone), gone);
+        }
+        partialList = new LinkedHashMap<>();
+        partialList.put("archive", archive);
+        partialList.put("source", s.key);
+        partialList.put("read_whole", held);
+    }
+
+    /** Loads the newest snapshot of a whole world (not a partial one), if it is not the one loaded; false if there is none. */
+    private boolean loadWhole(BackupStore store) throws IOException {
+        List<Integer> versions = new ArrayList<>(store.snapshotVersions());
+        versions.sort(Collections.reverseOrder());
+        for (int v : versions) {
+            if (v == wholeVersion) {
+                return true;
+            }
+            Map<String, Object> main = Manifests.loadMain(store, v);
+            if (!Manifests.isPartial(main) && "world".equals(main.getOrDefault("snapshot_kind", "world"))) {
+                whole = Manifests.load(store, v);
+                wholeVersion = v;
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

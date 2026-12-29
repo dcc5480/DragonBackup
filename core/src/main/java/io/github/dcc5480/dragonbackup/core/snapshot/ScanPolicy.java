@@ -44,8 +44,12 @@ public final class ScanPolicy {
     static {
         // Each player's inventory, position, advancements and statistics, by UUID (players/
         // by name before 1.7.6). A singleplayer world keeps its player in level.dat.
+        // Then distant terrain drawn from the world's own chunks (Distant Horizons, one SQLite
+        // database per dimension, whatever its folder; Voxy, whose database is also locked while
+        // the game runs): large, mostly stored again at each backup, and made again from the chunks.
         List<String> world = new ArrayList<>(DEFAULT_SHARED_PRIVATE_PATTERNS);
-        world.addAll(Arrays.asList("?/playerdata/", "?/players/", "?/advancements/", "?/stats/"));
+        world.addAll(Arrays.asList("?/playerdata/", "?/players/", "?/advancements/", "?/stats/",
+                "DistantHorizons.sqlite*", "/voxy/", "/voxyserver/"));
         world.addAll(DEFAULT_SHARED_PATTERNS);
         DEFAULT_WORLD_PATTERNS = Collections.unmodifiableList(world);
         // Logs and crash reports (names, IP addresses, chat, the computer's paths); the names
@@ -56,7 +60,8 @@ public final class ScanPolicy {
         // the instance's ID) and the folders
         // links may lead to (allowed_symlinks.txt, which Prism writes too); map
         // mods' waypoints and maps of servers (in folders named by address; VoxelMap's
-        // explored map, all of it, as its cache folder mixes servers and worlds); two plugins'
+        // explored map, all of it, as its cache folder mixes servers and worlds), and the terrain
+        // Distant Horizons, Voxy and Bobby keep of servers (which no world here can make again); two plugins'
         // player data (Essentials: addresses; AuthMe: password hashes); and Dragon Backup's own
         // settings, which can name folders by full path (a store elsewhere, where the backups
         // are now) and which restores keep as they are anyway.
@@ -71,6 +76,7 @@ public final class ScanPolicy {
                 "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
                 "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
                 "?/mods/VoxelMods/voxelMap/cache/", "?/voxelmap/cache/",
+                "?/Distant_Horizons_server_data/", "?/.voxy/", "?/.bobby/",
                 "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/", "?/config/dragonbackup/", "?/plugins/DragonBackup/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
@@ -86,7 +92,10 @@ public final class ScanPolicy {
         // again from the world's region files in singleplayer and from the mod's own region
         // zips, which are kept, for servers: much of a game folder's backups otherwise);
         // other folders named cache are backed up, as some hold what cannot be rebuilt, such
-        // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
+        // as map mods' explored maps. Next the pictures web map plugins draw of the worlds (their
+        // settings and markers are kept; BlueMap's folder with its record of what is drawn, or it
+        // would not draw the rest again) and the mods Fabric Loader unpacks and remaps at start.
+        // Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
         // which it recreates; launcher/ is the program itself, which updates itself; webcache*/ is
         // its browser's, with cookies, as feather/cef_cache/ is the Feather client's; clientId*.txt
@@ -96,7 +105,11 @@ public final class ScanPolicy {
         // world when the backups are on another drive (a copy of the world while it lasts).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
                 "/config/dragonbackup/cli/", "/plugins/DragonBackup/cli/",
-                "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/", "/launcher_*",
+                "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/",
+                "/dynmap/web/tiles/", "/plugins/dynmap/web/tiles/", "/bluemap/web/maps/",
+                "/squaremap/web/tiles/", "/plugins/squaremap/web/tiles/",
+                "/config/pl3xmap/web/tiles/", "/plugins/Pl3xMap/web/tiles/",
+                "/.fabric/processedMods/", "/.fabric/remappedJars/", "/.mixin.out/", "/launcher_*",
                 "/launcher/", "/webcache/", "/webcache2/", "/clientId.txt", "/clientId_v2.txt",
                 "/treatment_tags.json", "/assets/objects/",
                 "/feather/cef_cache/", "/feather/cache/",

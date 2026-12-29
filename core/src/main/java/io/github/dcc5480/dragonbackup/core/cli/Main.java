@@ -168,14 +168,14 @@ public final class Main {
     private static final List<String> FLAG_OPTIONS = Arrays.asList(
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
             "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
-            "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
+            "--no-environment", "--no-incremental", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
             "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable-sources", "--trust-times", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
     /** Options taking every following value up to the next option ("-" and "" are values). */
-    private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
+    private static final List<String> LIST_OPTIONS = Arrays.asList("--environments", "--incremental");
 
     private static Args parse(List<String> argv) {
         Args a = new Args();

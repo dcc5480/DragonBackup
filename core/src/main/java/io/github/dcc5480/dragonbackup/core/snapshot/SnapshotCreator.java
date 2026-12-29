@@ -1217,7 +1217,7 @@ public final class SnapshotCreator {
         verifyStats.add(rr.verify);
     }
 
-    private static String hex(byte[] b) {
+    public static String hex(byte[] b) {
         StringBuilder sb = new StringBuilder(b.length * 2);
         for (byte x : b) {
             sb.append(Character.forDigit((x >> 4) & 0xF, 16)).append(Character.forDigit(x & 0xF, 16));
@@ -1748,7 +1748,7 @@ public final class SnapshotCreator {
      * 1.13-1.15 had them at the world's top, &lt;namespace&gt;/&lt;name&gt;/ (before, DIM&lt;number&gt;/,
      * which no name maps to). In any folder, as a server's world_nether/ holds DIM-1/.
      */
-    static String movedFrom(String key) {
+    public static String movedFrom(String key) {
         Matcher m = DIMENSION_REGION.matcher(key);
         if (!m.matches()) {
             return null;
@@ -1829,7 +1829,7 @@ public final class SnapshotCreator {
     }
 
     /** Whether a region file entry names a chunk that is there (not only removed ones). */
-    private static boolean holdsChunks(Object entry) {
+    public static boolean holdsChunks(Object entry) {
         if (!(entry instanceof Map) || ((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {
             return false;
         }

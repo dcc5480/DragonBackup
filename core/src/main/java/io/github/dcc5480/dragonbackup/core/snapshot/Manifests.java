@@ -90,11 +90,15 @@ public final class Manifests {
     public static final String ROWS_KEY = "_rows";
     /** Store format 12. Metadata of a partial snapshot: one imported from a zip cut off before
      *  its end, {"reason": "cut-off zip", "archive", "member_cut", ...}, or a backup cut off
-     *  before it finished and kept (CutOffBackups), {"reason": "cut-off backup", ...}. What it
+     *  before it finished and kept (CutOffBackups), {"reason": "cut-off backup", ...}, or one
+     *  imported from an incremental backup ({@link #PARTIAL_INCREMENTAL}). What it
      *  lacks is listed as in the previous snapshot (as a chunk range backup lists what is
      *  outside its range); restores refuse it unless asked (--allow-partial), and the mods
      *  never ask. */
     public static final String PARTIAL_KEY = "partial";
+    /** Its reason for a snapshot imported from a backup that holds only the files changed since an
+     *  earlier one: every file it holds is whole, but files deleted since are listed too. */
+    public static final String PARTIAL_INCREMENTAL = "incremental backup";
     /** Store format 12. In a partial snapshot, where the start of the file the zip was cut in
      *  is kept (as .dragonbackup-partial/&lt;its path&gt;): restored only when named. */
     public static final String PARTIAL_FOLDER = ".dragonbackup-partial/";
