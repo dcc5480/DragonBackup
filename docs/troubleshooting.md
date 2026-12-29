@@ -32,6 +32,13 @@ A failed backup's temporary copy is kept for a look (deleted at once when the di
 `/dragonbackup prune orphaned tempcopies` deletes those copies; with `autoPruneTempCopies`
 on (the default), later backups delete them anyway.
 
+## "Backup cancelled by the world closing"
+
+The world was closed, or the server stopped, while Dragon Backup was still copying it. The copy
+would have mixed files from before and after the last save, so the backup was cancelled. Nothing
+is lost: the world itself was saved as usual, and the next backup holds everything. Once the
+copy is done, which usually takes seconds, closing the world no longer stops the backup.
+
 ## A backup fails validation
 
 Every backup is checked against the world before it counts as done. One that does not

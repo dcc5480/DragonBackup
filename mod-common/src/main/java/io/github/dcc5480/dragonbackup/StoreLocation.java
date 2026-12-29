@@ -8,7 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
 /**
@@ -85,7 +84,7 @@ final class StoreLocation {
         for (int n = 1; ; n++) {
             Path candidate = shared.resolve(n == 1 ? base : base + " (" + n + ")");
             Path owner = owner(candidate);
-            if (owner == null || owner.equals(game) || !Files.isDirectory(owner)) {
+            if (owner == null || sameFolder(owner, game) || !Files.isDirectory(owner)) {
                 return candidate;
             }
         }
@@ -128,7 +127,7 @@ final class StoreLocation {
     /** Records this game folder in a pack folder (only for one outside the game folder). */
     static void claim(Path store) throws IOException {
         Path game = gameDirectory();
-        if (store.startsWith(game) || game.equals(owner(store))) {
+        if (store.startsWith(game) || sameFolder(owner(store), game)) {
             return;
         }
         Files.createDirectories(store);
@@ -172,7 +171,8 @@ final class StoreLocation {
             if (Files.isRegularFile(file)) {
                 JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
                 if (o.has("in_use")) {
-                    return Paths.get(o.get("in_use").getAsString()).toAbsolutePath().normalize();
+                    return recorded(o.get("in_use").getAsString(), o.has("game_folder") ? o.get("game_folder").getAsString() : null,
+                        gameDirectory());
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -181,14 +181,50 @@ final class StoreLocation {
         return null;
     }
 
+    /**
+     * What a record says for this game folder. A folder in the game folder is recorded relative
+     * to it, so the record goes on naming the right one in a game folder that was moved, renamed
+     * or copied. One elsewhere is another game folder's if that one is still there: then this
+     * one is a copy of it, config and all, and gets a place of its own (null, as when nothing is
+     * recorded). A record from before 2026-12-29 names every folder in full and no game folder:
+     * outside this one, it is another's unless its own record (claim) says otherwise.
+     */
+    static Path recorded(String inUse, String gameFolder, Path game) {
+        Path store = Paths.get(inUse);
+        if (!store.isAbsolute()) {
+            return game.resolve(store).normalize();
+        }
+        store = store.normalize();
+        if (store.startsWith(game)) {
+            return store;
+        }
+        Path of = gameFolder != null ? Paths.get(gameFolder).normalize() : owner(store);
+        if (of == null) {
+            return Files.isDirectory(store) ? null : store;
+        }
+        return sameFolder(of, game) || !Files.isDirectory(of) ? store : null;
+    }
+
+    /** Whether two paths are one folder (also by different names: a link, another mount, the case of a letter). */
+    static boolean sameFolder(Path a, Path b) {
+        if (a == null || b == null || a.equals(b)) {
+            return a != null && a.equals(b);
+        }
+        try {
+            return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     static synchronized void record(Path store) throws IOException {
         Path file = recordFile();
-        Files.createDirectories(file.getParent());
         JsonObject o = new JsonObject();
-        o.addProperty("in_use", store.toAbsolutePath().normalize().toString());
-        Path tmp = file.resolveSibling(FILE + ".tmp");
-        Files.write(tmp, (o.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        Path game = gameDirectory();
+        Path place = store.toAbsolutePath().normalize();
+        o.addProperty("in_use", place.startsWith(game) ? game.relativize(place).toString().replace('\\', '/') : place.toString());
+        o.addProperty("game_folder", game.toString());
+        BackupProcess.writeDurably(file, o.toString() + "\n");
         cachedInUse = store.toAbsolutePath().normalize();
         inUseRead = true;
     }

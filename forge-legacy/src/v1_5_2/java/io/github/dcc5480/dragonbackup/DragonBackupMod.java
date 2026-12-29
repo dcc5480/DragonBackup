@@ -5,6 +5,7 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartedEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import cpw.mods.fml.common.event.FMLServerStoppedEvent;
+import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 import cpw.mods.fml.common.network.NetworkMod;
 
 /** Forge 1.5.2 entry point; the lifecycle is {@link LegacyMod}, the backup logic mod-common. */
@@ -32,6 +33,11 @@ public class DragonBackupMod {
     @Mod.ServerStarted
     public void serverStarted(FMLServerStartedEvent event) {
         LegacyMod.serverStarted();
+    }
+
+    @Mod.ServerStopping
+    public void serverStopping(FMLServerStoppingEvent event) {
+        LegacyMod.serverStopping();
     }
 
     @Mod.ServerStopped

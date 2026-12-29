@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,6 +68,64 @@ class StoreMoveTest {
             entries.get(0).getAsJsonObject().get("path").getAsString());
         assertEquals(to, StoreLocation.inUse());
         assertEquals(StoreLocation.gameDirectory(), StoreLocation.owner(to));
+    }
+
+    @Test
+    void aCopiedOrMovedGameFolderKeepsToItsOwnBackups() throws IOException {
+        Path original = Files.createDirectories(dir.resolve("games/Pack"));
+        Path copy = Files.createDirectories(dir.resolve("games/Pack copy"));
+        Path outside = Files.createDirectories(dir.resolve("backups/Pack"));
+        // In the game folder: recorded relative to it, so each has its own.
+        assertEquals(copy.resolve("dragonbackup"), StoreLocation.recorded("dragonbackup", original.toString(), copy));
+        // Elsewhere: the original's while it exists, and the moved folder's once it does not.
+        assertEquals(outside, StoreLocation.recorded(outside.toString(), original.toString(), original));
+        assertNull(StoreLocation.recorded(outside.toString(), original.toString(), copy));
+        assertEquals(outside, StoreLocation.recorded(outside.toString(), dir.resolve("games/gone").toString(), copy));
+        // Records from before said neither: a full path in another folder is that one's.
+        assertEquals(original.resolve("dragonbackup"), StoreLocation.recorded(original.resolve("dragonbackup").toString(), null, original));
+        Files.createDirectories(original.resolve("dragonbackup"));
+        assertNull(StoreLocation.recorded(original.resolve("dragonbackup").toString(), null, copy));
+    }
+
+    @Test
+    void aBrokenConfigIsLeftAsItIsAndMovesNothing() throws Exception {
+        Path file = DragonBackupConfig.getConfigFile();
+        Files.createDirectories(file.getParent());
+        for (String broken : new String[] {"", "{\"backupStore\": \"" , "{\"backupThreads\": \"many\"}", "[]"}) {
+            Files.write(file, broken.getBytes(StandardCharsets.UTF_8));
+            DragonBackupConfig.setModDirectory(dir.resolve("config"));  // as at a start
+            DragonBackupConfig config = DragonBackupConfig.load();
+            assertTrue(config.problem() != null, broken);
+            config.storeLocationNoticeShown = true;
+            config.save();
+            assertEquals(broken, new String(Files.readAllBytes(file), StandardCharsets.UTF_8), "not saved over");
+        }
+        Path from = store(dir.resolve("in use"));
+        StoreLocation.record(from);
+        StoreMove.onServerStarted(new DragonBackupPermissionsTest.FakeServer(dir), message -> { });
+        assertFalse(StoreMove.isRunning());
+        assertEquals(from, StoreLocation.inUse());
+    }
+
+    @Test
+    void aDamagedWorldSettingsFileIsSetAsideNotThrownEveryTick() throws Exception {
+        DragonBackupPermissionsTest.FakeServer server = new DragonBackupPermissionsTest.FakeServer(dir);
+        Files.createDirectories(server.worldRoot());
+        Files.write(server.worldRoot().resolve("level.dat"), new byte[] {1});
+        DragonBackupWorldSettings.forget();
+        BackupScheduler.setSchedule(server, 7, 0);
+        List<Path> files = new ArrayList<Path>();
+        try (java.util.stream.Stream<Path> all = Files.walk(dir.resolve("config"))) {
+            all.filter(p -> p.getFileName().toString().contains("world") && p.toString().endsWith(".json")).forEach(files::add);
+        }
+        assertEquals(1, files.size(), files.toString());
+        Files.write(files.get(0), new byte[0]);
+        DragonBackupWorldSettings.forget();
+        assertTrue(DragonBackupWorldSettings.resolve(server).schedulerIntervalMinutes != 7 * 60, "the defaults");
+        BackupScheduler.setSchedule(server, 3, 0);
+        DragonBackupWorldSettings.forget();
+        assertEquals(3 * 60, DragonBackupWorldSettings.resolve(server).schedulerIntervalMinutes);
+        assertTrue(Files.exists(files.get(0).resolveSibling(files.get(0).getFileName() + ".damaged")));
     }
 
     @Test

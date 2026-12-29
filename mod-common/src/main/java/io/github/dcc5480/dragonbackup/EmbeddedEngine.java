@@ -134,9 +134,51 @@ public final class EmbeddedEngine {
         }
     }
 
+    /**
+     * Where the command line unpacks the engine: a folder in the temporary folder, one per
+     * user. On a shared computer that folder is everybody's, and what is unpacked is run, so
+     * it must be this user's and closed to writes by others; otherwise a new one is used for
+     * this run.
+     */
+    private static Path commandLineFolder() throws IOException {
+        String user = System.getProperty("user.name", "").replaceAll("[^A-Za-z0-9._-]", "_");
+        Path dir = Paths.get(System.getProperty("java.io.tmpdir"), "dragonbackup-cli-" + user);
+        java.nio.file.attribute.PosixFileAttributeView posix = java.nio.file.Files.getFileAttributeView(dir,
+            java.nio.file.attribute.PosixFileAttributeView.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        if (posix == null) {
+            return dir;  // Windows: the temporary folder is the user's own
+        }
+        try {
+            Files.createDirectory(dir, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+            return dir;
+        } catch (IOException e) {
+            // there already, or it cannot be made
+        }
+        try {
+            java.nio.file.attribute.PosixFileAttributes a = posix.readAttributes();
+            if (a.isDirectory() && a.owner().getName().equals(System.getProperty("user.name"))
+                    && !a.permissions().contains(java.nio.file.attribute.PosixFilePermission.GROUP_WRITE)
+                    && !a.permissions().contains(java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE)) {
+                return dir;
+            }
+        } catch (IOException e) {
+            // not there
+        }
+        final Path once = Files.createTempDirectory("dragonbackup-cli");  // this user's only
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            java.io.File[] files = once.toFile().listFiles();
+            for (java.io.File f : files == null ? new java.io.File[0] : files) {
+                f.delete();
+            }
+            once.toFile().delete();
+        }));
+        return once;
+    }
+
     /** Runs the embedded engine's command-line interface (the mod jar's Main-Class). */
     public static void main(String[] args) throws Exception {
-        Path jar = extract(Paths.get(System.getProperty("java.io.tmpdir"), "dragonbackup-cli"), false);
+        Path jar = extract(commandLineFolder(), false);
         // Parent: the platform/extension loader, which provides java.sql (JDBC) but none of
         // the mod's own classes.
         ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();

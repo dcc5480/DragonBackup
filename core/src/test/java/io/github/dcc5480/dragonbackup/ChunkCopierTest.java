@@ -92,6 +92,20 @@ class ChunkCopierTest {
     }
 
     @Test
+    void aRegionFolderIsAlwaysOneInTheWorld() throws IOException {
+        Path world = dir.resolve("world");
+        writeRegion(world.resolve("DIM7/region/r.0.0.mca"), 1);
+        writeRegion(dir.resolve("elsewhere/region/r.0.0.mca"), 2);
+        java.util.List<Path> roots = Collections.singletonList(world);
+        assertEquals("DIM7/region", ChunkCopier.locate(roots, "DIM7/region").storeKey);
+        // The world's own folder by its full path would make the copy write over the live file.
+        for (String folder : new String[] {world.resolve("DIM7/region").toString(), "../elsewhere/region", "DIM7/../../elsewhere/region",
+            "/region", "C:/world/region", "\\\\server\\share/region"}) {
+            assertThrows(IOException.class, () -> ChunkCopier.locate(roots, folder), folder);
+        }
+    }
+
+    @Test
     void bringsOversizedChunksAndFindsDimensions() throws IOException {
         Path world = dir.resolve("world");
         RegionWriter writer = new RegionWriter();

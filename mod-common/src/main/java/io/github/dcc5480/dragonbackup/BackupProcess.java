@@ -598,6 +598,7 @@ public class BackupProcess {
      * thread would.
      */
     public static void onServerShutdownComplete(ServerPlatform server) {
+        onServerStopping(server);  // if the server never said it was stopping (a crash)
         boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
         if (client && SingleplayerRestoreFlow.waiting()) {
             final long stopped = System.currentTimeMillis();
@@ -618,6 +619,35 @@ public class BackupProcess {
         finishAfterShutdown(server, client);
     }
 
+    /** The server that is closing its worlds, or has: no backup may pause its saving any more. */
+    private static volatile java.lang.ref.WeakReference<ServerPlatform> stopping = new java.lang.ref.WeakReference<ServerPlatform>(null);
+    /** The operations that paused saving, or are about to, until they resume it. */
+    private static final Set<AbstractBackupTask> SAVING_PAUSED = Collections.synchronizedSet(new java.util.LinkedHashSet<AbstractBackupTask>());
+
+    /**
+     * Server thread, before the worlds are saved and closed. A backup still copying the world
+     * is cancelled: the game's last save would change files under the copy, which would then
+     * hold some from before it and some from after. Saving is resumed right here, since tasks
+     * queued for the server thread no longer run, and Minecraft before 1.16 (and Bukkit) saves
+     * no chunks at the close while saving is off. A backup past its copy is left to finish.
+     */
+    public static void onServerStopping(ServerPlatform server) {
+        if (server == null) {
+            return;
+        }
+        stopping = new java.lang.ref.WeakReference<ServerPlatform>(server);
+        List<AbstractBackupTask> tasks;
+        synchronized (SAVING_PAUSED) {
+            tasks = new ArrayList<AbstractBackupTask>(SAVING_PAUSED);
+            SAVING_PAUSED.clear();
+        }
+        for (AbstractBackupTask task : tasks) {
+            if (task.server == server) {
+                task.worldClosing();
+            }
+        }
+    }
+
     private static void finishAfterShutdown(ServerPlatform server, boolean client) {
         cancelRestoreNotReady(server, client);
         boolean swapped = false;
@@ -633,7 +663,15 @@ public class BackupProcess {
             if (client && !later) {
                 SingleplayerRestoreFlow.swapFinished(swapped);
             }
+            AbstractBackupTask last = currentBackupTask;
+            if (last != null && last.server == server && !last.isRunning()) {
+                currentBackupTask = null;  // it would keep the closed world in memory
+            }
         }
+    }
+
+    private static String closing(ServerPlatform server) {
+        return DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient() ? "the world closing" : "the server stopping";
     }
 
     /**
@@ -648,7 +686,7 @@ public class BackupProcess {
         if (restore == null || !restore.isRunning()) {
             return;
         }
-        boolean cancelled = restore.helper.canceller.cancel(client ? "the world closing" : "the server stopping") == null;
+        boolean cancelled = restore.helper.canceller.cancelForClose(closing(server)) || restore.helper.canceller.closing();
         try {
             restore.join(TimeUnit.SECONDS.toMillis(30));
         } catch (InterruptedException e) {
@@ -789,6 +827,7 @@ public class BackupProcess {
      * has saved and closed its worlds (swapAtExit).
      */
     public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
+        onServerStopping(server);
         cancelRestoreNotReady(server, false);
         try {
             JsonObject state = readRestoreState(server);
@@ -896,6 +935,22 @@ public class BackupProcess {
             by = who;
             stop(current);
             return null;
+        }
+
+        private boolean closing;
+
+        /** Cancels because the world is closing; false if it was committed or cancelled before. */
+        synchronized boolean cancelForClose(String why) {
+            if (cancel(why) != null) {
+                return false;
+            }
+            closing = true;
+            return true;
+        }
+
+        /** Cancelled because the world closed. */
+        synchronized boolean closing() {
+            return closing;
         }
 
         /** The process the operation now waits for (stopped at once if it was cancelled). */
@@ -1297,12 +1352,18 @@ public class BackupProcess {
         String previousTempCopyPath = helper.tempCopyPath;
         String previousTempCopySessionPath = helper.tempCopySessionPath;
         Process previousProcess = helper.activeBackupProcess;
+        List<Path> previousExtraRoots = helper.extraWorldRoots;
+        String previousCarried = helper.carriedPath;
+        long previousCopyStart = helper.copyStartedAtMs;
 
         helper.liveWorldRoot = target.worldRoot;
         helper.backupWorldName = target.worldName;
         helper.tempCopyPath = null;
         helper.tempCopySessionPath = null;
         helper.startTime = System.currentTimeMillis();
+        helper.extraWorldRoots = Collections.emptyList();  // this world's copy is whole: nothing of the world before it
+        helper.carriedPath = null;
+        helper.copyStartedAtMs = 0L;
 
         try {
             if (!prepareTempWorldCopy(helper, target.worldRoot, target.worldName)) {
@@ -1336,6 +1397,9 @@ public class BackupProcess {
             helper.tempCopyPath = previousTempCopyPath;
             helper.tempCopySessionPath = previousTempCopySessionPath;
             helper.activeBackupProcess = previousProcess;
+            helper.extraWorldRoots = previousExtraRoots;
+            helper.carriedPath = previousCarried;
+            helper.copyStartedAtMs = previousCopyStart;
         }
     }
 
@@ -1580,8 +1644,13 @@ public class BackupProcess {
         command.add(new File(DragonBackupConfig.getTempCopyBase()).getAbsolutePath());
         command.add("--json");
 
-        String output = runStructuredMaintenanceCommand(command, 5L, "advance temp copy queue");
-        return TempCopyQueueSummary.fromJson(output);
+        try {
+            return TempCopyQueueSummary.fromJson(runStructuredMaintenanceCommand(command, 5L, "advance temp copy queue"));
+        } catch (IOException | RuntimeException e) {
+            // Tidying up is no reason not to back up or restore: the queue is tried again next time.
+            Log.warn("Old temp copies were not deleted this time: {}", e.getMessage());
+            return TempCopyQueueSummary.empty();
+        }
     }
 
     private static final String HELPER_PREFIX = "[restore-helper] ";
@@ -1895,6 +1964,18 @@ public class BackupProcess {
                 "Deferred restore cleanup is paused because ignored-path preservation failed: {}",
                 jsonString(state, "ignored_preserve_error")
             );
+            if (jsonString(state, "preserve_failure_told") == null) {
+                enqueueStartupNotification("The restore is done, but files it leaves alone (your ignore rules) could not all be moved back: "
+                    + jsonString(state, "ignored_preserve_error"));
+                Path old = pathFromJson(state, "rollback_world_path");
+                Path oldGame = pathFromJson(state, "rollback_environment_path");
+                Path kept = oldGame != null && Files.exists(oldGame) ? oldGame : old;
+                if (kept != null && Files.exists(kept)) {
+                    enqueueStartupNotification("They are in " + kept.toAbsolutePath() + ", which is kept until you delete it.");
+                }
+                state.addProperty("preserve_failure_told", Instant.now().toString());
+                writeRestoreState(server, state);
+            }
             return;
         }
         if (!"swapped".equals(status)) {
@@ -2450,14 +2531,23 @@ public class BackupProcess {
             enqueueStartupNotification("The previous live world copy was preserved at: " + rollbackWorldRoot.toAbsolutePath());
         }
 
-        enqueueStartupNotification("The failed restore session has been queued for deletion at the start of a future backup. Copy it somewhere safe first if you want to keep it.");
+        enqueueStartupNotification(session != null && holdsReplaced(session)
+            ? "It is kept, since it may be the only copy of what you had: delete " + session.toAbsolutePath() + " once you no longer need it."
+            : "The failed restore session has been queued for deletion at the start of a future backup. Copy it somewhere safe first if you want to keep it.");
     }
 
     private static void queueFailedDeferredRestore(ServerPlatform server, JsonObject state) throws IOException {
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
-        queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
+        if (restoreSessionRoot != null && holdsReplaced(restoreSessionRoot)) {
+            // What was moved aside could not be put back: never deleted unasked.
+            Files.write(restoreSessionRoot.resolve(KEPT_NOTE), ("A restore failed while it swapped folders, and what it had moved aside could not be put back."
+                + System.lineSeparator() + "It is in this folder (rollback). Dragon Backup leaves this folder alone: delete it once you no longer need it."
+                + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+        } else {
+            queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
+        }
         queueThroughLinkSessions(server, state, liveWorldRoot, "Deferred restore swap failed");
     }
 
@@ -2525,6 +2615,9 @@ public class BackupProcess {
         }
         for (Path base : bases) {
             for (Path session : staleRestoreDirectories(base, queued)) {
+                if (Files.exists(session.resolve(KEPT_NOTE))) {
+                    continue;
+                }
                 if (!holdsReplaced(session)) {
                     deleteRecursively(session);
                 } else if (!queueForDeletion(server, worldRoot, PRE_RESTORE_CATEGORY, session, "Left by an earlier restore", null)) {
@@ -2540,6 +2633,9 @@ public class BackupProcess {
             }
         }
     }
+
+    /** In a restore session only its owner deletes (queueFailedDeferredRestore). */
+    private static final String KEPT_NOTE = "KEPT-AFTER-A-FAILED-RESTORE.txt";
 
     /** Whether a restore session holds what its restore replaced (a world or region files moved aside). */
     static boolean holdsReplaced(Path session) {
@@ -3209,6 +3305,9 @@ public class BackupProcess {
                     return;
                 }
                 tracker.copying(false);
+                if (snapshotVersion == null) {
+                    helper.enableWorldSaving();  // the world stays as it is: what happens in it until the close is kept
+                }
 
                 Process preRestoreBackup = helper.spawnBackupProcess(
                     buildCurrentWorldPreRestoreBackupName(),
@@ -4551,6 +4650,7 @@ public class BackupProcess {
             try {
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
+                helper.tellSpaceWarnings(true);
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
                 if (backupProcess == null) {
                     helper.notifyOps("§cEnvironment backup failed: could not start backup process.");
@@ -4833,6 +4933,7 @@ public class BackupProcess {
                 if (!checkSpace()) {
                     return;
                 }
+                tellSpaceWarnings(false);
                 announceStart();
                 lag = LagMeter.begin(chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup");
 
@@ -4884,13 +4985,27 @@ public class BackupProcess {
                 notifyFailure("Backup error: " + e.getMessage());
             } finally {
                 if (canceller.cancelled() && !succeeded) {
-                    finishCancelled((chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup")
-                        + " cancelled by " + canceller.by() + ".");
+                    String message = (chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup")
+                        + " cancelled by " + canceller.by() + ".";
+                    finishCancelled(message);
+                    if (canceller.closing()) {
+                        enqueueStartupNotification(message);
+                    }
                 }
                 endMeasurements(succeeded);
                 activeBackupProcess = null;
                 running = false;
                 completed = true;
+            }
+        }
+
+        /** The space estimates for whoever asked for the backup: they walk the world, so never on the server thread. */
+        void tellSpaceWarnings(boolean environment) {
+            if (request == null || request.asked == null) {
+                return;
+            }
+            for (String warning : environment ? getEnvironmentBackupSpaceWarnings(server) : getBackupSpaceWarnings(server)) {
+                runServerTaskSafely(() -> request.asked.sendMessage("§e" + warning), "send a space warning");
             }
         }
 
@@ -4966,22 +5081,50 @@ public class BackupProcess {
         }
 
         private void enableWorldSaving() {
+            if (stopping.get() == server) {
+                SAVING_PAUSED.remove(this);
+                return;  // worldClosing resumed it, on the server thread
+            }
             CompletableFuture<Void> saveOn = new CompletableFuture<>();
-            server.execute(() -> {
-                try {
-                    server.resumeSaving();
-                    savePaused = false;
-                    Log.info("World saving resumed (save-on)");
-                } catch (Exception e) {
-                    Log.error("Error during save-on", e);
-                } finally {
-                    saveOn.complete(null);
-                }
-            });
             try {
+                server.execute(() -> {
+                    try {
+                        resumeSavingNow();
+                    } finally {
+                        saveOn.complete(null);
+                    }
+                });
                 saveOn.get(10, TimeUnit.SECONDS);
+            } catch (IllegalStateException e) {
+                Log.warn("World saving not resumed: {}", e.getMessage());  // the server has stopped
             } catch (Exception e) {
-                Log.error("Timeout waiting for save-on to complete", e);
+                if (stopping.get() != server) {
+                    Log.error("Timeout waiting for save-on to complete", e);
+                }
+            } finally {
+                SAVING_PAUSED.remove(this);
+            }
+        }
+
+        /** Server thread. */
+        private void resumeSavingNow() {
+            try {
+                server.resumeSaving();
+                savePaused = false;
+                Log.info("World saving resumed (save-on)");
+            } catch (Exception e) {
+                Log.error("Error during save-on", e);
+            }
+        }
+
+        /** Server thread, before the world's last save (onServerStopping). A restore ready to swap goes ahead. */
+        private void worldClosing() {
+            if (canceller.committed()) {
+                return;
+            }
+            canceller.cancelForClose(BackupProcess.closing(server));
+            if (savePaused) {
+                resumeSavingNow();
             }
         }
 
@@ -5006,15 +5149,14 @@ public class BackupProcess {
             }, "DragonBackup-CopyOutputReader");
             reader.setDaemon(true);
             reader.start();
-            boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
-            if (!finished) {
-                copyProcess.destroyForcibly();
-            }
-            if (finished && copyProcess.exitValue() == 0) {
+            // However long it takes: a large world on a slow disk is no failure, and a cancel, the
+            // space watch and the world closing all stop the process.
+            int exitCode = copyProcess.waitFor();
+            if (exitCode == 0) {
                 return true;
             }
             if (logFailure) {
-                Log.error("World copy failed (finished={}, exitCode={})", finished, finished ? copyProcess.exitValue() : "timeout");
+                Log.error("World copy failed (exit code {})", exitCode);
                 synchronized (copyOutput) {
                     if (copyOutput.length() > 0) {
                         Log.error("World copy output: {}", copyOutput.toString().trim());
@@ -5145,6 +5287,11 @@ public class BackupProcess {
                     return false;
                 }
                 if (!last) {
+                    if (plan != null) {
+                        for (List<Path> entries : plan.values()) {
+                            entries.removeIf(p -> !Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS));  // gone since: cp fails on it
+                        }
+                    }
                     Log.info("Fast world copy unavailable here, using a plain copy");
                 }
             }
@@ -5390,7 +5537,6 @@ public class BackupProcess {
                 backupWorldName = resolveWorldName(worldRoot);
 
                 waitForSaveFlushToSettle();
-                logWorldFlushDiagnostics("before-temp-copy", worldRoot);
 
                 File tempSessionDir = new File(
                     DragonBackupConfig.getTempCopyBase(),
@@ -5468,8 +5614,6 @@ public class BackupProcess {
                 }
                 Log.info("World copy took {} ms", (System.nanoTime() - copyStart) / 1_000_000);
 
-                logWorldFlushDiagnostics("temp-copy-ready", extraWorldRoots.isEmpty() ? tempCopyDir.toPath()
-                        : tempCopyDir.toPath().resolve(worldRoot.getFileName().toString()));
                 Log.info("Temp world copy created at: {}", tempCopyPath);
                 return true;
 
@@ -5912,6 +6056,9 @@ public class BackupProcess {
         }
 
         private void notifyFailure(String reason) {
+            if (canceller.closing()) {
+                return;  // told as cancelled (run)
+            }
             reason = withForceHint(reason);
             notifyOps("Backup failed: " + reason);
             Log.error("Backup failed: {}", reason);
@@ -6153,86 +6300,6 @@ public class BackupProcess {
                 || Files.isDirectory(candidate.resolve("DIM1"));
         }
 
-        private FileTime getLastModifiedSafe(Path path) {
-            try {
-                return Files.getLastModifiedTime(path);
-            } catch (Exception ignored) {
-                return FileTime.fromMillis(0L);
-            }
-        }
-
-        private String describePathState(Path path) {
-            if (path == null) {
-                return "<null>";
-            }
-
-            try {
-                if (!Files.exists(path)) {
-                    return path.toAbsolutePath() + " [missing]";
-                }
-
-                StringBuilder builder = new StringBuilder();
-                builder.append(path.toAbsolutePath());
-                builder.append(Files.isDirectory(path) ? " [dir" : " [file");
-                builder.append(", mtime=").append(getLastModifiedSafe(path).toMillis());
-                if (Files.isDirectory(path)) {
-                    try (java.util.stream.Stream<Path> children = Files.list(path)) {
-                        builder.append(", children=").append(children.count());
-                    }
-                } else {
-                    builder.append(", size=").append(Files.size(path));
-                }
-                builder.append(']');
-                return builder.toString();
-            } catch (Exception e) {
-                return path.toAbsolutePath() + " [error=" + e.getMessage() + "]";
-            }
-        }
-
-        private Path findNewestChild(Path directory, String suffix) {
-            if (directory == null || !Files.isDirectory(directory)) {
-                return null;
-            }
-
-            try (java.util.stream.Stream<Path> children = Files.list(directory)) {
-                return children
-                    .filter(Files::isRegularFile)
-                    .filter(path -> suffix == null || suffix.isEmpty() || path.getFileName().toString().endsWith(suffix))
-                    .max(Comparator.comparingLong(path -> getLastModifiedSafe(path).toMillis()))
-                    .orElse(null);
-            } catch (Exception ignored) {
-                return null;
-            }
-        }
-
-        private void logWorldFlushDiagnostics(String phase, Path worldRoot) {
-            if (worldRoot == null) {
-                return;
-            }
-
-            Path levelDat = worldRoot.resolve("level.dat");
-            Path levelDatOld = worldRoot.resolve("level.dat_old");
-            Path playerDataDir = worldRoot.resolve("playerdata");
-            Path regionDir = worldRoot.resolve("region");
-            Path netherRegionDir = worldRoot.resolve("DIM-1").resolve("region");
-            Path endRegionDir = worldRoot.resolve("DIM1").resolve("region");
-
-            Log.info(
-                "World flush diagnostics [{}]: level.dat={}, level.dat_old={}, playerdata={}, newest_player={}, region={}, newest_region={}, dim-1-region={}, newest_dim-1_region={}, dim1-region={}, newest_dim1_region={}",
-                phase,
-                describePathState(levelDat),
-                describePathState(levelDatOld),
-                describePathState(playerDataDir),
-                describePathState(findNewestChild(playerDataDir, ".dat")),
-                describePathState(regionDir),
-                describePathState(findNewestChild(regionDir, ".mca")),
-                describePathState(netherRegionDir),
-                describePathState(findNewestChild(netherRegionDir, ".mca")),
-                describePathState(endRegionDir),
-                describePathState(findNewestChild(endRegionDir, ".mca"))
-            );
-        }
-
         private Path resolveGameRoot() {
             return server.gameRoot().toAbsolutePath().normalize();
         }
@@ -6289,10 +6356,19 @@ public class BackupProcess {
             saveWrites = CompletableFuture.completedFuture(null);
             deferredSaveWaits = 0;
             CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
+            SAVING_PAUSED.add(this);  // before the check: a server stopping from here on finds it there
+            if (stopping.get() == server) {
+                SAVING_PAUSED.remove(this);
+                canceller.cancelForClose(BackupProcess.closing(server));
+                throw new IOException("the world is closing");
+            }
             server.execute(() -> {
                 try {
+                    if (stopping.get() == server) {
+                        throw new IOException("the world is closing");
+                    }
+                    savePaused = true;  // before the save: one that fails half way is resumed too
                     pauseWorldSaving();
-                    savePaused = true;
                     Log.info("World saving paused (save-off) for {}", purpose);
                     saveOff.complete(null);
                 } catch (Throwable e) {
@@ -6301,9 +6377,9 @@ public class BackupProcess {
                 }
             });
             try {
-                saveOff.get(SAVE_OFF_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                awaitUnlessClosing(saveOff);
                 long writeStart = System.nanoTime();
-                saveWrites.get(SAVE_OFF_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                awaitUnlessClosing(saveWrites);
                 if (deferredSaveWaits > 0) {
                     Log.info("Waited {} ms off the server thread for the save's writes ({} storage waits, without the disk flush)",
                         (System.nanoTime() - writeStart) / 1000000L, deferredSaveWaits);
@@ -6316,11 +6392,26 @@ public class BackupProcess {
             }
         }
 
+        /** Waits for the server thread or its storage threads, but not once the world closes: queued tasks never run then. */
+        private void awaitUnlessClosing(java.util.concurrent.Future<?> done) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(SAVE_OFF_TIMEOUT_MINUTES);
+            while (true) {
+                try {
+                    done.get(250L, TimeUnit.MILLISECONDS);
+                    return;
+                } catch (java.util.concurrent.TimeoutException e) {
+                    if (stopping.get() == server) {
+                        throw new IOException("the world is closing");
+                    }
+                    if (System.nanoTime() - deadline >= 0L) {
+                        throw e;
+                    }
+                }
+            }
+        }
+
         private void pauseWorldSaving() throws Exception {
-            Path worldRoot = resolveWorldRoot();
             long start = System.nanoTime();
-            logWorldFlushDiagnostics("before-save-off", worldRoot);
-            long flushStart = System.nanoTime();
             UnforcedSave.begin();
             try {
                 server.flushAndPauseSaving();
@@ -6328,10 +6419,7 @@ public class BackupProcess {
                 deferredSaveWaits = UnforcedSave.deferred();
                 saveWrites = UnforcedSave.end();
             }
-            long flushEnd = System.nanoTime();
-            logWorldFlushDiagnostics("after-save-off", worldRoot);
-            Log.info("World save took {} ms on the server thread (the game's flush {} ms)", (System.nanoTime() - start) / 1000000L,
-                (flushEnd - flushStart) / 1000000L);
+            Log.info("World save took {} ms on the server thread", (System.nanoTime() - start) / 1000000L);
         }
 
 

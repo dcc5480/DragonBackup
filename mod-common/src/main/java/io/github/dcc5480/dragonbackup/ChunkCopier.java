@@ -60,13 +60,35 @@ final class ChunkCopier {
                 if (bundle && folder.startsWith(name + "/")) {
                     folder = folder.substring(name.length() + 1);  // given with the world folder's name
                 }
-                if (Files.isDirectory(root.resolve(folder))) {
+                if (Files.isDirectory(inside(root, folder))) {
                     return new Location(root, folder, bundle ? name + "/" + folder : folder);
                 }
             }
         }
         throw new IOException("The world has no region folder for dimension " + dimension + " (looked for "
             + String.join(", ", candidates) + ")");
+    }
+
+    /**
+     * A region folder given as a path, in its world folder: never one outside it, nor the same
+     * one by its full path, which as a place in the copy would be the world's own files.
+     */
+    private static Path inside(Path root, String folder) throws IOException {
+        try {
+            Path given = java.nio.file.Paths.get(folder);
+            boolean plain = given.getRoot() == null && !folder.startsWith("/") && !folder.startsWith("\\");
+            for (Path part : given) {
+                plain &= !part.toString().equals("..");
+            }
+            Path resolved = plain ? root.resolve(given).normalize() : null;
+            if (resolved != null && resolved.startsWith(root.normalize()) && !resolved.equals(root.normalize())) {
+                return resolved;
+            }
+        } catch (java.nio.file.InvalidPathException e) {
+            // not a path here
+        }
+        throw new IOException("\"" + folder + "\" is not a region folder in the world: give a dimension's name (the_nether, mod:name),"
+            + " or a folder in the world such as DIM-1/region");
     }
 
     /** Same as the engine's ChunkRestorer.dimensionRegionFolders. */

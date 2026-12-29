@@ -43,7 +43,11 @@ public final class DragonBackupForge {
         ForgeServerEvents.register(
             ForgeCommands::register,
             server -> BackupProcess.onServerStarted(ForgeServerPlatform.of(server)),
-            server -> BackupProcess.onServerShutdownComplete(ForgeServerPlatform.of(server)));
+            server -> BackupProcess.onServerStopping(ForgeServerPlatform.of(server)),
+            server -> {
+                BackupProcess.onServerShutdownComplete(ForgeServerPlatform.of(server));
+                ForgeServerPlatform.forget();
+            });
         ForgeTicks.afterServerTick(() -> BackupScheduler.onServerTick(ForgeServerPlatform.of(ForgeServerEvents.currentServer())));
         BackupScheduler.setTickAvailable(true);
         if (ForgeServerPlatform.runningOnClient()) {

@@ -13,6 +13,11 @@ appears the first time the game or server starts with Dragon Backup installed, w
 setting at its default. Edit it with any text editor while the game or server is closed, or
 restart after editing. Relative paths in it are relative to the game or server folder.
 
+If the file cannot be read after an edit (a missing quote or comma, for example), Dragon Backup
+uses the default settings until the file is corrected and the game or server is restarted. It
+leaves the file as it is, does not move any backups, and says in the game log what is wrong
+with it.
+
 Some things are set with commands instead and kept elsewhere: a world's schedule
 (`/dragonbackup schedule`), quiet scheduled backups (`/dragonbackup quiet`), each player's
 progress bar (`/dragonbackup progress`) and permission levels (`/dragonbackup op`). What

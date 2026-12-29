@@ -34,4 +34,16 @@ class ServerTaskQueueTest {
         queue.runPending();
         assertEquals(2, ran.get());
     }
+
+    @Test
+    void aTaskThatFailsDoesNotTakeTheNextWithIt() {
+        ServerTaskQueue queue = new ServerTaskQueue();
+        AtomicInteger ran = new AtomicInteger();
+        queue.add(() -> {
+            throw new IllegalArgumentException("on purpose");
+        });
+        queue.add(ran::incrementAndGet);
+        queue.runPending();
+        assertEquals(1, ran.get());
+    }
 }

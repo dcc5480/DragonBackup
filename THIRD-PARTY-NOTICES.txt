@@ -45,6 +45,12 @@ xxHash (https://github.com/Cyan4973/xxHash)
     XXH32, XXH64 and XXH3 (64-bit) after the reference implementation, including its
     constants and XXH3's default secret.
 
+Gson (https://github.com/google/gson)
+    Copyright (C) 2008 Google Inc.
+    Apache License 2.0 (section A).
+    Only in the jar for Minecraft 1.5.2, which has no Gson of its own; its packages are
+    renamed.
+
 
 A. Apache License 2.0
 ---------------------

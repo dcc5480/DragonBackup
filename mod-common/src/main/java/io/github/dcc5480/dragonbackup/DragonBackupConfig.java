@@ -5,7 +5,6 @@ import com.google.gson.GsonBuilder;
 
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -370,17 +369,23 @@ public class DragonBackupConfig {
         configFilePath = configFile;
 
         if (Files.exists(configFile)) {
-            try (FileReader reader = new FileReader(configFile.toFile())) {
+            String problem;
+            try (java.io.Reader reader = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
                 instance = GSON.fromJson(reader, DragonBackupConfig.class);
-                if (instance == null) {
-                    instance = new DragonBackupConfig();
-                }
+                problem = instance == null ? "it is empty" : null;
+            } catch (IOException | RuntimeException e) {  // a mistake in a hand edit is a RuntimeException
+                problem = String.valueOf(e.getMessage());
+            }
+            if (problem == null) {
                 Log.info("Loaded DragonBackup config from: {}", configFile);
                 ensureDefaultPolicyFiles();
                 instance.save();
-            } catch (IOException e) {
-                Log.error("Failed to load DragonBackup config from {}: {}", configFile, e.getMessage());
+            } else {
+                // The defaults for now, and the file left as it is for its owner to mend: saved over,
+                // every setting would be lost, and a backupStore elsewhere would move back.
+                Log.error("Failed to load DragonBackup config from {}: {}", configFile, problem);
                 instance = new DragonBackupConfig();
+                instance.problem = problem;
                 ensureDefaultPolicyFiles();
             }
         } else {
@@ -397,10 +402,8 @@ public class DragonBackupConfig {
     private static void saveDefault(Path configFile) {
         try {
             Files.createDirectories(configFile.getParent());
-            try (FileWriter writer = new FileWriter(configFile.toFile())) {
-                GSON.toJson(instance, writer);
-                Log.info("Created default DragonBackup config at: {}", configFile);
-            }
+            BackupProcess.writeDurably(configFile, GSON.toJson(instance));
+            Log.info("Created default DragonBackup config at: {}", configFile);
             ensureDefaultPolicyFiles();
         } catch (IOException e) {
             Log.error("Failed to save default DragonBackup config: {}", e.getMessage());
@@ -461,6 +464,13 @@ public class DragonBackupConfig {
         return configFilePath;
     }
 
+    /** Why the config file could not be read (the defaults apply, and nothing is saved over it), or null. */
+    private transient String problem;
+
+    String problem() {
+        return problem;
+    }
+
     public synchronized void save() {
         Path configFile = configFilePath;
         if (configFile == null) {
@@ -468,10 +478,15 @@ public class DragonBackupConfig {
             configFilePath = configFile;
         }
 
+        if (problem != null) {
+            Log.warn("DragonBackup config not saved: {} could not be read ({}), and is kept as it is", configFile, problem);
+            return;
+        }
         try {
-            Files.createDirectories(configFile.getParent());
-            try (FileWriter writer = new FileWriter(configFile.toFile())) {
-                GSON.toJson(this, writer);
+            // Whole or not at all, and only if something changed: this runs at every start.
+            byte[] text = GSON.toJson(this).getBytes(StandardCharsets.UTF_8);
+            if (!Files.exists(configFile) || !java.util.Arrays.equals(text, Files.readAllBytes(configFile))) {
+                BackupProcess.writeDurably(configFile, new String(text, StandardCharsets.UTF_8));
             }
         } catch (IOException e) {
             Log.error("Failed to save DragonBackup config to {}: {}", configFile, e.getMessage());

@@ -49,8 +49,11 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
    version").
 2. **Copy the world** to `<tempCopyBase>/dragonbackup_<time>_<n>/<world>` (`tempCopyBase`
    defaults to `<backupStore>/.temp-copies`). On APFS, Btrfs and XFS the copy is a
-   copy-on-write clone, which is instant and takes no space.
-3. **Resume saving** (`save-on`). The game carries on while the copy is backed up.
+   copy-on-write clone, which is instant and takes no space. The copy may take as long as it
+   needs; a cancel, too little space or the world closing stops it.
+3. **Resume saving** (`save-on`). The game carries on while the copy is backed up. If an
+   administrator had turned saving off with `/save-off` before the backup, it is turned on for
+   the backup's save (Minecraft before 1.16 saves no chunks otherwise) and off again here.
 4. **Run `mod-backup`** on the copy (below) and wait for it.
 5. **Report** the result from the notification file: in chat (players with Dragon Backup
    level 0 or more, `notifyOpsOnly`) and in the game log.
@@ -220,7 +223,9 @@ A restore never replaces files the running game has open:
    (`dragonbackup/rules/backup.txt` and `restore.txt`, which the mods create in each world at
    server start) are read from the folder and come after them.
    Each moves whole and replaces the restored copy, if the snapshot had one; restored
-   copies of paths that persist but no longer exist are removed. Nothing is merged.
+   copies of paths that persist but no longer exist are removed. Nothing is merged. The
+   exception is a folder that is left out but holds something a `!` rule takes back: what the
+   rule takes back comes from the snapshot, and the rest of the folder moves piece by piece.
    So the restore need not write them: with `--swap-into LIVE --snapshot-kind K
    --backup-policy-file F --restore-policy-file F [--exclude-path REL ...]` (the rules the
    swap will use, and for an environment the paths it keeps as they are) `restore` leaves

@@ -4,8 +4,6 @@ import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +16,11 @@ final class DragonBackupWorldSettings {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "dragonbackup-worlds.json";
     private static DragonBackupWorldSettings instance;
+
+    /** Read from the file again at the next use. */
+    static synchronized void forget() {
+        instance = null;
+    }
     private static Path filePath;
 
     private Map<String, StoredWorldSettings> worlds = new LinkedHashMap<String, StoredWorldSettings>();
@@ -116,11 +119,23 @@ final class DragonBackupWorldSettings {
             filePath = legacyPath;
         }
         if (Files.exists(filePath)) {
-            try (FileReader reader = new FileReader(filePath.toFile())) {
+            String problem;
+            try (java.io.Reader reader = Files.newBufferedReader(filePath, java.nio.charset.StandardCharsets.UTF_8)) {
                 instance = GSON.fromJson(reader, DragonBackupWorldSettings.class);
-            } catch (IOException e) {
-                Log.error("Failed to load world settings from {}: {}", filePath, e.getMessage());
+                problem = instance == null ? "it is empty" : null;
+            } catch (IOException | RuntimeException e) {
+                problem = String.valueOf(e.getMessage());
+            }
+            if (problem != null) {
                 instance = new DragonBackupWorldSettings();
+                Path aside = filePath.resolveSibling(FILE_NAME + ".damaged");
+                Log.error("Failed to load world settings from {}: {}. Every world has the default schedule again; the file is kept as {}",
+                    filePath, problem, aside.getFileName());
+                try {
+                    Files.move(filePath, aside, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException e) {
+                    Log.warn("Could not rename {}: {}", filePath, e.getMessage());
+                }
             }
         } else {
             instance = new DragonBackupWorldSettings();
@@ -156,10 +171,7 @@ final class DragonBackupWorldSettings {
             if (filePath == null) {
                 filePath = DragonBackupConfig.getModDirectory().resolve(FILE_NAME);
             }
-            Files.createDirectories(filePath.getParent());
-            try (FileWriter writer = new FileWriter(filePath.toFile())) {
-                GSON.toJson(this, writer);
-            }
+            BackupProcess.writeDurably(filePath, GSON.toJson(this));  // whole or not at all
         } catch (IOException e) {
             Log.error("Failed to save world settings to {}: {}", filePath, e.getMessage());
         }

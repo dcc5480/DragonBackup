@@ -54,12 +54,17 @@ final class LegacyMod {
         BackupProcess.onServerStarted(ForgeServerPlatform.of(MinecraftServer.getServer()));
     }
 
+    static void serverStopping() {
+        BackupProcess.onServerStopping(ForgeServerPlatform.of(MinecraftServer.getServer()));  // before the worlds are saved
+    }
+
     static void serverStopped() {
         // After stopServer(): the worlds are saved and closed, so a prepared restore can be swapped in.
         ForgeServerPlatform platform = ForgeServerPlatform.of(MinecraftServer.getServer());
         if (platform != null) {
             platform.tasks.close();
             BackupProcess.onServerShutdownComplete(platform);
+            ForgeServerPlatform.forget();
         }
     }
 }

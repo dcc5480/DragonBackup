@@ -9,6 +9,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -43,8 +44,12 @@ public final class DragonBackupNeoForge {
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent event) -> NeoForgeCommands.register(event.getDispatcher()));
         NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) ->
             BackupProcess.onServerStarted(NeoForgeServerPlatform.of(event.getServer())));
-        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) ->
-            BackupProcess.onServerShutdownComplete(NeoForgeServerPlatform.of(event.getServer())));
+        NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) ->
+            BackupProcess.onServerStopping(NeoForgeServerPlatform.of(event.getServer())));
+        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
+            BackupProcess.onServerShutdownComplete(NeoForgeServerPlatform.of(event.getServer()));
+            NeoForgeServerPlatform.forget();
+        });
         NeoForgeTicks.afterServerTick(server -> BackupScheduler.onServerTick(NeoForgeServerPlatform.of(server)));
         BackupScheduler.setTickAvailable(true);
         if (NeoForgeServerPlatform.runningOnClient()) {

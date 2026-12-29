@@ -15,14 +15,14 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 /** {@link ServerPlatform} for Forge 1.5.2 and 1.6.4 (MCP names; the build reobfuscates). */
 final class ForgeServerPlatform implements ServerPlatform {
-    private static final Map<MinecraftServer, ForgeServerPlatform> INSTANCES =
-        Collections.synchronizedMap(new WeakHashMap<MinecraftServer, ForgeServerPlatform>());
+    /** The one running server's (a map keyed by server kept every world of the session in memory). */
+    private static ForgeServerPlatform current;
 
+    /** While a backup pauses saving: the worlds an admin had turned it off for already (/save-off), else null. */
+    private java.util.Set<WorldServer> savingOffBefore;
     private final MinecraftServer server;
     final ServerTaskQueue tasks = new ServerTaskQueue();
 
@@ -34,14 +34,17 @@ final class ForgeServerPlatform implements ServerPlatform {
         if (server == null) {
             return null;
         }
-        synchronized (INSTANCES) {
-            ForgeServerPlatform platform = INSTANCES.get(server);
-            if (platform == null) {
-                platform = new ForgeServerPlatform(server);
-                INSTANCES.put(server, platform);
+        synchronized (ForgeServerPlatform.class) {
+            if (current == null || current.server != server) {
+                current = new ForgeServerPlatform(server);
             }
-            return platform;
+            return current;
         }
+    }
+
+    /** The server has stopped: nothing here keeps it in memory. */
+    static synchronized void forget() {
+        current = null;
     }
 
     @Override
@@ -126,8 +129,26 @@ final class ForgeServerPlatform implements ServerPlatform {
         return players;
     }
 
+    /**
+     * Notes which worlds had saving off, and turns it on for the save: with /save-off in
+     * force, Minecraft before 1.16 saves no chunks at all, and the backup would hold old ones.
+     */
+    private void rememberSavingOff() {
+        if (savingOffBefore != null) {
+            return;  // paused already
+        }
+        savingOffBefore = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<WorldServer, Boolean>());
+        for (WorldServer world : server.worldServers) {
+            if (world != null && world.canNotSave) {
+                savingOffBefore.add(world);
+                world.canNotSave = false;
+            }
+        }
+    }
+
     @Override
     public void flushAndPauseSaving() throws Exception {
+        rememberSavingOff();
         if (server.getConfigurationManager() != null) {
             server.getConfigurationManager().saveAllPlayerData();
         }
@@ -148,11 +169,15 @@ final class ForgeServerPlatform implements ServerPlatform {
 
     @Override
     public void resumeSaving() {
+        if (savingOffBefore == null) {
+            return;  // not paused by a backup: an admin's /save-off stays as it is
+        }
         for (WorldServer world : server.worldServers) {
             if (world != null) {
-                world.canNotSave = false;
+                world.canNotSave = savingOffBefore.contains(world);
             }
         }
+        savingOffBefore = null;
     }
 
     @Override

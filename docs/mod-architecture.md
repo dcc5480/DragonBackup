@@ -106,8 +106,21 @@ The adapter also:
    `DragonBackupCommands.execute` (tab completion: `DragonBackupCommands.complete`);
 3. calls `BackupScheduler.onServerTick` every server tick (which also times the ticks for
    `LagMeter`'s line after each backup: [troubleshooting.md](troubleshooting.md#lag));
-4. calls `BackupProcess.onServerStarted` when a server has started, and
-   `BackupProcess.onServerShutdownComplete` once it has saved and closed its worlds.
+4. calls `BackupProcess.onServerStarted` when a server has started,
+   `BackupProcess.onServerStopping` on the server thread before it saves and closes its worlds,
+   and `BackupProcess.onServerShutdownComplete` once it has (Bukkit, which disables plugins
+   before that: `onDisabledBeforeWorldsSaved`, which does the first).
+
+**When a world closes during a backup.** Until its copy of the world is complete, a backup needs
+the world to stay as it is, and the last save as the world closes would change files under the
+copy. So `onServerStopping` cancels a backup that has saving paused, and resumes saving at once,
+on the server thread: tasks queued for that thread no longer run by then, and Minecraft before
+1.16 saves no chunks while saving is off, so the players' last changes would be lost. The log
+says so, and in singleplayer the player is told when a world next opens. A backup whose copy is
+complete is left to finish. A restore of only the game folder resumes saving as soon as its copy
+of the world is made, since that world stays. From then
+on `ServerPlatform.execute` refuses tasks (`IllegalStateException`), since a stopped server
+would run them on the caller's thread.
    Deferred restore swaps run there, and a restore still being prepared is cancelled there
    (`cancelRestoreNotReady`; Bukkit's `onDisable` does the same), as it could no longer
    close the world. The hook must fire after the worlds are closed: Fabric uses a mixin at
@@ -216,6 +229,7 @@ mod keeps everything slow off it. Each slow part is a thread of its own, named
 | `SpaceWatch` | Stops a world copy that would leave less free space than the reserve. |
 | `Cancel` | Gives a cancelled engine 10 s to end, then kills it. |
 | `AfterBackup` | `MirrorSyncs`: `recompress-jars`, then `mod-mirror`, one store pair at a time, at the lowest priority. |
+| `SpaceEstimate` | Estimates the space `/dragonbackup start all` may take, which reads every world's folder. |
 | `List`, `Info`, `Note`, `RestoreCheck`, `ChunkRestoreCheck`, `ConfirmWait`, `PruneAllTask`, `PruneTempcopiesTask` | Commands that run the engine (`list --json`, a dry run before a restore, ...) answer from a thread of their own, and post their answer back through the server thread. |
 | `StoreMove` | Moves the backups when `backupStore` changes; backups and restores wait for it. |
 | `RestoreLockout` | Disconnects players without a level every second during a restore. |
@@ -485,6 +499,13 @@ every later version. Differences from the mods:
   when first needed and closed with the region file (the log line counts both). Paper
   before 1.19.4 forces no region file on a save by default (its `flush-regions-on-save`
   option; seen on 1.16.5-1.18.2: wrapped files, no force called), so it is left as it is.
+- **Data files.** From 1.21.2, `save-all` without `flush` leaves writing the files in `data/`
+  (maps, the scoreboard, raids) to other threads. `DataWrites` finds the last such write by
+  type (Minecraft's `DimensionDataStorage` keeps it in its one `CompletableFuture`), and the
+  backup waits for it before it copies.
+- **World time.** Schedules count the ticks a world has run: `World.getGameTime` where the
+  server has it, else Minecraft's own `World.getTime`. Bukkit's `getFullTime` is the time of
+  day, which stands still with the game rule `doDaylightCycle` off and jumps with `/time set`.
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
   cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
   starts the engine's restore helper (`swapAtExit`) and, except on Windows, waits until it has

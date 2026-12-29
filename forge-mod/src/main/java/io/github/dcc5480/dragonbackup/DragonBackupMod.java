@@ -7,6 +7,7 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartedEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import cpw.mods.fml.common.event.FMLServerStoppedEvent;
+import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 import cpw.mods.fml.common.FMLCommonHandler;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -31,7 +32,8 @@ import net.minecraftforge.common.MinecraftForge;
     name       = "Dragon Backup",
     version    = ModVersion.VALUE,
     acceptedMinecraftVersions = "[1.7.10]",
-    dependencies = "required-after:Forge"
+    dependencies = "required-after:Forge",
+    acceptableRemoteVersions = "*"  // a server's players need not have the mod
 )
 public class DragonBackupMod {
 
@@ -178,12 +180,18 @@ public class DragonBackupMod {
     }
 
     @EventHandler
+    public void serverStopping(FMLServerStoppingEvent event) {
+        BackupProcess.onServerStopping(ForgeServerPlatform.of(net.minecraft.server.MinecraftServer.getServer()));  // before the worlds are saved
+    }
+
+    @EventHandler
     public void serverStopped(FMLServerStoppedEvent event) {
         // After stopServer(): the worlds are saved and closed, so a prepared restore can be swapped in.
         ForgeServerPlatform platform = ForgeServerPlatform.of(net.minecraft.server.MinecraftServer.getServer());
         if (platform != null) {
             platform.tasks.close();
             BackupProcess.onServerShutdownComplete(platform);
+            ForgeServerPlatform.forget();
         }
     }
 }

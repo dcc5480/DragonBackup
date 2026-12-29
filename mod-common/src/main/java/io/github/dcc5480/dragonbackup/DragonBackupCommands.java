@@ -59,11 +59,16 @@ public final class DragonBackupCommands {
         return DragonBackupPermissions.level(server, source) >= DragonBackupPermissions.INFO;
     }
 
+    /** /dragonbackup <command> help [page]: longer, "help" is the first word of a note (start help me find it). */
+    private static boolean asksForHelp(String[] args) {
+        return args.length >= 2 && args.length <= 3 && args[1].equalsIgnoreCase("help") && !args[0].equalsIgnoreCase("help");
+    }
+
     /** The Dragon Backup permission level a command needs (restore confirm checks the request's own level). */
     static int requiredLevel(String[] args) {
         String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
         String second = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "";
-        if (second.equals("help")) {
+        if (asksForHelp(args)) {
             return DragonBackupPermissions.INFO;
         }
         switch (sub) {
@@ -122,7 +127,7 @@ public final class DragonBackupCommands {
         }
         String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
         try {
-            if (args.length >= 2 && args.length <= 3 && args[1].equalsIgnoreCase("help") && !sub.equals("help")) {
+            if (asksForHelp(args)) {
                 // /dragonbackup <command> help [page]
                 return sendCommandHelp(server, source, sub, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
             }
@@ -514,10 +519,6 @@ public final class DragonBackupCommands {
             return 0;
         }
 
-        for (String warning : BackupProcess.getBackupSpaceWarnings(server)) {
-            source.sendMessage("§e" + warning);
-        }
-
         Log.info("Backup triggered by: {}", source.name());
 
         BackupProcess.startBackup(server, "Manual backup", request);
@@ -611,10 +612,22 @@ public final class DragonBackupCommands {
         if (now > startAllConfirmUntilMs) {
             startAllConfirmUntilMs = now + START_ALL_CONFIRM_WINDOW_MS;
             source.sendMessage("§6[DragonBackup] This will back up every valid world under saves/ once.");
-            for (String warning : BackupProcess.getAllWorldBackupSpaceWarnings(server)) {
-                source.sendMessage("§e" + warning);
-            }
             source.sendMessage("§6[DragonBackup] Run /dragonbackup start all again within 60s to proceed (/dragonbackup cancel: don't).");
+            // The estimates walk every world: not on the server thread, which would stand still.
+            Thread estimate = new Thread(() -> {
+                List<String> warnings = BackupProcess.getAllWorldBackupSpaceWarnings(server);
+                try {
+                    server.execute(() -> {
+                        for (String warning : warnings) {
+                            source.sendMessage("§e" + warning);
+                        }
+                    });
+                } catch (IllegalStateException e) {
+                    Log.info("The server stopped before the space estimate was done");
+                }
+            }, "DragonBackup-SpaceEstimate");
+            estimate.setDaemon(true);
+            estimate.start();
             return 1;
         }
 
@@ -648,10 +661,6 @@ public final class DragonBackupCommands {
         if (envIssue != null) {
             sendEnvironmentIssueMessages(source, envIssue);
             return 0;
-        }
-
-        for (String warning : BackupProcess.getEnvironmentBackupSpaceWarnings(server)) {
-            source.sendMessage("§e" + warning);
         }
 
         if (!BackupProcess.startEnvironmentBackup(server, "Manual environment backup", request)) {
@@ -1269,8 +1278,16 @@ public final class DragonBackupCommands {
     }
 
     private static int confirmRestore(ServerPlatform server, CommandSender source, int level) {
+        return confirmRestore(server, source, level, null);
+    }
 
+    /** confirmed: the request this confirm was given for, when it had to wait (null: the one there now). */
+    private static int confirmRestore(ServerPlatform server, CommandSender source, int level, PendingRestoreRequest confirmed) {
         PendingRestoreRequest request = pendingRestoreRequest;
+        if (confirmed != null && request != null && request != confirmed) {
+            source.sendMessage("§eAnother restore was asked for since the one you confirmed: confirm that one if you want it.");
+            return 0;
+        }
         if (request == null || System.currentTimeMillis() > request.expiresAtMs) {
             pendingRestoreRequest = null;
             source.sendMessage("§eNo pending restore confirmation is active. Run /dragonbackup restore <snapshot> first.");
@@ -1286,7 +1303,7 @@ public final class DragonBackupCommands {
                 } catch (InterruptedException e) {
                     return;
                 }
-                server.execute(() -> confirmRestore(server, source, level));
+                server.execute(() -> confirmRestore(server, source, level, waiting));
             }, "DragonBackup-ConfirmWait");
             wait.setDaemon(true);
             wait.start();

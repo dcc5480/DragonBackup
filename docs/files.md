@@ -15,7 +15,7 @@ a page of their own.
 <game folder>/
 ├── config/dragonbackup/                 Dragon Backup's own files
 │   ├── dragonbackup.json                settings
-│   ├── store-location.json              where the backups are now (written when backupStore changes)
+│   ├── store-location.json              where this game folder's backups are now
 │   ├── dragonbackup-worlds.json         each world's schedule, last backup and progress history
 │   ├── dragonbackup-players.json        each player's choices (whether they see the progress bar)
 │   ├── rules/
@@ -45,6 +45,8 @@ a page of their own.
 │   │       ├── rollback/                the world it replaced, until the second backup after it
 │   │       ├── rollback-chunks/         after a restore of only some chunks (`restore chunks`):
 │   │       │                            the files those chunks were in, as they were before it
+│   │       ├── KEPT-AFTER-A-FAILED-RESTORE.txt    only if a restore failed and could not put back what
+│   │       │                                it had moved: this folder stays until you delete it
 │   │       ├── dragonbackup-cli-<id>.jar    a server's: the engine copy that swaps the world in after
 │   │       │                                the server stops
 │   │       └── world-restore-helper.log     what that swap did
@@ -77,10 +79,10 @@ The same as singleplayer, with these differences:
 │   ├── rules/                           the four rule files
 │   └── cli/dragonbackup-cli-<id>.jar
 ├── world/, world_nether/, world_the_end/, <plugin worlds>/
-│                                        each its own world, with its own store
+│                                        one folder per dimension, backed up together
 ├── .dragonbackup-restore-sessions/      as for singleplayer, both of them
 └── dragon_backups/
-    ├── world/, world_nether/, ...       one store per world folder
+    ├── <main world>/                    the store of all the world folders
     ├── _environments/<server folder>/   the environment store
     ├── .temp-copies/                    as for singleplayer
     └── orphaned-data.json

@@ -170,6 +170,10 @@ class DragonBackupCommandsTest {
         assertEquals(1, DragonBackupCommands.execute(server, guest, new String[] {"start", "help"}));
         assertTrue(guest.messages.get(0).contains("/dragonbackup start"), guest.messages.toString());
         assertNull(BackupProcess.running());
+        // Longer, it is a note beginning with "help": a backup, which needs its level.
+        guest.messages.clear();
+        assertEquals(0, DragonBackupCommands.execute(server, guest, new String[] {"start", "help", "me", "now"}));
+        assertNull(BackupProcess.running());
         assertEquals(0, DragonBackupCommands.execute(server, guest, new String[] {"help", "nonsense"}));
         assertTrue(guest.last().contains("There is no /dragonbackup nonsense"), guest.last());
     }
@@ -178,12 +182,13 @@ class DragonBackupCommandsTest {
     void cancelDropsAStartAllWaitingForConfirmation() {
         FakeSender owner = FakeSender.console();
         assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"start", "all"}));
-        assertTrue(owner.last().contains("/dragonbackup cancel: don't"), owner.last());
+        // (The space estimates may come after it, from their own thread.)
+        assertEquals(1, owner.messages.stream().filter(m -> m.contains("/dragonbackup cancel: don't")).count(), owner.messages.toString());
         assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"cancel"}));
-        assertTrue(owner.last().contains("Cancelled the backup of every world"), owner.last());
+        assertTrue(owner.messages.stream().anyMatch(m -> m.contains("Cancelled the backup of every world")), owner.messages.toString());
         // The next start all asks again rather than starting.
         assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"start", "all"}));
-        assertTrue(owner.last().contains("again within 60s"), owner.last());
+        assertEquals(2, owner.messages.stream().filter(m -> m.contains("again within 60s")).count(), owner.messages.toString());
         assertNull(BackupProcess.running());
     }
 

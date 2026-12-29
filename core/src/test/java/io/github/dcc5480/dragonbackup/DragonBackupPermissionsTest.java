@@ -89,6 +89,16 @@ class DragonBackupPermissionsTest {
     }
 
     @Test
+    void anUnreadableOpsFileIsNotWrittenOver() throws Exception {
+        Path file = DragonBackupPermissions.opsFile(server);
+        Files.createDirectories(file.getParent());
+        Files.write(file, "[{".getBytes(StandardCharsets.UTF_8));
+        FakeSender player = server.join(FakeSender.player("Someone", 2));
+        assertEquals(0, DragonBackupCommands.execute(server, FakeSender.console(), new String[] {"op", player.name, "1"}));
+        assertEquals("[{", new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+    }
+
+    @Test
     void commandsNeedTheirLevel() {
         FakeSender helper = FakeSender.player("Helper", 3);  // level 2
         assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"restore", "5"}));

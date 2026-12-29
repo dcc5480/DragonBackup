@@ -178,7 +178,20 @@ final class BukkitServerPlatform implements ServerPlatform {
         }
     }
 
+    /** While a backup pauses saving: the worlds an admin had turned it off for already (/save-off), else null. */
+    private Set<World> savingOffBefore;
+
     private void saveAndPause() throws Exception {
+        if (savingOffBefore == null) {
+            // With /save-off in force, servers before 1.16 save no chunks at all, and the backup would hold old ones.
+            savingOffBefore = new LinkedHashSet<World>();
+            for (World world : Bukkit.getWorlds()) {
+                if (!world.isAutoSave()) {
+                    savingOffBefore.add(world);
+                    world.setAutoSave(true);
+                }
+            }
+        }
         Bukkit.savePlayers();
         Runnable storageWait = paperStorageWait();
         VanillaStorage vanilla = storageWait == null && UnforcedSave.deferring() ? VanillaStorage.find(Bukkit.getWorlds(), minorVersion()) : null;
@@ -230,6 +243,7 @@ final class BukkitServerPlatform implements ServerPlatform {
                     + " {} write(s) not waiting for the disk)", skipped, unsynced);
             }
         }
+        DataWrites.await(Bukkit.getWorlds());
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-off");
     }
 
@@ -314,13 +328,46 @@ final class BukkitServerPlatform implements ServerPlatform {
 
     @Override
     public void resumeSaving() {
+        if (savingOffBefore == null) {
+            return;  // not paused by a backup: an admin's /save-off stays as it is
+        }
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-on");
+        for (World world : savingOffBefore) {
+            world.setAutoSave(false);
+        }
+        savingOffBefore = null;
     }
 
     @Override
     public long worldTime() {
         List<World> worlds = Bukkit.getWorlds();
-        return worlds.isEmpty() ? -1L : worlds.get(0).getFullTime();
+        return worlds.isEmpty() ? -1L : gameTime(worlds.get(0));
+    }
+
+    private static Method gameTime;
+    private static boolean gameTimeOfHandle;
+
+    /**
+     * The ticks a world has run (World.getGameTime, in newer servers' API; Minecraft's own
+     * World.getTime before). Not Bukkit's getFullTime, which is the time of day: it stands
+     * still with doDaylightCycle off, and /time set moves it, and schedules with it.
+     */
+    private static long gameTime(World world) {
+        try {
+            if (gameTime == null) {
+                try {
+                    gameTime = World.class.getMethod("getGameTime");
+                } catch (NoSuchMethodException e) {
+                    Object handle = world.getClass().getMethod("getHandle").invoke(world);
+                    gameTime = handle.getClass().getMethod("getTime");
+                    gameTimeOfHandle = true;
+                }
+            }
+            Object on = gameTimeOfHandle ? world.getClass().getMethod("getHandle").invoke(world) : world;
+            return ((Number) gameTime.invoke(on)).longValue();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return world.getFullTime();
+        }
     }
 
     @Override

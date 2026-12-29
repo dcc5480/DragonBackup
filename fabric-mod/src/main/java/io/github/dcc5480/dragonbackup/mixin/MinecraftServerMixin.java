@@ -15,6 +15,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(MinecraftServer.class)
 public class MinecraftServerMixin {
+    /** Before the worlds are saved: a backup still copying them is stopped. */
+    @Inject(method = "shutdown", at = @At("HEAD"))
+    private void dragonbackupStopping(CallbackInfo info) {
+        FabricHooks.onServerStopping((MinecraftServer) (Object) this);
+    }
+
     @Inject(method = "shutdown", at = @At("TAIL"))
     private void dragonbackupShutdownComplete(CallbackInfo info) {
         FabricHooks.onServerShutdownComplete((MinecraftServer) (Object) this);

@@ -35,7 +35,6 @@ import java.util.Map;
 final class StoreMove {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static volatile Thread running;
-    private static volatile String movingTo;
 
     private StoreMove() {
     }
@@ -45,21 +44,25 @@ final class StoreMove {
         return t != null && t.isAlive();
     }
 
-    /** Where a running move goes, for status; null if none runs. */
-    static String destination() {
-        return isRunning() ? movingTo : null;
-    }
-
     /** When a world opens: records where the backups are, or starts moving them. */
     static synchronized void onServerStarted(ServerPlatform server, java.util.function.Consumer<String> notify) {
         if (isRunning()) {
             return;
         }
         DragonBackupConfig config = DragonBackupConfig.load();
+        if (config.problem() != null) {
+            return;  // its settings are not known, backupStore among them: the backups stay where they are
+        }
         Path to = config.getConfiguredStoreDir().toAbsolutePath().normalize();
         Path from = StoreLocation.inUse();
         Path game = StoreLocation.gameDirectory();
         try {
+            if (from != null && to.startsWith(game) && !from.startsWith(game) && !Files.isDirectory(from) && holdsAnything(to)) {
+                // Recorded on another computer, or before the game folder was moved: the backups are here.
+                Log.info("Using the backups in {}: {}, recorded before, is not there", to, from);
+                StoreLocation.record(to);
+                return;
+            }
             if (from != null && !from.equals(to) && !from.startsWith(game) && !Files.isDirectory(from)) {
                 // Its drive is not connected, say: nothing starts over in the new place meanwhile.
                 Log.warn("Moving the backups from {} to {} waits: {} is missing", from, to, from);
@@ -89,7 +92,6 @@ final class StoreMove {
             return;
         }
         final Path source = from;
-        movingTo = to.toString();
         Thread t = new Thread(() -> {
             try {
                 boolean copied = move(source, to);
@@ -157,10 +159,14 @@ final class StoreMove {
             }
             copied = true;
         }
-        Path queue = to.resolve("orphaned-data.json");
-        rewriteQueue(queue, from, to, copied ? from : null);
-        StoreLocation.record(to);
+        StoreLocation.record(to);  // first: they are there now, whatever fails after
         StoreLocation.claim(to);
+        try {
+            rewriteQueue(to.resolve("orphaned-data.json"), from, to, copied ? from : null);
+        } catch (IOException | RuntimeException e) {
+            Log.warn("The list of folders to delete was not brought up to date after the move{}: {}",
+                copied ? " (delete " + from + " yourself)" : "", e.getMessage());
+        }
         return copied;
     }
 

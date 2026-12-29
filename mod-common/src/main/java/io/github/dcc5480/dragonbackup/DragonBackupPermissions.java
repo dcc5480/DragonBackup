@@ -217,7 +217,11 @@ public final class DragonBackupPermissions {
     /** Sets a player's level in dragonbackup-ops.json (replacing their entry), or with null removes it. */
     static synchronized void set(ServerPlatform server, String uuid, String name, Integer level) throws IOException {
         List<Entry> updated = new ArrayList<Entry>();
-        for (Entry e : entries(server)) {
+        Entry[] entries = entries(server);
+        if (opsFileBroken) {
+            throw new IOException(OPS_FILE_NAME + " cannot be read, so nothing was changed in it: mend it, or delete it to start again");
+        }
+        for (Entry e : entries) {
             boolean same = uuid != null && e.uuid != null ? e.uuid.equalsIgnoreCase(uuid)
                 : e.name != null && e.name.equalsIgnoreCase(name);
             if (!same) {

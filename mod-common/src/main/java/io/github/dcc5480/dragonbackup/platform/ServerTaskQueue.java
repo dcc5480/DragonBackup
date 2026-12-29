@@ -34,7 +34,12 @@ public final class ServerTaskQueue {
             pending.clear();
         }
         for (Runnable task : tasks) {
-            task.run();
+            try {
+                task.run();
+            } catch (RuntimeException e) {
+                // One that fails must not take the tasks after it, or the server, with it.
+                io.github.dcc5480.dragonbackup.Log.error("A task on the server thread failed", e);
+            }
         }
     }
 

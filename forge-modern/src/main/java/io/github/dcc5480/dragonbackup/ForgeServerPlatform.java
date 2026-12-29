@@ -13,8 +13,6 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 /**
  * {@link ServerPlatform} for Forge 1.14.4+ (../forge-1165 builds this code for 1.14.4-1.16.5).
@@ -22,9 +20,11 @@ import java.util.WeakHashMap;
  * 1.15, ../forge-1165's compat-v115).
  */
 final class ForgeServerPlatform implements ServerPlatform {
-    private static final Map<MinecraftServer, ForgeServerPlatform> INSTANCES =
-        Collections.synchronizedMap(new WeakHashMap<MinecraftServer, ForgeServerPlatform>());
+    /** The one running server's (a map keyed by server kept every world of the session in memory). */
+    private static ForgeServerPlatform current;
 
+    /** While a backup pauses saving: the worlds an admin had turned it off for already (/save-off), else null. */
+    private java.util.Set<ServerLevel> savingOffBefore;
     private final MinecraftServer server;
 
     private ForgeServerPlatform(MinecraftServer server) {
@@ -35,14 +35,17 @@ final class ForgeServerPlatform implements ServerPlatform {
         if (server == null) {
             return null;
         }
-        synchronized (INSTANCES) {
-            ForgeServerPlatform platform = INSTANCES.get(server);
-            if (platform == null) {
-                platform = new ForgeServerPlatform(server);
-                INSTANCES.put(server, platform);
+        synchronized (ForgeServerPlatform.class) {
+            if (current == null || current.server != server) {
+                current = new ForgeServerPlatform(server);
             }
-            return platform;
+            return current;
         }
+    }
+
+    /** The server has stopped: nothing here keeps it in memory. */
+    static synchronized void forget() {
+        current = null;
     }
 
     MinecraftServer server() {
@@ -109,6 +112,10 @@ final class ForgeServerPlatform implements ServerPlatform {
 
     @Override
     public void execute(Runnable task) {
+        if (server.isStopped()) {
+            // The server would run it here and now, on this thread, while it saves its worlds on its own.
+            throw new IllegalStateException("The server has stopped");
+        }
         server.execute(task);
     }
 
@@ -121,9 +128,27 @@ final class ForgeServerPlatform implements ServerPlatform {
         return players;
     }
 
+    /**
+     * Notes which worlds had saving off, and turns it on for the save: with /save-off in
+     * force, Minecraft before 1.16 saves no chunks at all, and the backup would hold old ones.
+     */
+    private void rememberSavingOff() {
+        if (savingOffBefore != null) {
+            return;  // paused already
+        }
+        savingOffBefore = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ServerLevel, Boolean>());
+        for (ServerLevel world : server.getAllLevels()) {
+            if (world != null && world.noSave) {
+                savingOffBefore.add(world);
+                world.noSave = false;
+            }
+        }
+    }
+
     @Override
     public void flushAndPauseSaving() {
         // Equivalent to /save-all flush, then /save-off.
+        rememberSavingOff();
         server.getPlayerList().saveAll();
         boolean saved;
         // Vanilla's watchdog reads the next tick time: its name at run time on Forge 1.14-1.16
@@ -141,9 +166,13 @@ final class ForgeServerPlatform implements ServerPlatform {
 
     @Override
     public void resumeSaving() {
-        for (ServerLevel world : server.getAllLevels()) {
-            world.noSave = false;
+        if (savingOffBefore == null) {
+            return;  // not paused by a backup: an admin's /save-off stays as it is
         }
+        for (ServerLevel world : server.getAllLevels()) {
+            world.noSave = savingOffBefore.contains(world);
+        }
+        savingOffBefore = null;
     }
 
     @Override

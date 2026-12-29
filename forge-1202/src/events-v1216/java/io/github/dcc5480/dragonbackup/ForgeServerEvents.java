@@ -7,6 +7,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.server.ServerLifecycleHooks;
 
 /** Server lifecycle events for Forge 56+ (Minecraft 1.21.6+): each event has its own bus. */
@@ -15,9 +16,10 @@ final class ForgeServerEvents {
     }
 
     static void register(Consumer<CommandDispatcher<CommandSourceStack>> commands, Consumer<MinecraftServer> started,
-                         Consumer<MinecraftServer> stopped) {
+                         Consumer<MinecraftServer> stopping, Consumer<MinecraftServer> stopped) {
         RegisterCommandsEvent.BUS.addListener(event -> commands.accept(event.getDispatcher()));
         ServerStartedEvent.BUS.addListener(event -> started.accept(event.getServer()));
+        ServerStoppingEvent.BUS.addListener(event -> stopping.accept(event.getServer()));
         ServerStoppedEvent.BUS.addListener(event -> stopped.accept(event.getServer()));
     }
 

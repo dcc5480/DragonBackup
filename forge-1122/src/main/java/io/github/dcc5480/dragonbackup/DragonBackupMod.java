@@ -10,6 +10,7 @@ import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLServerStartedEvent;
 import net.minecraftforge.fml.common.event.FMLServerStartingEvent;
 import net.minecraftforge.fml.common.event.FMLServerStoppedEvent;
+import net.minecraftforge.fml.common.event.FMLServerStoppingEvent;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -182,6 +183,11 @@ public class DragonBackupMod {
     }
 
     @EventHandler
+    public void serverStopping(FMLServerStoppingEvent event) {
+        BackupProcess.onServerStopping(ForgeServerPlatform.of(server));  // before the worlds are saved
+    }
+
+    @EventHandler
     public void serverStopped(FMLServerStoppedEvent event) {
         // After stopServer(): the worlds are saved and closed, so a prepared restore can be swapped in.
         MinecraftServer stopped = FMLCommonHandler.instance().getMinecraftServerInstance();
@@ -190,6 +196,7 @@ public class DragonBackupMod {
         if (platform != null) {
             platform.tasks.close();
             BackupProcess.onServerShutdownComplete(platform);
+            ForgeServerPlatform.forget();
         }
     }
 }

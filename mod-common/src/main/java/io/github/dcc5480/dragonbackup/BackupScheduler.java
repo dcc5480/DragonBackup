@@ -39,10 +39,6 @@ public final class BackupScheduler {
         return previous;
     }
 
-    public static synchronized boolean clearSchedule() {
-        return clearSchedule(null);
-    }
-
     public static synchronized boolean clearSchedule(ServerPlatform server) {
         DragonBackupWorldSettings.ResolvedWorldSettings settings = DragonBackupWorldSettings.resolve(server);
         boolean wasEnabled = settings.schedulerEnabled;
@@ -58,6 +54,10 @@ public final class BackupScheduler {
     public static String describeSchedule(ServerPlatform server) {
         if (!tickAvailable) {
             return "§eScheduled backups are unavailable on this loader version.";
+        }
+
+        if (!DragonBackupConfig.isEnabled()) {
+            return "§eBackups are turned off (backupEnabled is false in Dragon Backup's settings), scheduled ones too.";
         }
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
@@ -90,7 +90,7 @@ public final class BackupScheduler {
         LagMeter.tick(server.isSingleplayer() && server.isClient());
         BackupProcess.onServerTick(server);
 
-        if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
+        if (!DragonBackupConfig.isEnabled() || !DragonBackupWorldSettings.areBackupsAllowed(server)) {
             return;
         }
 

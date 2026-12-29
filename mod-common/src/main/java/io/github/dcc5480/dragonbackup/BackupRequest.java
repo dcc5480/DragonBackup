@@ -17,6 +17,8 @@ final class BackupRequest {
     final String note;
     /** "/dragonbackup start force": backs up even if that leaves less than the usual space free. */
     boolean force;
+    /** Who asked in the game: told how much space the backup may take (null: nobody). */
+    CommandSender asked;
 
     private BackupRequest(String kind, String name, String uuid, String note) {
         this.kind = kind;
@@ -27,7 +29,9 @@ final class BackupRequest {
 
     static BackupRequest from(CommandSender sender, String note) {
         String kind = sender.isConsole() ? "console" : sender.isPlayer() ? "player" : "command";
-        return new BackupRequest(kind, sender.name(), sender.uuid(), note);
+        BackupRequest request = new BackupRequest(kind, sender.name(), sender.uuid(), note);
+        request.asked = sender;
+        return request;
     }
 
     static BackupRequest scheduled() {
