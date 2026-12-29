@@ -94,6 +94,8 @@ public final class BackupStore implements AutoCloseable {
     private PreparedStatement selectSameContent;
     private PreparedStatement selectSameAsTarget;
     private PreparedStatement selectRegionIndex;
+    private PreparedStatement selectChunkVersions;
+    private PreparedStatement selectChunkChain;
     private PreparedStatement insertTimestamps;
     private PreparedStatement selectTimestamps;
     private PreparedStatement insertVolatile;
@@ -141,8 +143,16 @@ public final class BackupStore implements AutoCloseable {
         boolean network = FileOps.onNetworkFilesystem(root);
         usualSync = network ? "FULL" : "NORMAL";
         st.execute(network ? "PRAGMA journal_mode=DELETE" : "PRAGMA journal_mode=WAL");
+        st.execute(SECURE_FAST);
         durableCommits(st);
     }
+
+    /**
+     * What SQLite moves between the pages it writes anyway is zeroed where it was. Otherwise
+     * bits of a chunk or file stay in the gaps of pages in use, where an edit that erases it
+     * (secureDelete) does not reach them unless the store is compacted.
+     */
+    private static final String SECURE_FAST = "PRAGMA secure_delete = FAST";
 
     /** synchronous between durable() calls: NORMAL, or FULL with the rollback journal (journal). */
     private String usualSync = "NORMAL";
@@ -200,13 +210,7 @@ public final class BackupStore implements AutoCloseable {
                 // log's files but cannot remove them as it closes (that takes a write lock), so
                 // a store read last that way (a verification of a private section, which no writer
                 // keeps open) was left with an empty store.db-wal and a store.db-shm.
-                boolean writable = Files.isWritable(this.root);
-                java.util.Properties props = new java.util.Properties();
-                if (!writable) {
-                    props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
-                }
-                String url = "jdbc:sqlite:file:" + db.toUri().getRawPath() + (writable ? "" : "?immutable=1");
-                conn = DriverManager.getConnection(url, props);
+                conn = openToRead(this.root, db);
                 try (Statement st = conn.createStatement()) {
                     st.execute("PRAGMA busy_timeout=60000");
                 }
@@ -293,6 +297,47 @@ public final class BackupStore implements AutoCloseable {
         return new BackupStore(root, true, true);
     }
 
+    private static Connection openToRead(Path root, Path db) throws SQLException {
+        if (Files.isWritable(root)) {
+            return DriverManager.getConnection("jdbc:sqlite:" + fileUri(db));
+        }
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
+        Path wal = db.resolveSibling(DB_FILENAME + "-wal");
+        boolean log;
+        try {
+            log = Files.exists(wal) && Files.size(wal) > 0;
+        } catch (IOException e) {
+            log = false;
+        }
+        if (log) {
+            // Commits not in the database yet (a server on another account has it open, or was
+            // killed): immutable would leave them out. Read with the log if its shared memory
+            // file is there to read; if not, without it, saying so.
+            Connection c = null;
+            try {
+                c = DriverManager.getConnection("jdbc:sqlite:" + fileUri(db), props);
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT count(*) FROM store_meta")) {
+                    rs.next();
+                }
+                return c;
+            } catch (SQLException e) {
+                if (c != null) {
+                    c.close();
+                }
+                Log.warning("The store's newest changes may be missing from what is read: they are in " + wal
+                        + ", which this account cannot use (" + e.getMessage() + ")");
+            }
+        }
+        return DriverManager.getConnection("jdbc:sqlite:" + fileUri(db) + "?immutable=1", props);
+    }
+
+    /** A database's file: URI as SQLite reads it, a Windows share's server kept (file:////server/share/...). */
+    static String fileUri(Path db) {
+        java.net.URI uri = db.toUri();
+        return "file:" + (uri.getRawAuthority() == null ? "" : "////" + uri.getRawAuthority()) + uri.getRawPath();
+    }
+
     private void createSchema() throws SQLException {
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS regions (region_id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL)");
@@ -352,7 +397,14 @@ public final class BackupStore implements AutoCloseable {
             }
             if (!PrivateData.isPrivateStore(root)) {
                 // A private section takes its store's (PrivateData.open).
-                st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('store_id', '" + java.util.UUID.randomUUID() + "')");
+                // Looked for first: writing it waits for whoever is writing to the store.
+                boolean known;
+                try (ResultSet rs = st.executeQuery("SELECT 1 FROM store_meta WHERE key = 'store_id'")) {
+                    known = rs.next();
+                }
+                if (!known) {
+                    st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('store_id', '" + java.util.UUID.randomUUID() + "')");
+                }
             }
         }
     }
@@ -483,6 +535,15 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** Reads the region table afresh: what was known of it may be undone, or changed by another process. */
+    private void reloadRegions() throws SQLException {
+        synchronized (regionIds) {
+            regionIds.clear();
+            regionPaths.clear();
+        }
+        loadRegions();
+    }
+
     private void loadRegions() throws SQLException {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT region_id, path FROM regions")) {
@@ -494,15 +555,6 @@ public final class BackupStore implements AutoCloseable {
             if (!readOnly) {
                 throw e;
             }
-        }
-    }
-
-    /** Reloads the region table (after another connection added regions). */
-    public void refreshRegions() {
-        try {
-            loadRegions();
-        } catch (SQLException e) {
-            throw new StoreException("Cannot read regions", e);
         }
     }
 
@@ -587,6 +639,7 @@ public final class BackupStore implements AutoCloseable {
                 st.execute("PRAGMA query_only=0");
             }
             try {
+                st.execute(SECURE_FAST);  // the copy is written as this connection writes
                 st.execute("VACUUM INTO '" + target.toString().replace("'", "''") + "'");
             } finally {
                 if (strictlyReadOnly) {
@@ -608,9 +661,10 @@ public final class BackupStore implements AutoCloseable {
     private boolean changeMarked;
 
     /**
-     * Records a new MirrorSync.CHANGE_KEY before the first row this store object deletes or
-     * changes in place, in the same transaction: a mirror then compares every row at its next
-     * sync instead of copying only the rows added since.
+     * Records a new MirrorSync.CHANGE_KEY before the first row a transaction deletes or changes
+     * in place, in that transaction: a mirror then compares every row at its next sync instead
+     * of copying only the rows added since. One for each transaction, as a sync may read the
+     * store between two of them.
      */
     private void markChanged() {
         if (changeMarked || readOnly) {
@@ -620,7 +674,7 @@ public final class BackupStore implements AutoCloseable {
             ps.setString(1, MirrorSync.CHANGE_KEY);
             ps.setString(2, java.util.UUID.randomUUID().toString());
             ps.executeUpdate();
-            afterWrite();
+            pendingWrites++;  // not afterWrite: committed with the change it goes before
         } catch (SQLException e) {
             throw new StoreException("Could not record a change", e);
         }
@@ -630,7 +684,7 @@ public final class BackupStore implements AutoCloseable {
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM store_meta WHERE key = ?")) {
                 ps.setString(1, MirrorSync.STATE_KEY);
                 ps.executeUpdate();
-                afterWrite();
+                pendingWrites++;
             } catch (SQLException e) {
                 throw new StoreException("Could not record a change", e);
             }
@@ -645,6 +699,7 @@ public final class BackupStore implements AutoCloseable {
         if (++pendingWrites >= COMMIT_BATCH && !holdCommits) {
             conn.commit();
             pendingWrites = 0;
+            changeMarked = false;
         }
     }
 
@@ -653,11 +708,13 @@ public final class BackupStore implements AutoCloseable {
             if (pendingWrites > 0) {
                 conn.commit();
                 pendingWrites = 0;
+                changeMarked = false;
             }
         } catch (SQLException e) {
             if (String.valueOf(e.getMessage()).contains("no transaction is active")) {
                 // SQLite rolled the writes back itself when one failed (a full disk): nothing to commit.
                 pendingWrites = 0;
+                changeMarked = false;
                 return;
             }
             throw new StoreException("Commit failed", e);
@@ -847,6 +904,87 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** One stored version of a chunk, or null. */
+    public VersionInfo chunkInfo(String region, int cx, int cz, int version) {
+        List<VersionInfo> found = chunkVersions(region, cx, cz, version, version);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    /** Every stored version of a chunk, ascending. */
+    public List<VersionInfo> chunkVersions(String region, int cx, int cz) {
+        return chunkVersions(region, cx, cz, Integer.MIN_VALUE, Integer.MAX_VALUE);
+    }
+
+    private List<VersionInfo> chunkVersions(String region, int cx, int cz, int from, int to) {
+        List<VersionInfo> out = new ArrayList<>();
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return out;
+            }
+            if (selectChunkVersions == null) {
+                selectChunkVersions = conn.prepareStatement("SELECT version, is_diff, content_hash, blob_hash, compression FROM chunks "
+                        + "WHERE region_id = ? AND cx = ? AND cz = ? AND version BETWEEN ? AND ? ORDER BY version");
+            }
+            selectChunkVersions.setInt(1, id);
+            selectChunkVersions.setInt(2, cx);
+            selectChunkVersions.setInt(3, cz);
+            selectChunkVersions.setInt(4, from);
+            selectChunkVersions.setInt(5, to);
+            try (ResultSet rs = selectChunkVersions.executeQuery()) {
+                while (rs.next()) {
+                    VersionInfo info = new VersionInfo(rs.getInt(1), rs.getInt(2) != 0, rs.getBytes(3), rs.getBytes(4));
+                    int compression = rs.getInt(5);
+                    info.compression = rs.wasNull() ? null : compression;
+                    out.add(info);
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read chunk versions " + region, e);
+        }
+    }
+
+    /**
+     * A chunk's versions up to one (inclusive) from its last full version on, ascending, without
+     * their hashes: what a new diff's base is chosen from (Chains.jumpBase). Read newest first
+     * and no further back, so it takes no longer however many versions came before.
+     */
+    public List<VersionInfo> chunkVersionsSinceFull(String region, int cx, int cz, int upTo) {
+        List<VersionInfo> out = new ArrayList<>();
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return out;
+            }
+            if (selectChunkChain == null) {
+                selectChunkChain = conn.prepareStatement("SELECT version, is_diff FROM chunks "
+                        + "WHERE region_id = ? AND cx = ? AND cz = ? AND version <= ? ORDER BY version DESC");
+            }
+            selectChunkChain.setInt(1, id);
+            selectChunkChain.setInt(2, cx);
+            selectChunkChain.setInt(3, cz);
+            selectChunkChain.setInt(4, upTo);
+            try (ResultSet rs = selectChunkChain.executeQuery()) {
+                boolean full = false;
+                while (!full && rs.next()) {
+                    full = rs.getInt(2) == 0;
+                    out.add(new VersionInfo(rs.getInt(1), !full, null, null));
+                }
+            }
+            Collections.reverse(out);
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read chunk versions " + region, e);
+        }
+    }
+
+    /** The version of a chunk stored before this one, or null. */
+    public Integer previousChunkVersion(String region, int cx, int cz, int version) {
+        List<VersionInfo> before = chunkVersionsSinceFull(region, cx, cz, version - 1);
+        return before.isEmpty() ? null : before.get(before.size() - 1).version;
+    }
+
     /** Every region the store has chunks of. */
     public List<String> regionPathList() {
         synchronized (regionIds) {
@@ -888,11 +1026,8 @@ public final class BackupStore implements AutoCloseable {
         try {
             conn.rollback();
             pendingWrites = 0;
-            synchronized (regionIds) {
-                regionIds.clear();
-                regionPaths.clear();
-            }
-            loadRegions();
+            changeMarked = false;
+            reloadRegions();
         } catch (SQLException e) {
             throw new StoreException("Cannot undo what was written", e);
         }
@@ -980,8 +1115,44 @@ public final class BackupStore implements AutoCloseable {
      * wait it blocks until the lock is free; without, it returns null if the lock is held.
      */
     public java.io.Closeable writeLock(boolean wait) throws IOException {
-        return writeLock(root, wait);
+        java.io.Closeable lock = writeLock(root, wait);
+        if (lock != null && !readOnly) {
+            try {
+                openAfresh();
+            } catch (IOException | RuntimeException e) {
+                lock.close();
+                throw e;
+            }
+        }
+        return lock;
     }
+
+    /**
+     * Opens the database again, its write lock just taken: whoever held it since this store was
+     * opened may have put a compacted database in its place (what this connection wrote would
+     * go to the file deleted), and added or removed regions.
+     */
+    private void openAfresh() throws IOException {
+        flush();
+        forgetStatements();
+        Path db = root.resolve(DB_FILENAME);
+        try {
+            conn.close();
+            if (!Files.exists(db)) {
+                throw new IOException("The store's database is gone: " + db);
+            }
+            reopen(db);
+            if (erasing) {
+                secureDelete();
+            }
+            reloadRegions();
+        } catch (SQLException e) {
+            throw new IOException("Cannot open store database " + db + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** secureDelete was called: again for a connection opened anew. */
+    private boolean erasing;
 
     /** The write lock of the store in root, taken without opening its database (as recovery does). */
     public static java.io.Closeable writeLock(Path root, boolean wait) throws IOException {
@@ -1083,6 +1254,7 @@ public final class BackupStore implements AutoCloseable {
     public void secureDelete() {
         try (Statement st = conn.createStatement()) {
             st.execute("PRAGMA secure_delete = ON");
+            erasing = true;
         } catch (SQLException e) {
             throw new StoreException("Cannot turn on secure_delete", e);
         }
@@ -1286,6 +1458,8 @@ public final class BackupStore implements AutoCloseable {
                 try {
                     conn.rollback();
                     pendingWrites = 0;
+                    changeMarked = false;
+                    reloadRegions();
                 } catch (SQLException ignored) {
                     // the connection reports the original failure
                 }
@@ -1607,8 +1781,7 @@ public final class BackupStore implements AutoCloseable {
         Path tmp = root.resolve(DB_FILENAME + ".compacting");
         try {
             Files.deleteIfExists(tmp);
-            markChanged();  // VACUUM may number the rows anew: a mirror compares them all next time
-            flush();
+            boolean mirror = meta(MirrorSync.OF_KEY) != null;
             forgetStatements();  // VACUUM refuses to run while a prepared statement is active
             conn.setAutoCommit(true);
             Thread watcher = written == null ? null : new Thread(() -> {
@@ -1638,6 +1811,16 @@ public final class BackupStore implements AutoCloseable {
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
+                }
+            }
+            // VACUUM may number the rows anew: a mirror compares them all next time. Marked in the
+            // new file, so a sync that reads the store before the swap cannot take the mark for
+            // one it has seen (and a mirror compacted itself is compared whole, as in markChanged).
+            try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + tmp); Statement st = c.createStatement()) {
+                st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('" + MirrorSync.CHANGE_KEY + "', '"
+                        + java.util.UUID.randomUUID() + "')");
+                if (mirror) {
+                    st.execute("DELETE FROM store_meta WHERE key = '" + MirrorSync.STATE_KEY + "'");
                 }
             }
             conn.close();

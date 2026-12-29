@@ -74,6 +74,7 @@ size of what it backed up and, for a chunk range backup, its chunks.
 `info` prints everything recorded about one snapshot: when and from where it was made, the
 Minecraft and mod versions, statistics, the rules used and the linked environment snapshot.
 `note` sets a snapshot's note, replacing any it had; without text it removes the note.
+It is refused while a backup or an edit is writing to the store.
 `stats` shows the number of snapshots and stored versions, the size of the database and its
 logs, and about how much the stored versions would take without diffs.
 
@@ -88,7 +89,9 @@ dragonbackup --store backups/survival validate latest /srv/survival/world   # th
 Every backup the mods make is already checked against the world when it is made. `verify
 --deep` checks the store on its own, for example after copying it to another drive or after
 a disk error. `validate` compares a snapshot with a world folder, as the mods do after each
-backup; `--full-validate` also rebuilds what the snapshot took over from earlier ones.
+backup; `--full-validate` also rebuilds what the snapshot took over from earlier ones. Any
+difference makes it say `INVALID` and exit with status 1, also a file of the snapshot that the
+world no longer has.
 [Validation](validation.md) explains what each check covers. Both exit with status 1 and list
 what is wrong when a check fails.
 
@@ -523,6 +526,10 @@ rest as it is now. Stop the server (or close the world) first.
 - The region files it changes are copied to `world.chunk-restore-backup-<time>/` first, and
   `--dry-run` only reports what would change.
 - A dimension the rules made private is restored from the store's private section.
+- If the snapshot holds one of the region files as a damaged file (Minecraft or the computer
+  stopped while it was being written), single chunks cannot be taken from it, and the command
+  stops before it changes anything. `restore-files` restores that region file whole.
+- If a step fails part way, the region files already written are put back as they were.
 
 It refuses chunks saved by a newer Minecraft version than the world's, which the game cannot
 read, and on Forge 1.7.10 chunks whose block ids mean other blocks in the world. It then exits
@@ -621,6 +628,8 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
     through the system's `tar` or 7-Zip);
   - `http(s)` links to either;
   - `--sources-file` lists one per line (`#` starts a comment).
+  - Hard links in a tar archive are imported as the files they name. Symbolic links in it are
+    left out, with a warning.
 - **Finding the world:** the world is the shallowest folder holding `level.dat` (or only
   `level.dat_old`, as a copy made while the game was writing `level.dat` again has). If
   several are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world
@@ -684,8 +693,11 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
   - At the end, `verify all --deep` checks the whole store (and the environment store).
   - The first failure stops the import with exit status 1, and a failed download is kept.
   - Sources that cannot be read, such as an empty file, are listed with the reason before
-    anything is imported (with `--sort given`, when their turn comes). `--skip-unreadable`
-    imports the rest instead and lists them as warnings and in the report (`"skipped"`).
+    anything is imported (with `--sort given`, when their turn comes). So are archives that
+    hold no world (no `level.dat` or `level.dat_old`) or a file name this system does not
+    allow. `--skip-unreadable-sources` leaves such sources out whole, imports the others, and
+    lists what it left out as warnings and in the report (`"skipped"`). An import that is left
+    with nothing to import fails.
     When only one source of a world and environment pair cannot be read, the other is still
     imported on its own.
 - **Cut-off zips:** a zip copied while it was still being written ends early. Everything in
@@ -709,6 +721,9 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
   - Local sources are only read.
   - Downloads and extracted copies go to `--temp-base` (by default `.<store name>-import`
     next to the store) and are deleted once their snapshot is valid.
+  - An import keeps at least 1 GB free on the disks it writes to (on the store's disk a tenth of
+    the source being imported, if that is more), and stops before less is left. `--keep-free`
+    sets another amount (`0`: none). After making room, run the same command again to continue.
 - **Resuming:** running the same command again skips sources already imported, so an
   interrupted import continues where it stopped.
 - **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored paths,

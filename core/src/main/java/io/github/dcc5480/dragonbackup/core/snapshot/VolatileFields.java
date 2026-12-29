@@ -91,31 +91,43 @@ public final class VolatileFields {
         return v;
     }
 
-    /** Position after a payload of the given tag type. */
-    private static int skip(byte[] b, int pos, int tag) {
+    /** pos + n items of size bytes; IllegalArgumentException if that is past the end (a length no data backs). */
+    private static int past(byte[] b, int pos, int n, int size) {
+        long to = pos + (long) Math.max(0, n) * size;
+        if (to > b.length) {
+            throw new IllegalArgumentException("NBT data ends early");
+        }
+        return (int) to;
+    }
+
+    /** Position after a payload of the given tag type, inside depth compounds and lists. */
+    private static int skip(byte[] b, int pos, int tag, int depth) {
         int size = fixedSize(tag);
         if (size >= 0) {
             return pos + size;
         }
+        if (depth > io.github.dcc5480.dragonbackup.core.nbt.Nbt.MAX_DEPTH) {
+            throw new IllegalArgumentException("NBT nested too deep");
+        }
         switch (tag) {
             case 7:
-                return pos + 4 + Math.max(0, i32(b, pos));
+                return past(b, pos + 4, i32(b, pos), 1);
             case 8:
                 return pos + 2 + u16(b, pos);
             case 11:
-                return pos + 4 + 4 * Math.max(0, i32(b, pos));
+                return past(b, pos + 4, i32(b, pos), 4);
             case 12:
-                return pos + 4 + 8 * Math.max(0, i32(b, pos));
+                return past(b, pos + 4, i32(b, pos), 8);
             case 9: {
                 int item = b[pos] & 0xFF;
                 int count = Math.max(0, i32(b, pos + 1));
                 pos += 5;
                 int itemSize = fixedSize(item);
                 if (itemSize >= 0) {
-                    return pos + itemSize * count;
+                    return past(b, pos, count, itemSize);
                 }
                 for (int i = 0; i < count; i++) {
-                    pos = skip(b, pos, item);
+                    pos = skip(b, pos, item, depth + 1);
                 }
                 return pos;
             }
@@ -126,7 +138,7 @@ public final class VolatileFields {
                         return pos + 1;
                     }
                     pos += 3 + u16(b, pos + 1);
-                    pos = skip(b, pos, item);
+                    pos = skip(b, pos, item, depth + 1);
                 }
             default:
                 throw new IllegalArgumentException("Unknown NBT tag type " + tag);
@@ -167,7 +179,7 @@ public final class VolatileFields {
             } else if (tag == 10 && wantLevel && level < 0 && nameIs(b, name, nameLen, LEVEL_NAME)) {
                 level = pos;
             }
-            pos = skip(b, pos, tag);
+            pos = skip(b, pos, tag, 1);
         }
     }
 
@@ -415,7 +427,7 @@ public final class VolatileFields {
             }
             Integer base = diff.baseVersion();
             if (base == null) {
-                base = previousVersion(store, region, x, z, current);
+                base = store.previousChunkVersion(region, x, z, current);
             }
             if (base == null) {
                 return null;
@@ -432,15 +444,5 @@ public final class VolatileFields {
             }
         }
         return out;
-    }
-
-    private static Integer previousVersion(BackupStore store, String region, int x, int z, int version) {
-        Integer best = null;
-        for (BackupStore.VersionInfo info : store.regionIndex(region).getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
-            if (info.version < version && (best == null || info.version > best)) {
-                best = info.version;
-            }
-        }
-        return best;
     }
 }

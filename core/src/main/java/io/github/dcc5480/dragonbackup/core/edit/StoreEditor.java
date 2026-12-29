@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.edit;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
+import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 
 import java.io.Closeable;
@@ -89,7 +90,7 @@ public final class StoreEditor {
     String action = "removed";
     final Map<String, Object> noteDetails = new LinkedHashMap<>();
 
-    /** Removes the paths from the chosen snapshots, in the store and in its private section (same numbers). */
+    /** Removes the paths from the chosen snapshots, in the store and in its private section (in those they name there). */
     public Result remove(boolean dryRun) throws IOException {
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
@@ -128,9 +129,12 @@ public final class StoreEditor {
         Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {
             try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store)) {
-                Result r = new StoreEditor(priv, patternList, selected, note, compact).remove(dryRun);
+                TreeMap<Integer, Set<Integer>> parts = privateParts(priv, dryRun, result.warnings);
+                Result r = new StoreEditor(priv, patternList, parts.keySet(), note, compact).remove(dryRun);
                 for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
-                    result.removed.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).addAll(e.getValue());
+                    for (int v : parts.get(e.getKey())) {
+                        result.removed.computeIfAbsent(v, k -> new ArrayList<>()).addAll(e.getValue());
+                    }
                 }
                 result.collected.add(r.collected);
                 result.payloadsWritten += r.payloadsWritten;
@@ -145,6 +149,65 @@ public final class StoreEditor {
             UnfinishedEdit.end(store);
         }
         return result;
+    }
+
+    /**
+     * The private snapshots to remove the paths from, each with the chosen snapshots that name
+     * it. A chunk range backup names an earlier snapshot's: where a chosen snapshot shares one
+     * with a snapshot not chosen, whichever of them it is not the own one of gets a copy first
+     * (as SectionMover makes one), so the paths go from the chosen only.
+     */
+    private TreeMap<Integer, Set<Integer>> privateParts(BackupStore priv, boolean dryRun, List<String> warnings) throws IOException {
+        TreeMap<Integer, Set<Integer>> naming = new TreeMap<>();
+        for (int v : store.manifestFiles().keySet()) {
+            Object meta = Manifests.loadMain(store, v).get("metadata");
+            Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+            if (named instanceof Number && priv.manifestPath(((Number) named).intValue()) != null) {
+                naming.computeIfAbsent(((Number) named).intValue(), k -> new TreeSet<>()).add(v);
+            }
+        }
+        TreeMap<Integer, Set<Integer>> parts = new TreeMap<>();
+        for (Map.Entry<Integer, Set<Integer>> e : naming.entrySet()) {
+            int part = e.getKey();
+            Set<Integer> chosen = new TreeSet<>(e.getValue());
+            chosen.retainAll(selected);
+            Set<Integer> others = new TreeSet<>(e.getValue());
+            others.removeAll(selected);
+            if (chosen.isEmpty()) {
+                continue;
+            }
+            if (others.isEmpty()) {
+                parts.put(part, chosen);
+                continue;
+            }
+            if (dryRun) {
+                warnings.add("snapshot(s) " + chosen + " share their private files with " + others + ", which keep them: what is removed"
+                        + " there is not counted");
+                continue;
+            }
+            boolean ownChosen = selected.contains(part);
+            for (int v : ownChosen ? others : chosen) {
+                Map<String, Object> main = Manifests.loadMain(store, v);
+                SectionMover.makePrivateSnapshot(priv, v, main, part);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> meta = (Map<String, Object>) main.get("metadata");
+                meta.put(SnapshotCreator.PRIVATE_SNAPSHOT_KEY, (long) v);
+                Manifests.writeMain(store, store.manifestPath(v), main);
+                if (!ownChosen) {
+                    parts.put(v, new TreeSet<>(java.util.Collections.singleton(v)));
+                }
+            }
+            if (ownChosen) {
+                parts.put(part, chosen);
+            }
+        }
+        // One no snapshot names (an edit or a backup cut short left it) holds nothing back either.
+        for (int v : priv.snapshotVersions()) {
+            if (selected.contains(v) && !naming.containsKey(v)) {
+                parts.putIfAbsent(v, new TreeSet<>());
+            }
+        }
+        return parts;
     }
 
     /** remove, in this store only, with its write lock already held. */

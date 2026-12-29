@@ -169,7 +169,7 @@ public final class Main {
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
             "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
             "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
-            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--trust-times", "--undo", "--verbose", "-v",
+            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable-sources", "--trust-times", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
@@ -214,6 +214,36 @@ public final class Main {
             }
         }
         return a;
+    }
+
+    /** Options every command takes. */
+    private static final List<String> COMMON_OPTIONS = Arrays.asList("--store", "-q", "--quiet", "--threads", "--priority", "-v", "--verbose");
+
+    /** Options the mods pass to these commands (docs/mod-interface.md), which their help pages leave out. */
+    private static final Map<String, List<String>> MODS_OPTIONS = new HashMap<>();
+
+    static {
+        MODS_OPTIONS.put("restore", Arrays.asList("--progress-file", "--swap-into", "--snapshot-kind", "--backup-policy-file",
+                "--restore-policy-file", "--exclude-path"));
+        MODS_OPTIONS.put("backup", Arrays.asList("--initiated-by", "--initiated-by-name", "--initiated-by-uuid"));
+    }
+
+    /**
+     * Refuses an option another command has and this one does not read, which would otherwise do
+     * nothing (backup --dry-run would back up). A command's help page lists the options it takes.
+     */
+    private void refuseOthersOptions(Args a) {
+        if (Help.forMods(command)) {
+            return;
+        }
+        String page = Help.page(command);
+        List<String> forMods = MODS_OPTIONS.getOrDefault(command, Collections.<String>emptyList());
+        for (String option : a.options.keySet()) {
+            if (!COMMON_OPTIONS.contains(option) && !forMods.contains(option)
+                    && !java.util.regex.Pattern.compile("(?<![\\w-])" + option + "(?![\\w-])").matcher(page).find()) {
+                throw new UsageException(command + " has no option " + option + " (another command has)");
+            }
+        }
     }
 
     /** The version the jar was built as (its manifest), or "(not built as a jar)". */
@@ -284,6 +314,7 @@ public final class Main {
             return 0;
         }
         Args a = parse(rest);
+        refuseOthersOptions(a);
         quiet = a.flag("-q") || a.flag("--quiet");
         if (a.one("--threads") != null) {
             threads = Math.max(1, Integer.parseInt(a.one("--threads")));
@@ -632,6 +663,9 @@ public final class Main {
         if (a.one("--from") != null && a.one("--environment") != null) {
             throw new UsageException("a chunk range backup (--from, --to) backs up no environment");
         }
+        if ((a.one("--from") == null) != (a.one("--to") == null)) {
+            throw new UsageException("--from and --to go together");
+        }
         if (a.one("--from") != null) {
             noEnvironment = true;
         }
@@ -886,12 +920,14 @@ public final class Main {
     }
 
     /** The size of what the store's newest snapshot backed up, as the mods record it; 0 if not recorded. */
-    private static long lastSourceSize(Path root) throws IOException {
+    private static long lastSourceSize(Path root) {
         try (BackupStore store = BackupStore.openReadOnly(root)) {
             List<Integer> versions = store.snapshotVersions();
             Object metadata = versions.isEmpty() ? null : Manifests.loadMain(store, versions.get(versions.size() - 1)).get("metadata");
             Object size = metadata instanceof Map ? ((Map<?, ?>) metadata).get("source_size") : null;
             return size instanceof Number ? ((Number) size).longValue() : 0;
+        } catch (IOException | RuntimeException e) {
+            return 0;  // its manifest is damaged: the mirror is brought up to date all the same
         }
     }
 
@@ -975,15 +1011,18 @@ public final class Main {
         }
     }
 
+    /** Adds to a snapshot's metadata, once no other backup or edit holds the store's write lock (it may rewrite the manifest). */
     @SuppressWarnings("unchecked")
     static void updateMetadata(BackupStore store, int version, Map<String, Object> updates) throws IOException {
-        Path path = store.manifestPath(version);
-        Map<String, Object> manifest = Manifests.loadMain(store, version);
-        Object meta = manifest.get("metadata");
-        Map<String, Object> metadata = meta instanceof Map ? (Map<String, Object>) meta : new LinkedHashMap<>();
-        metadata.putAll(updates);
-        manifest.put("metadata", metadata);
-        Manifests.writeMain(store, path, manifest);
+        try (java.io.Closeable lock = store.writeLock(true)) {
+            Path path = store.manifestPath(version);
+            Map<String, Object> manifest = Manifests.loadMain(store, version);
+            Object meta = manifest.get("metadata");
+            Map<String, Object> metadata = meta instanceof Map ? (Map<String, Object>) meta : new LinkedHashMap<>();
+            metadata.putAll(updates);
+            manifest.put("metadata", metadata);
+            Manifests.writeMain(store, path, manifest);
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -1254,20 +1293,25 @@ public final class Main {
                     meter.finish();
                 }
             }
-            if (!quiet || !r.valid.get()) {
+            // The backup's own check lets these be: a file the game deleted meanwhile.
+            boolean same = r.valid.get() && r.filesMissingInOriginal.isEmpty();
+            if (!quiet || !same) {
                 long edited = r.chunksEdited.get() + r.filesEdited.get();
                 out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d%s: %s", version, r.chunksValid.get(), r.chunksTotal.get(),
                         r.filesValid.get(), r.filesTotal.get(),
                         edited > 0 ? String.format(" (%d chunks and %d files edited since, not compared)", r.chunksEdited.get(), r.filesEdited.get())
-                                : "", r.valid.get() ? "VALID" : "INVALID"));
+                                : "", same ? "VALID" : "INVALID"));
                 List<String> errors = new ArrayList<>(r.regionErrors);
                 errors.addAll(r.chunkErrors);
                 errors.addAll(r.fileErrors);
+                for (String missing : r.filesMissingInOriginal) {
+                    errors.add(missing + " - not in the world folder");
+                }
                 for (String e : errors) {
                     out.println("  " + e);
                 }
             }
-            return r.valid.get() ? 0 : 1;
+            return same ? 0 : 1;
         }
     }
 
@@ -1817,7 +1861,10 @@ public final class Main {
     /** Sets (or, without text, removes) a snapshot's note: metadata "note". */
     @SuppressWarnings("unchecked")
     private int note(Args a) throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.open(storePath); java.io.Closeable lock = store.writeLock(false)) {
+            if (lock == null) {
+                throw new IOException("A backup is writing to the store: change the note once it is done");
+            }
             int version = snapshotArg(a, 0, store);
             String text = (a.one("--note") != null ? a.one("--note")
                     : String.join(" ", a.positional().subList(1, a.positional().size()))).trim();

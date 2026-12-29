@@ -8,6 +8,7 @@ import io.github.dcc5480.dragonbackup.core.store.ByteDiff;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.store.JarLayout;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,10 +24,12 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -758,10 +761,32 @@ final class JarWriter {
         } else {
             openSkeletons = null;
         }
-        while (pending.size() >= maxPending) {
-            writeOldest();
+        try {
+            while (pending.size() >= maxPending) {
+                writeOldest();
+            }
+            pending.add(submit(compress(g)));
+        } catch (GroupLost | SpaceGuard.LowSpace e) {
+            throw e;
+        } catch (Throwable t) {
+            // The group is no longer open and not waiting to be stored either.
+            throw new GroupLost("Cannot compress a jar group: " + t, t);
         }
-        pending.add(compressor.submit(() -> {
+    }
+
+    /** Compressed by another thread, or here if none can be started (a host's limit on threads or memory). */
+    private Future<Object[]> submit(Callable<Object[]> task) {
+        try {
+            return compressor.submit(task);
+        } catch (OutOfMemoryError e) {
+            FutureTask<Object[]> here = new FutureTask<>(task);
+            here.run();
+            return here;
+        }
+    }
+
+    private static Callable<Object[]> compress(OpenGroup g) {
+        return () -> {
             JarGroups.Meta m = new JarGroups.Meta(g.entries.size());
             byte[][] held = new byte[m.count][];
             for (int i = 0; i < m.count; i++) {
@@ -778,7 +803,7 @@ final class JarWriter {
             }
             // Entries kept as in the jar are deflated already: stored as they are (level 0).
             return new Object[]{g.id, m.encode(), Compression.deflatePieces(held, g.pending ? 0 : JarGroups.LEVEL, JarWriter::memory)};
-        }));
+        };
     }
 
     static final int MEMORY_RETRIES = 5;
@@ -829,8 +854,10 @@ final class JarWriter {
             throw new GroupLost("Backup interrupted", e);
         } catch (ExecutionException e) {
             throw new GroupLost("Cannot compress a jar group: " + e.getCause(), e.getCause());
-        } catch (RuntimeException e) {
-            throw new GroupLost("Cannot store a jar group: " + e.getMessage(), e);
+        } catch (SpaceGuard.LowSpace e) {
+            throw e;  // which fails the backup too, saying why
+        } catch (Throwable e) {  // out of memory too: the group is not waiting any more
+            throw new GroupLost("Cannot store a jar group: " + (e instanceof RuntimeException ? e.getMessage() : e), e);
         }
     }
 

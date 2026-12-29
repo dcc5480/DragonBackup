@@ -151,7 +151,15 @@ public final class SnapshotDeleter {
             if (!manifests.containsKey(v)) {
                 throw new IOException("No snapshot " + v);
             }
-            Map<String, Object> main = Manifests.loadMain(store, v);
+            Map<String, Object> main;
+            try {
+                main = Manifests.loadMain(store, v);
+            } catch (IOException e) {
+                // Damaged: what it names is found by its number, and nothing else depends on it.
+                main = new LinkedHashMap<>();
+                main.put("payload_file", store.snapshotsDir.relativize(store.payloadPath(manifests.get(v))).toString().replace('\\', '/'));
+                result.warnings.add(e.getMessage() + ": deleted without checking whether a snapshot of another store is linked to it");
+            }
             checkLinks(v, main);
             for (String k : new String[]{"payload_file", "payload_delta_of", "regions_file"}) {
                 if (main.get(k) instanceof String) {

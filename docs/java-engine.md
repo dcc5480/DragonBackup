@@ -122,11 +122,14 @@ written to. A private section takes its store's when first opened through
 another identity is refused: otherwise a store made again beside an old `private/` folder
 would take the old private snapshots for ones a failed backup left.
 
-A backup and an edit never run at once: both take the store's write lock (`write.lock` in
-the store folder). A backup waits for an edit to finish; an edit refuses to start while a
-backup runs, as it may delete a version the backup is diffing against. The lock is Java's
-byte-range lock, or where that is refused (macOS's SMB client) SQLite's lock on the same
-file.
+A backup and an edit never run at once: both take the store's write lock (`write.lock` in the
+store folder). A backup waits for an edit to finish; an edit refuses to start while a backup
+runs, as it may delete a version the backup is diffing against. `note` takes the lock as an
+edit does, as an edit may be writing the same manifest or deleting its snapshot. A backup has
+the store open before it takes the lock, so once it has the lock it opens the database again
+and reads the list of regions anew (`BackupStore.openAfresh`): the edit it waited for may have
+put a compacted database in the old one's place, or removed regions. The lock is Java's
+byte-range lock, or where that is refused (macOS's SMB client) SQLite's lock on the same file.
 
 ### Stores on network drives
 
@@ -293,8 +296,13 @@ locations, a 4 KiB table of save times, then the chunks, each a length, a compre
   file's contents), so it is diffed when it changes, and list it in the region's `"_ext"`
   entry; restores write the region entry and the `.mcc` file back (`ChunkFinisher`). A
   `.mcc` file whose region entry does not point to it is kept as an ordinary file.
-- **A region file that reads but is not valid** is backed up whole as an ordinary file,
-  with a warning, so its exact bytes come back.
+  Forge for 1.7.10-1.12.2 has another way: a chunk over 255 sectors (about 1 MB) stays in the
+  region file, whose table can only say 255, and its size is read from the chunk's own header.
+  Such a chunk is read by that size and written back the same way (`RegionWriter`).
+- **A region file that reads but is not valid** (a chunk that runs past the end of the file, or
+  has no length, as zeros left by a crash) is backed up whole as an ordinary file, with a
+  warning, so its exact bytes come back. `restore-chunks` cannot take single chunks from such a
+  file: it says so and changes nothing.
 - **Timestamps.** Each region file's timestamp table is stored per version in
   `region_timestamps`, so a restored region file has its save times back.
 
@@ -588,8 +596,9 @@ not compress, 12 threads and a 192 MB heap: memory ran out in 5 of 16 backups be
 default 1 GB it did not in 16 with the first of these alone. An array can still fail for a
 moment while other threads work, more so on Java before 22, which collects no garbage while a
 thread is inside zlib, so reading, splitting and compressing are tried again (a group's arrays
-5 times, over 3 seconds). A group that still cannot be stored fails the backup
-(`JarWriter.GroupLost`), as jars stored before may name its entries.
+5 times, over 3 seconds). A group that still cannot be stored, for this or any other reason,
+fails the backup (`JarWriter.GroupLost`), as jars stored before may name its entries. If no
+compression thread can be started, the backup's own thread compresses.
 
 **Editing.** Deleting or rewriting versions removes groups no jar needs any more, and in a
 group some of whose entries are still needed, overwrites the others' bytes with zeros, so
@@ -744,6 +753,12 @@ entry, so deleting a folder never deletes what a junction in it leads to.
 
 Restoring links: [Links on restore](#links-on-restore).
 
+**The game folder's copy.** `copyFiltered` copies what the rules leave in to
+`<environment store>/.temp-environment-copies/` before a backup in the game, keeping the same
+space free as the backup. A file it cannot read is left out of the snapshot and named in a
+warning, as a backup straight from the folder does. Copies left there by a backup that was
+killed are deleted when the next one starts.
+
 ### The private section
 
 Paths a rule marks private (`?pattern`, `--private`; by default logs anywhere, a world's
@@ -760,7 +775,11 @@ already (left by a backup that failed after taking it) is deleted first.
 Restores (`Restorer`), `verify` (`Verifier`), the check after each backup (`Validator`),
 `delete` (which also deletes private snapshots no snapshot names), `remove` and `rewrite`
 (with the same replacement in both, so each random one is the same) cover both stores;
-`find` marks what it finds in the private section. Without `private/store` a restore restores
+`find` marks what it finds in the private section. `verify all` checks each stored version once:
+for every later snapshot it looks only at what differs from the snapshot before, and a damaged
+version is named in every snapshot that has it. `verify` and the check after a backup look
+chunk versions up one by one instead of reading each region's whole list, which grows with
+every backup. Without `private/store` a restore restores
 the rest and warns, and `verify` notes that private files were not checked.
 
 A world snapshot of several folders (Bukkit's `<level>_nether` and so on) splits each
@@ -1018,6 +1037,9 @@ moves every folder before carrying any over (`swap_order`: `moves_first`).
   (`swap_entry_sides`: `both`, `live`, `restored`); what stays in place is
   `swap_kept_in_place`. A state recorded without these two fields is a swap of the whole
   folder, and resumes as one.
+  Names that differ only in case (`Mods` and `mods`) are one entry on a disk that ignores
+  case, so the current one is moved aside and not written over. A link among the entries that
+  leads to a folder is matched by the rules as a folder is, so a linked `saves` stays.
 
 At startup, before any world opens, the mods run it again on a state still `swapping`
 (`BackupProcess.resumeInterruptedSwap`). Cut short while moving folders, the swap is undone
@@ -1052,7 +1074,9 @@ What each editing command does for its user is in
 below, and their end (`EditFinish`): the payload files no manifest names and the temporary
 files a run cut short left are deleted (`PayloadEdits.dropUnnamed`), deleted rows are
 overwritten (`secure_delete`), free pages given back, and the store compacted unless
-`--no-compact`.
+`--no-compact`. Every connection that writes sets `secure_delete=FAST`, also a backup's and a
+mirror sync's: SQLite moves rows between pages as it works, and would otherwise leave copies of
+them in the space it frees, which an edit later could not find.
 
 ### Removing files and deleting snapshots
 
@@ -1085,9 +1109,13 @@ missing ([missing manifests](#missing-manifests)).
    rewrites each manifest to name its new payload (with the edit note), and only then
    deletes the old payloads (`PayloadEdits`). `delete` deletes the snapshots' manifests and
    private files, then does the same for the snapshots that named their payloads. From here
-   on no snapshot names a version about to go.
+   on no snapshot names a version about to go. A chunk range backup shares the private
+   snapshot of the one before it. If `--snapshots` chooses one of two that share, the chosen one
+   gets a private snapshot of its own first (`StoreEditor.privateParts`), so the other keeps its
+   private files.
 3. `Collector` goes through every stored file and region file in question, one at a time.
-   For each chunk (and each file, with the rows of other files built on it), in one
+   For each chunk (and each file, with the rows of other files built on it, directly or
+   through a deleted version of another file), in one
    transaction: every version no snapshot names is deleted, except one that a kept version
    is built on (a diff or append diff of it, a version with the same content, another
    file's append diff of it). That one becomes a **placeholder**: an empty diff (for a
@@ -1252,7 +1280,8 @@ a tenth of the newest snapshot's `source_size`. It looks before making a new mir
 it knows (the databases' pages in use and the snapshot files), and before each batch of rows
 (2,000 rows or 64 MB); stopped there, it is as a sync cut short. A mirror already up to date
 writes nothing and is not refused. The sync after an edit keeps none, as what the edit erased
-goes from the mirror only after what is new is copied.
+goes from the mirror only after what is new is copied. Nor does a sync that compares the whole
+mirror with a store that is no larger, as it cannot make the mirror much larger.
 
 The snapshots the store holds (`store_meta` `snapshots`, [missing manifests](#missing-manifests))
 reach the mirror in two steps: with the rows, only those both hold (a new mirror starts with
@@ -1278,14 +1307,17 @@ as for `backupStore`, so two game folders of the same name get folders of their 
 
 **What a sync copies.** A store records a new `change_mark` in `store_meta` before it first
 deletes or changes a row in place, or compacts (`VACUUM INTO` may number rows anew), in the
-same transaction (`BackupStore.markChanged`; `recover` sets one too). A backup only adds
+same transaction, one for every transaction that does so (`BackupStore.markChanged`; `recover`
+sets one too), so a sync that runs between two of an edit's transactions is followed by another
+that sees the second. A backup only adds
 rows, and SQLite numbers each new row, and each row written again by `INSERT OR REPLACE`,
 after the highest: while the store's mark is the one the mirror last synced at (and its
 format the same), the rows numbered above the highest then are all that is new, and only
 those are read and copied. Otherwise (after an edit, a compaction, a cut-off backup's rows
 deleted, or a sync cut short before it recorded its state) every table is compared row by
 row in key order, data included: what the mirror lacks or holds otherwise is copied, what
-the store no longer has deleted. That reads the whole mirror, once after each edit. A
+the store no longer has deleted; the space is then given back and the mirror compacted, as after
+an edit of the store. That reads the whole mirror, once after each edit. A
 mirror is a store and can be edited itself: its `change_mark` is then set as any store's,
 and its `mirror_state` removed in the same transaction, so the next sync compares it whole
 and makes it the store's again (the editing commands warn that it will).
@@ -1462,7 +1494,7 @@ thread count stores exactly the same data.
 
 Every copy of a modded 1.7.10 Forge server kept from April 2019 to December 2025 (hourly,
 daily, weekly and monthly copies of the server folder, plus the zip backups a backup mod
-made on the server), imported with `import --skip-unreadable --restore-check` on a Linux
+made on the server), imported with `import --skip-unreadable-sources --restore-check` on a Linux
 machine.
 
 | | |

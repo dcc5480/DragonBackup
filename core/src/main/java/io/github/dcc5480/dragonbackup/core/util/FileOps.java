@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
@@ -545,6 +546,19 @@ public final class FileOps {
         return total[0];
     }
 
+    /** Whether reading a file fails (no permission, held by another program), after a copy of it failed. */
+    private static boolean cannotRead(Path file) {
+        byte[] buf = new byte[1 << 16];
+        try (InputStream in = Files.newInputStream(file)) {
+            while (in.read(buf) > 0) {
+                // to the end: a program may hold a part of it
+            }
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
     /**
      * Copies the files a policy includes; link=true hard-links when
      * possible. Links are copied as links, except those its ">" rules go through (as
@@ -557,6 +571,16 @@ public final class FileOps {
     /** As above, leaving out the files skip names (paths relative to source, as backups key them). */
     public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link,
                                       java.util.function.Predicate<String> skip) throws IOException {
+        return copyFiltered(source, dest, policy, link, skip, null, null);
+    }
+
+    /**
+     * As above. unreadable (if not null) gets the files that cannot be read (path, why) instead
+     * of the copy failing at the first; room (if not null) is looked at after each file, so the
+     * copy stops before it leaves less free than that keeps.
+     */
+    public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link, java.util.function.Predicate<String> skip,
+                                      java.util.Map<String, IOException> unreadable, SpaceGuard room) throws IOException {
         ScanPolicy.Compiled compiled = policy.compile(source);
         boolean canPrune = compiled.canPrune();
         long[] stats = {0, 0};
@@ -649,6 +673,16 @@ public final class FileOps {
                         throw e;
                     }
                     continue;  // deleted while being copied
+                } catch (IOException e) {
+                    if (unreadable == null || !cannotRead(p)) {
+                        throw e;
+                    }
+                    Files.deleteIfExists(target);  // what of it was copied
+                    unreadable.put(rel, e);
+                    continue;
+                }
+                if (room != null) {
+                    room.check();
                 }
             }
             stats[0]++;

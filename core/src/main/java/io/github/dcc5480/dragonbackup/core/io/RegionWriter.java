@@ -20,13 +20,13 @@ public final class RegionWriter {
     private int nextSector = 2;
     private int chunks;
 
-    public void addChunk(int x, int z, byte[] blob, int timestamp) throws IOException {
+    public void addChunk(int x, int z, byte[] blob, int timestamp) {
         int index = (x & 31) + (z & 31) * 32;
         int sectors = (blob.length + RegionFile.SECTOR - 1) / RegionFile.SECTOR;
-        if (sectors > 255) {
-            throw new IOException("Chunk too large: " + blob.length + " bytes");
-        }
-        locations[index] = (nextSector << 8) | sectors;
+        // The table's sector count has 8 bits. Forge (1.7.10-1.12.2) keeps a larger chunk in the
+        // region file with 255 there and reads its size from its own header; so does the file
+        // it came from, or it was a damaged chunk, which the game takes as missing either way.
+        locations[index] = (nextSector << 8) | Math.min(sectors, 255);
         timestamps[index] = timestamp;
         blobs.add(blob);
         nextSector += sectors;

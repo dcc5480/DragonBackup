@@ -30,7 +30,7 @@ SECTIONS = {
 # Folders the trees list nothing in, by layout and path as written (from the tree's root):
 # whose contents are a store's,
 STORES = {('singleplayer', 'dragon_backups/<world>/'), ('singleplayer', 'dragon_backups/_environments/<game folder>/'),
-          ('bukkit', 'dragon_backups/world/'), ('bukkit', 'dragon_backups/world_nether/'), ('bukkit', 'dragon_backups/...'),
+          ('bukkit', 'dragon_backups/<main world>/'),
           ('bukkit', 'dragon_backups/_environments/<server folder>/'), ('store', 'private/store/'), ('outside', '<world>/'),
           ('mirror', '<world>/'), ('mirror', '_environments/<game folder>/')}
 # that hold environment stores, one per game folder,

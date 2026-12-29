@@ -24,6 +24,11 @@ final class Help {
     private Help() {
     }
 
+    /** Whether a command is one the mods run themselves, whose options its page does not list. */
+    static boolean forMods(String command) {
+        return MOD_COMMANDS.contains(command);
+    }
+
     /** The help page of a command ("" for the overview), or null if there is none. */
     static String page(String command) {
         String key = MOD_COMMANDS.contains(command) ? "mod-commands" : command.equals("move-main") ? "move-private" : command;

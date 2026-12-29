@@ -233,6 +233,7 @@ final class ImportSources {
             int n;
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
+                room();
             }
         } finally {
             c.disconnect();
@@ -327,9 +328,9 @@ final class ImportSources {
     /**
      * Extracts archive into the directory dest (created). Damaged members are errors. With
      * partial, a zip cut off before its end gives what it still holds (recoverZip), and what
-     * that is; otherwise null.
+     * that is; otherwise null. Links a tar holds to files that are not in it are added to leftOut.
      */
-    static Partial extract(Path archive, Path dest, boolean partial) throws IOException {
+    static Partial extract(Path archive, Path dest, boolean partial, List<String> leftOut) throws IOException {
         Files.createDirectories(dest);
         String suffix = archiveSuffix(archive.getFileName().toString());
         if (".zip".equals(suffix)) {
@@ -349,11 +350,11 @@ final class ImportSources {
             }
         } else if (".tar".equals(suffix)) {
             try (InputStream in = new BufferedInputStream(Files.newInputStream(archive), 1 << 16)) {
-                extractTar(in, dest);
+                extractTar(in, dest, leftOut);
             }
         } else if (".tar.gz".equals(suffix) || ".tgz".equals(suffix)) {
             try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive), 1 << 16), 1 << 16)) {
-                extractTar(in, dest);
+                extractTar(in, dest, leftOut);
             }
         } else {
             extractExternal(archive, dest);
@@ -395,6 +396,10 @@ final class ImportSources {
                 try {
                     e = zin.getNextEntry();
                 } catch (java.util.zip.ZipException | EOFException cut) {
+                    if (names.equals(StandardCharsets.UTF_8) && cut instanceof java.util.zip.ZipException
+                            && badName((java.util.zip.ZipException) cut)) {
+                        throw new IllegalArgumentException("names that are not UTF-8", cut);
+                    }
                     break;  // cut in a member's header
                 }
                 if (e == null) {
@@ -522,7 +527,12 @@ final class ImportSources {
         while (n.startsWith("/")) {
             n = n.substring(1);
         }
-        Path p = dest.resolve(n).normalize();
+        Path p;
+        try {
+            p = dest.resolve(n).normalize();
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IOException("the archive holds a file whose name this system does not allow: " + name.replace('\0', '?'), e);
+        }
         if (!p.startsWith(dest)) {
             throw new IOException("archive member outside the archive: " + name);
         }
@@ -544,7 +554,27 @@ final class ImportSources {
         try {
             return new ZipFile(archive.toFile(), names);
         } catch (java.util.zip.ZipException e) {  // Java 8 says only "error in opening zip file"
+            if (names.equals(StandardCharsets.UTF_8) && badName(e)) {
+                throw new IllegalArgumentException("names that are not UTF-8", e);
+            }
             throw new IOException(archive + ": " + zipProblem(archive, e.getMessage()), e);
+        }
+    }
+
+    /** Whether a zip's name is not in the charset tried: an IllegalArgumentException on older Java, this on newer. */
+    static boolean badName(java.util.zip.ZipException e) {
+        return String.valueOf(e.getMessage()).contains("entry name");
+    }
+
+    /** What an import keeps free where it downloads and extracts to (SpaceGuard), or null. */
+    static volatile io.github.dcc5480.dragonbackup.core.util.SpaceGuard guard;
+
+    private static void room() {
+        io.github.dcc5480.dragonbackup.core.util.SpaceGuard g = guard;
+        if (g != null) {
+            synchronized (g) {
+                g.check();
+            }
         }
     }
 
@@ -619,6 +649,7 @@ final class ImportSources {
                 while ((n = in.read(buf)) > 0) {
                     crc.update(buf, 0, n);
                     o.write(buf, 0, n);
+                    room();
                 }
             } catch (IOException ex) {
                 throw new IOException("damaged archive member " + e.getName() + ": " + ex.getMessage(), ex);
@@ -633,9 +664,9 @@ final class ImportSources {
     }
 
     /** Reads a tar stream: ustar and GNU long names, pax path records. */
-    static void extractTar(InputStream in, Path dest) throws IOException {
+    static void extractTar(InputStream in, Path dest, List<String> left) throws IOException {
         byte[] buf = new byte[1 << 16];
-        readTar(in, (name, type, size, mtime, data) -> {
+        readTar(in, (name, type, size, mtime, link, data) -> {
             Path out = member(dest, name, false);
             if (type == '5') {
                 Files.createDirectories(out);
@@ -645,23 +676,38 @@ final class ImportSources {
                     int n;
                     while ((n = data.read(buf)) > 0) {
                         o.write(buf, 0, n);
+                        room();
                     }
                 }
                 Files.setLastModifiedTime(out, FileTime.fromMillis(mtime * 1000));
             }
-            // links, devices: not part of a world
+            if (type == '1') {
+                // A second name of a file before it (GNU tar stores hard links so): a copy.
+                Path target = member(dest, link, false);
+                if (Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(out.getParent());
+                    Files.copy(target, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+                    room();
+                } else {
+                    left.add(name);
+                }
+            } else if (type == '2') {
+                left.add(name);
+            }
+            // devices: not part of a world
         });
     }
 
     /** One tar member: data holds exactly its bytes (what the visitor leaves unread is skipped). */
     interface TarVisitor {
-        void member(String name, char type, long size, long mtimeSeconds, InputStream data) throws IOException;
+        void member(String name, char type, long size, long mtimeSeconds, String linkName, InputStream data) throws IOException;
     }
 
     /** Reads a tar stream (ustar, GNU long names, pax paths), calling the visitor for each member. */
     static void readTar(InputStream in, TarVisitor visitor) throws IOException {
         byte[] header = new byte[512];
         String longName = null;
+        String longLink = null;
         while (true) {
             if (!readFully(in, header)) {
                 return;
@@ -684,16 +730,18 @@ final class ImportSources {
             long size = octal(header, 124, 12);
             long mtime = octal(header, 136, 12);
             char type = (char) header[156];
-            if (type == 'L' || type == 'x') {
+            if (type == 'L' || type == 'K' || type == 'x') {
                 byte[] data = readBytes(in, size);
                 skipPadding(in, size);
                 if (type == 'L') {
                     longName = cString(data, 0, data.length);
+                } else if (type == 'K') {
+                    longLink = cString(data, 0, data.length);
                 } else {
-                    String path = paxPath(data);
-                    if (path != null) {
-                        longName = path;
-                    }
+                    String path = paxValue(data, "path");
+                    longName = path != null ? path : longName;
+                    String link = paxValue(data, "linkpath");
+                    longLink = link != null ? link : longLink;
                 }
                 continue;
             }
@@ -701,9 +749,11 @@ final class ImportSources {
                 name = longName;
                 longName = null;
             }
+            String link = longLink != null ? longLink : cString(header, 157, 100);
+            longLink = null;
             boolean hasData = type == '0' || type == '\0' || type == '7';
             Limited data = new Limited(in, hasData ? size : 0, name);
-            visitor.member(name, type, size, mtime, data);
+            visitor.member(name, type, size, mtime, link, data);
             data.skipRest();
             if (!hasData) {
                 skip(in, size);
@@ -756,12 +806,12 @@ final class ImportSources {
         }
     }
 
-    private static String paxPath(byte[] data) {
+    private static String paxValue(byte[] data, String key) {
         String text = new String(data, StandardCharsets.UTF_8);
         for (String record : text.split("\n")) {
             int space = record.indexOf(' ');
-            if (space > 0 && record.startsWith("path=", space + 1)) {
-                return record.substring(space + 6);
+            if (space > 0 && record.startsWith(key + "=", space + 1)) {
+                return record.substring(space + 2 + key.length());
             }
         }
         return null;
@@ -851,6 +901,7 @@ final class ImportSources {
         for (List<String> command : commands) {
             try {
                 Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+                p.getOutputStream().close();  // or 7-Zip waits for an encrypted archive's password
                 String output = new String(readAll(p.getInputStream()), StandardCharsets.UTF_8);
                 if (p.waitFor() == 0) {
                     return;

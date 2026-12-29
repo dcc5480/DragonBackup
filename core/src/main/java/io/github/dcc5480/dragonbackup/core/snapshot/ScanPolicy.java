@@ -341,7 +341,7 @@ public final class ScanPolicy {
             if (rel == null) {
                 continue;
             }
-            rel = normalizePolicyPath(rel);
+            rel = literal(normalizePolicyPath(rel));
             if (rel.isEmpty()) {
                 continue;
             }
@@ -360,6 +360,19 @@ public final class ScanPolicy {
         }
         Collections.reverse(last);
         return last;
+    }
+
+    /** A path as a pattern that matches only it: what patterns give a meaning is escaped. */
+    private static String literal(String path) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if ("\\*?[]!#".indexOf(c) >= 0 || c == ' ' && i == path.length() - 1) {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     /**

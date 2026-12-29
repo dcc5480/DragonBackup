@@ -91,14 +91,17 @@ public final class RegionFile {
         if (offset + 4 + length > data.length) {
             throw new IOException("Truncated chunk data at (" + x + ", " + z + ")");
         }
+        if (length == 0) {
+            throw new IOException("Empty chunk data at (" + x + ", " + z + ")");
+        }
         byte[] blob = new byte[(int) (4 + length)];
         System.arraycopy(data, (int) offset, blob, 0, blob.length);
         return blob;
     }
 
     /**
-     * Why this file cannot be read as a region file (a chunk whose data runs past the end
-     * of the file, e.g. cut off by a crash), or null.
+     * Why this file cannot be read as a region file (a chunk whose data runs past the end of
+     * the file, or that has none, as zeros a crash left), or null.
      */
     public String damage() {
         if (isEmpty) {
@@ -109,8 +112,9 @@ public final class RegionFile {
             if (offset == 0 || (locations[i] & 0xFF) == 0 || offset + 5 > data.length) {
                 continue;  // absent, as for chunkBlob
             }
-            if (offset + 4 + (be32(data, (int) offset) & 0xFFFFFFFFL) > data.length) {
-                return "Truncated chunk data at (" + (i & 31) + ", " + (i >> 5) + ")";
+            long length = be32(data, (int) offset) & 0xFFFFFFFFL;
+            if (length == 0 || offset + 4 + length > data.length) {
+                return (length == 0 ? "Empty" : "Truncated") + " chunk data at (" + (i & 31) + ", " + (i >> 5) + ")";
             }
         }
         return null;

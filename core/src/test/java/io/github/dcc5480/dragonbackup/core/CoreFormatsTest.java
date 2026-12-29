@@ -88,6 +88,25 @@ class CoreFormatsTest {
     }
 
     @Test
+    void excludedFoldersAreNamesNotPatterns(@TempDir Path dir) throws IOException {
+        // A world or store whose folder has a pattern's characters in its name.
+        ScanPolicy.Compiled c = new ScanPolicy(Collections.<String>emptyList(), Collections.<String>emptyList(),
+                Collections.<Path>emptyList(), java.util.Arrays.asList(dir.resolve("[test] a"), dir.resolve("!odd"), dir.resolve("#1"))).compile(dir);
+        assertTrue(c.excludes("[test] a/level.dat") && c.excludes("!odd/x") && c.excludes("#1/x"));
+        assertTrue(!c.excludes("t a/level.dat") && !c.excludes("odd/x") && !c.excludes("e/x"));
+    }
+
+    @Test
+    void arraysLongerThanTheirDataAreRefusedAtOnce() {
+        for (int tag : new int[] {7, 11, 12}) {
+            for (int length : new int[] {Integer.MAX_VALUE, 0x40000001, 0x20000001, -1, 1000}) {
+                byte[] data = {10, 0, 0, (byte) tag, 0, 1, 'a', (byte) (length >> 24), (byte) (length >> 16), (byte) (length >> 8), (byte) length, 0};
+                assertThrows(Nbt.NbtFormatException.class, () -> Nbt.parse(data), tag + " of " + length);
+            }
+        }
+    }
+
+    @Test
     void privateRules(@TempDir Path dir) throws IOException {
         ScanPolicy.Compiled c = new ScanPolicy(Collections.<String>emptyList(), java.util.Arrays.asList(
                 "?logs/", "logs/", "!logs/", "!?logs/public.txt", "?!config/", "\\?odd.txt", "cache/", "?", "!?"),

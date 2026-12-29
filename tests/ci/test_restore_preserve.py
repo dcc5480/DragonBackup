@@ -304,3 +304,16 @@ def test_a_restore_of_several_world_folders_leaves_out_what_each_swap_replaces(t
             assert proc.returncode == 0, proc.stdout + proc.stderr
     assert tree(outs['plain']) == tree(outs['leaving'])
     assert tree(outs['leaving'])['world_nether/notes.txt'] == 'n1'
+
+
+def test_what_a_rule_takes_back_inside_an_ignored_folder_is_restored(tmp_path):
+    """exports/ is ignored but exports/keep.txt taken back with "!": it is in the snapshot, so a
+    restore puts the snapshot's in place, and only the rest of the folder stays as it is."""
+    old, restored = tmp_path / 'old', tmp_path / 'restored'
+    write(old, {'level.dat': 'new', 'exports/keep.txt': 'current', 'exports/huge.zip': 'left out',
+                'dragonbackup/rules/backup.txt': 'exports/*\n!exports/keep.txt\n'})
+    write(restored, {'level.dat': 'old', 'exports/keep.txt': 'as in the snapshot'})
+    proc = cli('restore-preserve-ignored', '--source-path', str(old), '--dest-path', str(restored))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = tree(restored)
+    assert after['exports/keep.txt'] == 'as in the snapshot' and after['exports/huge.zip'] == 'left out'

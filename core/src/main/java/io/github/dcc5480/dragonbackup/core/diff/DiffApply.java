@@ -708,7 +708,7 @@ public final class DiffApply {
         String type = value.containsKey("type") ? String.valueOf(value.get("type")) : "IntArray";
         List<Object> patches = value.containsKey("patches") ? (List<Object>) value.get("patches") : new ArrayList<>();
         Object old = child(current, last);
-        long[] data = Level2.longData(old instanceof NbtList ? old : old);
+        long[] data = Level2.longData(old);
         for (Object p : patches) {
             List<Object> pair = (List<Object>) p;
             long idx = Level2.toLong(pair.get(0));

@@ -214,6 +214,28 @@ class StoreFormatsTest {
         assertNull(VolatileFields.locate(new byte[]{0x0a, 0, 0, 0}), "a compound without them");
     }
 
+    @Test
+    void damagedChunksAreNotSearchedForever() {
+        // An array or list whose length wraps around to before itself, and nesting without end.
+        for (int tag : new int[] {7, 9, 11, 12}) {
+            byte[] elements = tag == 9 ? new byte[] {6} : new byte[0];
+            for (int length : new int[] {0x7fffffff, 0x3fffffff, 0x1fffffff, 0x1ffffffe, 0x3ffffffe, -8}) {
+                java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(64);
+                b.put(new byte[] {10, 0, 0, (byte) tag, 0, 1, 'a'}).put(elements).putInt(length);
+                org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                    () -> assertNull(VolatileFields.locate(b.array())), tag + " of " + length);
+            }
+        }
+        byte[] deep = new byte[400000];
+        deep[0] = 10;
+        for (int i = 3; i + 4 <= deep.length; i += 4) {
+            deep[i] = 10;
+            deep[i + 2] = 1;
+            deep[i + 3] = 'a';
+        }
+        assertNull(VolatileFields.locate(deep));
+    }
+
     static Map<String, Long> fields(Long lastUpdate, Long inhabited) {
         Map<String, Long> m = new LinkedHashMap<>();
         if (lastUpdate != null) {

@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.util.DiskFull;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
@@ -182,7 +183,7 @@ final class ModCommands {
     }
 
     /** Low-space warnings before a backup. */
-    private List<String> spaceWarnings(Path source, Path store, boolean firstBackup, long estimatedSize) {
+    private List<String> spaceWarnings(Path store, boolean firstBackup, long estimatedSize) {
         List<String> warnings = new ArrayList<>();
         long worldSize = estimatedSize;
         if (worldSize <= 0) {
@@ -254,11 +255,14 @@ final class ModCommands {
         Map<String, Path> names = new LinkedHashMap<>();
         Set<Path> seen = new HashSet<>();
         for (Path raw : roots) {
-            Path root = real(raw);
+            // Where it is given, though a link: its name and its folder are the server's, and the
+            // other worlds' names and places go by them.
+            Path given = raw.toAbsolutePath().normalize();
+            Path root = given.getParent() == null ? real(raw) : real(given.getParent()).resolve(given.getFileName());
             if (!Files.isDirectory(root)) {
                 throw new IOException("World root does not exist or is not a directory: " + root);
             }
-            if (!seen.add(root)) {
+            if (!seen.add(real(root))) {
                 continue;
             }
             String name = root.getFileName().toString().trim();
@@ -467,6 +471,7 @@ final class ModCommands {
         Map<String, Object> environmentManifest = null;
         Long environmentSourceSize = null;
         CopyIndex.Carried environmentCarried = null;
+        Map<String, IOException> environmentUnreadable = new TreeMap<>();
         try (BackupStore store = BackupStore.open(storePath)) {
             if (environmentPath != null) {
                 environmentStorePath = environmentStoreArg != null ? environmentStoreArg
@@ -505,20 +510,27 @@ final class ModCommands {
                     CopyIndex.Skips skips = readAll ? null : CopyIndex.open(environmentStorePath, environmentPolicy.compile(environmentPath));
                     CopyIndex.delete(environmentStorePath);  // written again once this backup is validated
                     Path live = environmentPath;
-                    long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false,
-                            skips == null ? null : rel -> skips.test(live, rel));
+                    environmentCleanupRoot = staged.getParent();
+                    long[] copied;
+                    try {
+                        copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false,
+                                skips == null ? null : rel -> skips.test(live, rel), environmentUnreadable, copyGuard(staged, a));
+                    } catch (IOException | RuntimeException e) {
+                        return environmentFailed(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath,
+                                displayName, notifyPath, verbose);
+                    }
                     environmentCarried = skips == null ? null : skips.carried();
                     Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
                             + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
                     environmentBackupSource = staged;
-                    environmentCleanupRoot = staged.getParent();
                     Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath,
                             environmentStorePath, null, null, environmentCleanupRoot);
                 }
                 SourceScan environmentScan = SourceScan.scan(environmentBackupSource, true, environmentPolicy);
+                addUnreadable(environmentScan, environmentBackupSource, environmentUnreadable);
                 environmentStore = BackupStore.open(environmentStorePath);
                 environmentSourceSize = sourceSize(environmentBackupSource, environmentPolicy) + carriedBytes(environmentCarried);
-                emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
+                emitWarnings(spaceWarnings(environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
                         environmentSourceSize), verbose);
                 if (progress != null) {
                     progress.setPhase(ENVIRONMENT_BACKUP);
@@ -552,6 +564,7 @@ final class ModCommands {
                     env.policy = environmentPolicy;
                     env.metadata = meta;
                     env.scan = environmentScan;
+                    env.unreadable = environmentUnreadable;
                     env.carried = environmentCarried;
                     if (progress != null) {
                         env.onRegionProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, true, bytes);
@@ -570,31 +583,15 @@ final class ModCommands {
                     }
                     verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
-                    Log.exception("Environment backup failed: " + e.getMessage(), e);
-                    boolean freed = freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath);
-                    if (!freed) {
-                        Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
-                                displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
-                    }
-                    Map<String, Object> n = new LinkedHashMap<>();
-                    n.put("status", "backup_failed");
-                    n.put("timestamp", Orphans.now());
-                    n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath)
-                            + (freed ? TEMP_COPIES_FREED : ""));
-                    n.put("store_path", storePath.toString());
-                    n.put("environment_store_path", environmentStorePath.toString());
-                    n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
-                    n.put("temp_environment_copy_path", environmentCleanupRoot != null ? environmentCleanupRoot.toString() : null);
-                    writeNotification(notifyPath, n);
-                    verbose(verbose, "[mod-backup] ERROR: Environment backup failed: " + e.getMessage());
-                    return 1;
+                    return environmentFailed(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath,
+                            displayName, notifyPath, verbose);
                 }
             } else if (progress != null) {
                 addBackupTotals(progress, BACKUP, worldScan, worldCarried);
             }
             long worldSourceSize = (worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy))
                     + carriedBytes(worldCarried);
-            emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(), worldSourceSize), verbose);
+            emitWarnings(spaceWarnings(storePath, store.snapshotVersions().isEmpty(), worldSourceSize), verbose);
 
             int version;
             Map<String, Object> manifest;
@@ -971,7 +968,7 @@ final class ModCommands {
     }
 
     // ------------------------------------------------------------------------------
-    // mod-backup-environment
+    // mod-mirror
     // ------------------------------------------------------------------------------
 
     /**
@@ -1008,6 +1005,47 @@ final class ModCommands {
         return 0;
     }
 
+    /** What mod-backup does once the game folder's copy or backup failed, before the world's began: returns the exit status. */
+    private int environmentFailed(Exception e, Path orphanManifest, Path tempCopyRoot, Path environmentCleanupRoot, Path environmentStorePath,
+                                  Path storePath, String displayName, Path notifyPath, boolean verbose) throws IOException {
+        Log.exception("Environment backup failed: " + e.getMessage(), e);
+        boolean freed = freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath);
+        if (!freed) {
+            Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
+                    displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
+        }
+        Map<String, Object> n = new LinkedHashMap<>();
+        n.put("status", "backup_failed");
+        n.put("timestamp", Orphans.now());
+        n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath)
+                + (freed ? TEMP_COPIES_FREED : ""));
+        n.put("store_path", storePath.toString());
+        n.put("environment_store_path", environmentStorePath.toString());
+        n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
+        n.put("temp_environment_copy_path", environmentCleanupRoot != null ? environmentCleanupRoot.toString() : null);
+        writeNotification(notifyPath, n);
+        verbose(verbose, "[mod-backup] ERROR: Environment backup failed: " + e.getMessage());
+        return 1;
+    }
+
+    /** A temp copy's guard: --keep-free, or by default 1 GB, as how much is copied is not known yet. */
+    private static SpaceGuard copyGuard(Path copy, Main.ArgsView a) {
+        Long keepFree = Main.keepFree(a);
+        return keepFree == null ? null : new SpaceGuard(copy, keepFree == SnapshotCreator.AUTO_KEEP_FREE ? SpaceGuard.MIN_RESERVE : keepFree,
+                keepFree == SnapshotCreator.AUTO_KEEP_FREE);
+    }
+
+    /** The files the copy could not read, for the backup to list as such (SnapshotCreator.Options.unreadable). */
+    private static void addUnreadable(SourceScan scan, Path copy, Map<String, IOException> unreadable) {
+        for (String key : unreadable.keySet()) {
+            scan.otherFiles.add(copy.resolve(key));
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // mod-backup-environment
+    // ------------------------------------------------------------------------------
+
     int modBackupEnvironment(Main.ArgsView a) throws IOException {
         boolean verbose = a.flag("-v") || a.flag("--verbose");
         boolean validate = !a.flag("--no-validate");
@@ -1038,20 +1076,24 @@ final class ModCommands {
             }
             ScanPolicy policy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, storePath, null, null, policyFile, excludes);
             Path tempParent = storePath.resolve(".temp-environment-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
+            sweepEnvironmentCopies(tempParent.getParent());
+            cleanupRoot = tempParent;
             Files.createDirectories(tempParent);
             Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
             verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
             CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, policy.compile(environmentPath));
             CopyIndex.delete(storePath);  // written again once this backup is validated
             Path live = environmentPath;
-            long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel));
+            Map<String, IOException> unreadable = new TreeMap<>();
+            long startedAt = System.currentTimeMillis();  // what the copy holds is read from here on
+            long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel),
+                    unreadable, copyGuard(staged, a));
             carried = skips == null ? null : skips.carried();
             Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
                     + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
             source = staged;
-            cleanupRoot = staged.getParent();
             long environmentSize = sourceSize(source, policy) + carriedBytes(carried);
-            emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), environmentSize), verbose);
+            emitWarnings(spaceWarnings(storePath, store.snapshotVersions().isEmpty(), environmentSize), verbose);
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("environment_root", environmentPath.toString());
             meta.put("environment_store", storePath.toString());
@@ -1070,9 +1112,11 @@ final class ModCommands {
             opt.policy = policy;
             opt.metadata = meta;
             opt.carried = carried;
-            SourceScan scan = null;
+            opt.readAt = startedAt;
+            opt.unreadable = unreadable;
+            SourceScan scan = opt.scan = SourceScan.scan(source, true, policy);
+            addUnreadable(scan, source, unreadable);
             if (progress != null) {
-                scan = opt.scan = SourceScan.scan(source, true, policy);
                 progress.setPhase(ENVIRONMENT_BACKUP);
                 addBackupTotals(progress, ENVIRONMENT_BACKUP, scan, carried);
                 opt.onRegionProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, true, bytes);
@@ -1139,10 +1183,29 @@ final class ModCommands {
             if (cleanupRoot != null && Files.exists(cleanupRoot)) {
                 try {
                     FileOps.deleteWithRetries(cleanupRoot);
+                    Files.delete(cleanupRoot.getParent());  // unless another copy is in it
                 } catch (IOException ignored) {
-                    // best effort
+                    // best effort: the next one sweeps it
                 }
             }
+        }
+    }
+
+    /** Deletes what copies of the game folder a day old or more an engine that was killed left in a store. */
+    private static void sweepEnvironmentCopies(Path folder) {
+        if (!Files.isDirectory(folder)) {
+            return;
+        }
+        long before = System.currentTimeMillis() - 24 * 3600_000L;
+        try {
+            for (Path copy : FileOps.children(folder)) {
+                if (copy.getFileName().toString().startsWith("dragonbackup_env_") && Files.getLastModifiedTime(copy).toMillis() < before) {
+                    FileOps.deleteWithRetries(copy);
+                    Log.info("Deleted " + copy + ", left by a backup that was stopped");
+                }
+            }
+        } catch (IOException e) {
+            Log.warning("Could not delete an old copy of the game folder in " + folder + ": " + e.getMessage());
         }
     }
 
@@ -1202,8 +1265,8 @@ final class ModCommands {
     static String partialRefusal(int version, Map<String, Object> manifest) {
         Object partial = ((Map<?, ?>) manifest.get("metadata")).get(Manifests.PARTIAL_KEY);
         Object archive = partial instanceof Map ? ((Map<?, ?>) partial).get("archive") : null;
-        return "Snapshot " + version + " is partial: it was imported from " + (archive != null ? archive : "a zip")
-                + ", which was cut off before its end, and lists what it lost as the snapshot before it had it."
+        return "Snapshot " + version + " is partial: " + (archive != null ? "it was imported from " + archive + ", which" : "its backup")
+                + " was cut off before its end, and it lists what it lost as the snapshot before it had it."
                 + " Nothing was restored. To restore it anyway, use the command line with --allow-partial;"
                 + " restore-files restores its files one by one.";
     }
@@ -2753,27 +2816,32 @@ final class ModCommands {
                     Preserve.backupPolicy(liveEnv, "environment", beforeMoves(envRules, liveEnv, rollbackEnv), liveExcludes),
                     Preserve.restorePolicy(liveEnv, "environment", beforeMoves(envRestoreRules, liveEnv, rollbackEnv)), kept,
                     Collections.<String>emptyList());
-            java.util.TreeSet<String> names = new java.util.TreeSet<>();
-            for (Path child : FileOps.children(liveEnv)) {
-                names.add(child.getFileName().toString());
+            // By name, the live entry's and the restored one's: the same name but for its case on a
+            // disk where that is the same file (Windows, macOS), or one would be moved over the other.
+            boolean byCase = PortableNames.caseSensitive(liveEnv);
+            java.util.TreeMap<String, String[]> names = new java.util.TreeMap<>();
+            for (int side = 0; side < 2; side++) {
+                for (Path child : FileOps.children(side == 0 ? liveEnv : restoredEnv)) {
+                    String name = child.getFileName().toString();
+                    names.computeIfAbsent(byCase ? name : PortableNames.folded(name), k -> new String[2])[side] = name;
+                }
             }
-            for (Path child : FileOps.children(restoredEnv)) {
-                names.add(child.getFileName().toString());
-            }
-            names.remove(SIDE_SESSIONS);  // this restore's own files, whatever the rules say (or an old snapshot holds)
+            names.remove(byCase ? SIDE_SESSIONS : PortableNames.folded(SIDE_SESSIONS));  // this restore's own files, whatever the rules say (or an old snapshot holds)
             if (Files.exists(liveEnv.resolve(SIDE_SESSIONS), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 inPlace.add(SIDE_SESSIONS);
             }
-            for (String name : names) {
-                Path live = liveEnv.resolve(name);
-                Path restored = restoredEnv.resolve(name);
-                boolean inLive = Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                boolean inRestored = Files.exists(restored, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                if (!inRestored && carried.test(FileOps.isRealDirectory(live) ? name + "/" : name)) {
-                    inPlace.add(name);
+            for (String[] name : names.values()) {
+                boolean inLive = name[0] != null;
+                boolean inRestored = name[1] != null;
+                // The live path under the restored name: both name the live entry (above).
+                Path live = liveEnv.resolve(inRestored ? name[1] : name[0]);
+                // A link to a folder is carried as the folder would be (saves/ on another drive).
+                if (!inRestored && (carried.test(FileOps.isRealDirectory(live) ? name[0] + "/" : name[0])
+                        || Files.isDirectory(live) && carried.test(name[0] + "/"))) {
+                    inPlace.add(name[0]);
                     continue;
                 }
-                swapped.add(new Path[]{live, restored, rollbackEnv.resolve(name)});
+                swapped.add(new Path[]{live, restoredEnv.resolve(inRestored ? name[1] : name[0]), rollbackEnv.resolve(inLive ? name[0] : name[1])});
                 sides.add(inLive ? (inRestored ? BOTH : LIVE_ONLY) : RESTORED_ONLY);
             }
             for (Path[] e : throughLinks(journal, state, liveEnv, restoredEnv, beforeMoves(envRules, liveEnv, rollbackEnv))) {
@@ -2970,7 +3038,7 @@ final class ModCommands {
                 Map<String, Object> state = FileOps.readJsonObject(stateFile);
                 Object status = state.get("status");
                 boolean moving = "swapping".equals(status) && !String.valueOf(state.get("swap_step")).startsWith("preserve");
-                if ("prepared".equals(status) || "prepared_chunks".equals(status) || moving
+                if (String.valueOf(status).startsWith("prepared") || moving
                         || "swapping".equals(status) && "prepared_chunks".equals(state.get("swap_of"))) {
                     String putBack = moving ? putBack(state) : "";
                     state.put("status", "swap_failed");

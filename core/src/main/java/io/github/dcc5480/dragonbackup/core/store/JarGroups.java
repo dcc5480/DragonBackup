@@ -809,10 +809,17 @@ public final class JarGroups {
             if (!waiting(m, undo)) {
                 continue;
             }
-            if (rowHash(row.meta, row.data) != row.hash) {
-                throw new IOException("A jar group (" + group + ") does not match its recorded hash (damaged)");
+            byte[] held;
+            try {
+                if (rowHash(row.meta, row.data) != row.hash) {
+                    throw new IOException("A jar group (" + group + ") does not match its recorded hash (damaged)");
+                }
+                held = inflateHeld(group, row, m);
+            } catch (IOException e) {
+                io.github.dcc5480.dragonbackup.core.util.Log.warning(e.getMessage() + ": left as it is (verify --deep names the jars it is in)");
+                done.left++;
+                continue;  // the groups after it are not
             }
-            byte[] held = inflateHeld(group, row, m);
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(undo ? held.length : held.length * 3);
             int level = LEVELS[0];
             int entries = 0;

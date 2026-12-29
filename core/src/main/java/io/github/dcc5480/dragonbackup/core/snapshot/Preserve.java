@@ -129,6 +129,13 @@ public final class Preserve {
             this.skip = skip;
         }
 
+        /** persists for a path in a folder (relative to it): a link to a folder the restore rules keep is kept as the folder. */
+        boolean persists(Path root, Path p) {
+            boolean dir = Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS);
+            return persists(rel(root, p, dir)) || !dir && Files.isSymbolicLink(p) && Files.isDirectory(p)
+                    && decision(rel(root, p, false)) == null && Boolean.TRUE.equals(decision(rel(root, p, true)));
+        }
+
         /** True: kept; false: dropped (or skipped); null: as backups decide. */
         Boolean decision(String relative) {
             String r = relative.endsWith("/") ? relative.substring(0, relative.length() - 1) : relative;
@@ -212,8 +219,9 @@ public final class Preserve {
         Set<Path> removed = new java.util.TreeSet<>();
         for (Path p : movesBegun ? Collections.<Path>emptyList() : sortedTree(dest)) {
             Path relative = dest.relativize(p);
-            if (!underAny(relative, removed) && destRules.persists(rel(dest, p, Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)))
-                    && !Files.exists(source.resolve(relative.toString()), LinkOption.NOFOLLOW_LINKS)) {
+            if (!underAny(relative, removed) && destRules.persists(dest, p)
+                    && !Files.exists(source.resolve(relative.toString()), LinkOption.NOFOLLOW_LINKS)
+                    && !(FileOps.isRealDirectory(p) && holdsWhatDoesNotPersist(dest, p, destRules))) {
                 removed.add(relative);
             }
         }
@@ -228,11 +236,13 @@ public final class Preserve {
         Set<Path> selected = new HashSet<>();
         for (Path p : sortedTree(source)) {
             Path relative = source.relativize(p);
-            if (!underAny(relative, selected) && sourceRules.persists(rel(source, p, Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)))) {
+            if (!underAny(relative, selected) && sourceRules.persists(source, p)) {
                 candidates.add(p);
                 selected.add(relative);
             }
         }
+        // The folder's own rules last: a run again of moves cut short reads them where they were.
+        candidates.sort(java.util.Comparator.comparing(p -> source.relativize(p).getName(0).toString().equals("dragonbackup")));
         stats.put("paths_selected", (long) candidates.size());
         for (Path p : candidates) {
             moveReplacing(source, p, dest, sourceRules, stats);
@@ -283,13 +293,17 @@ public final class Preserve {
         stats.put(key, (Long) stats.get(key) + n);
     }
 
-    /** Whether something inside dir is dropped (so dir is moved piece by piece). */
-    private static boolean hasDroppedDescendant(Path source, Path dir, Rules rules) throws IOException {
+    /**
+     * Whether something inside dir does not persist (so dir is moved piece by piece): dropped by
+     * the restore rules, or backed up although dir is not ("!" in the backup rules), whose
+     * restored copy stays.
+     */
+    private static boolean holdsWhatDoesNotPersist(Path source, Path dir, Rules rules) throws IOException {
         final boolean[] found = {false};
         Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
-                if (!d.equals(dir) && Boolean.FALSE.equals(rules.decision(rel(source, d, true)))) {
+                if (!d.equals(dir) && !rules.persists(rel(source, d, true))) {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
@@ -299,7 +313,7 @@ public final class Preserve {
 
             @Override
             public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) {
-                if (Boolean.FALSE.equals(rules.decision(rel(source, f, false)))) {
+                if (!rules.persists(source, f)) {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
@@ -309,18 +323,24 @@ public final class Preserve {
         return found[0];
     }
 
+    private static void movePieces(Path sourceRoot, Path dir, Path destRoot, Rules rules, Map<String, Object> stats) throws IOException {
+        for (Path child : FileOps.children(dir)) {
+            if (rules.persists(sourceRoot, child)) {
+                moveReplacing(sourceRoot, child, destRoot, rules, stats);
+            } else if (FileOps.isRealDirectory(child) && rules.decision(rel(sourceRoot, child, true)) == null) {
+                movePieces(sourceRoot, child, destRoot, rules, stats);  // a folder backed up, with something in it that is not
+            }
+        }
+    }
+
     private static void moveReplacing(Path sourceRoot, Path source, Path destRoot, Rules rules, Map<String, Object> stats)
             throws IOException {
         Path dest = destRoot.resolve(sourceRoot.relativize(source).toString());
         boolean dir = FileOps.isRealDirectory(source);  // a junction moves as itself
-        if (dir && hasDroppedDescendant(sourceRoot, source, rules)) {
-            // Move it piece by piece, leaving what is dropped behind.
+        if (dir && holdsWhatDoesNotPersist(sourceRoot, source, rules)) {
+            // Move it piece by piece, leaving what does not persist behind.
             Files.createDirectories(dest);
-            for (Path child : FileOps.children(source)) {
-                if (!Boolean.FALSE.equals(rules.decision(rel(sourceRoot, child, Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS))))) {
-                    moveReplacing(sourceRoot, child, destRoot, rules, stats);
-                }
-            }
+            movePieces(sourceRoot, source, destRoot, rules, stats);
             return;
         }
         if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {

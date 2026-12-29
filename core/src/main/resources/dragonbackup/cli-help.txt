@@ -56,7 +56,7 @@ The commands the mods run themselves (mod-backup and others) are described in
 docs/mod-interface.md.
 
 @@ list
-Usage: PROG --store STORE list [--json]
+Usage: PROG --store STORE list [--snapshots LIST] [--json]
 
 Lists the store's snapshots, oldest first: number, time saved, Minecraft version, number
 of chunks and files, how much the snapshot added to the store, and its name.
@@ -356,7 +356,7 @@ Usage: PROG --store STORE note SNAPSHOT [TEXT... | --note TEXT]
 Sets the note of a snapshot (what it was for, what to look out for), replacing any note
 it had; without TEXT, removes it. list --json and the mods' info command show it. A note
 can also be given when a backup is made (backup --note, or at the end of the mods'
-/dragonbackup start).
+/dragonbackup start). Refused while a backup or an edit is writing to the store.
 
 Examples:
   PROG --store dragon_backups/MyWorld note latest Before the wither fight
@@ -624,8 +624,11 @@ Checks and output:
                            changed without a new time keeps its earlier content in the
                            snapshots, until it is read in its turn (within 24 sources).
                            By default every file is read
-  --skip-unreadable        Import the other sources when some cannot be read, and list
-                           those
+  --skip-unreadable-sources
+                           A source (a folder, an archive or a link) that cannot be read,
+                           or has no world in it, is left out whole and listed, and the
+                           others are imported. Without it, one such source stops the
+                           import
   --no-partial             A zip cut off before its end (copied while it was being
                            written) cannot be read, as other damaged archives. Without
                            it, what the zip holds whole is imported as a partial snapshot
@@ -635,6 +638,9 @@ Checks and output:
                            private/logs/partial-snapshot-N.json in the store lists what
                            the zip held
   --report F               Append one JSON line per snapshot to F (sizes, timings, stats)
+  --keep-free SIZE         Space to keep free where the store and those copies are, such as
+                           2GB (default auto: 1 GB, or a tenth of what is imported if
+                           more; 0: none)
   --temp-base DIR          Where downloads and extracted copies go (default: a folder
                            next to the store)
 Ignore rules:
@@ -652,7 +658,8 @@ Usage: PROG --store STORE validate SNAPSHOT WORLD [--full-validate]
 
 Checks that a snapshot reproduces the world folder WORLD exactly (what the mods run after
 every backup, against the copy they backed up). SNAPSHOT is a snapshot number or "latest".
-Exits with status 1 and lists the differences if it does not.
+Exits with status 1 and lists the differences if it does not. A file WORLD has and the
+snapshot does not is not reported: backups leave out what the rules say.
 
 Options:
   --full-validate  Rebuild every chunk and file of the snapshot, instead of only those it

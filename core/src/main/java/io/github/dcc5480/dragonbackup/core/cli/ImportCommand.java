@@ -168,6 +168,9 @@ final class ImportCommand {
         for (String file : files) {
             List<String> lines = new ArrayList<>();
             for (String line : Files.readAllLines(Paths.get(file), StandardCharsets.UTF_8)) {
+                if (lines.isEmpty() && line.startsWith("\uFEFF")) {
+                    line = line.substring(1);  // the mark Notepad begins a file with
+                }
                 if (!line.trim().startsWith("#")) {
                     lines.add(line);
                 }
@@ -243,7 +246,7 @@ final class ImportCommand {
         if (sort.equals("last-played")) {
             sort = "saved";
         }
-        boolean skipUnreadable = a.flag("--skip-unreadable");
+        boolean skipUnreadable = a.flag("--skip-unreadable-sources");
         SourceTimes.cutOffZips = !a.flag("--no-partial");
         List<Unreadable> unreadable = new ArrayList<>();
         if (sort.equals("saved")) {
@@ -262,7 +265,14 @@ final class ImportCommand {
             for (Unreadable u : stopping) {
                 msg.append("\n  ").append(u.problem);
             }
-            throw new IOException(msg.append("\nLeave them out, or add --skip-unreadable to import the rest.").toString());
+            throw new IOException(msg.append("\nLeave them out, or add --skip-unreadable-sources to import the rest.").toString());
+        }
+        if (items.isEmpty()) {
+            StringBuilder msg = new StringBuilder("none of the sources can be imported:");
+            for (Unreadable u : unreadable) {
+                msg.append("\n  ").append(u.problem);
+            }
+            throw new IOException(msg.toString());
         }
         boolean restoreCheck = a.flag("--restore-check");
         Path report = a.one("--report") == null ? null : Paths.get(a.one("--report")).toAbsolutePath();
@@ -271,6 +281,10 @@ final class ImportCommand {
         Path store = storePath.toRealPath();
         Path temp = a.one("--temp-base") != null ? Paths.get(a.one("--temp-base")).toAbsolutePath().normalize()
                 : store.resolveSibling("." + store.getFileName() + "-import");
+        Long keepFree = Main.keepFree(a);
+        ImportSources.guard = keepFree == null ? null : new io.github.dcc5480.dragonbackup.core.util.SpaceGuard(temp,
+                keepFree == SnapshotCreator.AUTO_KEEP_FREE ? io.github.dcc5480.dragonbackup.core.util.SpaceGuard.MIN_RESERVE : keepFree,
+                keepFree == SnapshotCreator.AUTO_KEEP_FREE);
         Log.setup(store, "import");
         Map<String, Object> logArgs = new LinkedHashMap<>();
         logArgs.put("store", store);
@@ -286,6 +300,7 @@ final class ImportCommand {
         long addedTotal = 0;
         long withoutDiffsTotal = 0;
         int imported = 0;
+        int left = 0;  // items with nothing that can be imported (--sort given finds them in their turn)
         ExecutorService downloader = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "dragonbackup-download");
             t.setDaemon(true);
@@ -296,9 +311,15 @@ final class ImportCommand {
             String worldName = a.one("--world-name");
             Long previousSavedAt = null;
             String linkedEnvStore = null;
+            Long newestBackup = null;
             for (int v : backupStore.snapshotVersions()) {
                 Map<String, Object> m = Manifests.loadMain(backupStore, v);
                 Object meta = m.get("metadata");
+                try {
+                    newestBackup = Instant.parse(String.valueOf(m.get("created_at"))).toEpochMilli();
+                } catch (java.time.DateTimeException e) {
+                    // no time to compare with
+                }
                 if (!(meta instanceof Map)) {
                     continue;
                 }
@@ -378,7 +399,12 @@ final class ImportCommand {
                                 if (ImportSources.isArchive(fetched)) {
                                     root = temp.resolve("extracted-" + roots.size());
                                     ImportSources.deleteTree(root);
-                                    ImportSources.Partial part = ImportSources.extract(fetched, root, !a.flag("--no-partial"));
+                                    List<String> links = new ArrayList<>();
+                                    ImportSources.Partial part = ImportSources.extract(fetched, root, !a.flag("--no-partial"), links);
+                                    if (!links.isEmpty()) {
+                                        warn(s.key + ": " + links.size() + " link(s) in the archive were left out: "
+                                                + String.join(", ", links.subList(0, Math.min(5, links.size()))) + (links.size() > 5 ? ", ..." : ""), null);
+                                    }
                                     cleanup.add(root);
                                     if (part != null) {
                                         part.root = root;
@@ -398,7 +424,7 @@ final class ImportCommand {
                             String problem = describe(s, e) + (cutOff
                                     ? " (the zip is cut off before its end, and what it holds whole has no world in it)" : "");
                             if (!skipUnreadable && !cutOff) {
-                                throw failure(prefix, "cannot be read (add --skip-unreadable to import the rest)",
+                                throw failure(prefix, "cannot be read (add --skip-unreadable-sources to import the rest)",
                                         Collections.singletonList(problem), it, temp);
                             }
                             it = it.without(s);
@@ -410,6 +436,7 @@ final class ImportCommand {
                         }
                     }
                     if (it == null) {
+                        left++;
                         continue;
                     }
                     if (envDir != null && world != null && (envDir.equals(world) || envDir.startsWith(world))) {
@@ -446,6 +473,11 @@ final class ImportCommand {
                                 + ", before the previous source (" + SHOWN_TIME.format(Instant.ofEpochMilli(previousSavedAt))
                                 + "); are the sources oldest first?", null);
                     }
+                    if (previousSavedAt == null && newestBackup != null && savedAt < newestBackup) {
+                        warn(prefix + ": saved " + SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)) + ", before the store's newest snapshot ("
+                                + SHOWN_TIME.format(Instant.ofEpochMilli(newestBackup)) + "): the snapshots are numbered in the order they are"
+                                + " made, so \"latest\" is now this older world until the next backup", null);
+                    }
                     long worldBytes = size(world);
 
                     double backupSeconds = 0;
@@ -456,6 +488,7 @@ final class ImportCommand {
                         SnapshotCreator.Options opt = new SnapshotCreator.Options();
                         opt.name = s.label;
                         opt.worldName = worldName;
+                        opt.keepFree = Main.keepFree(a);
                         opt.policy = policy;
                         opt.minecraftInfoPath = world;
                         opt.threads = threads;
@@ -551,6 +584,12 @@ final class ImportCommand {
                     }
                     Main.updateMetadata(backupStore, s.version, mark);
                     if (env != null) {
+                        // The world's too: it may have been imported before its environment was given.
+                        Map<String, Object> links = new LinkedHashMap<>();
+                        links.put("linked_environment_snapshot_version", (long) env.version);
+                        links.put("linked_environment_store", envStorePath.toString());
+                        links.put("linked_environment_name", envName);
+                        Main.updateMetadata(backupStore, s.version, links);
                         Main.updateMetadata(envStore, env.version, Collections.singletonMap("linked_world_snapshot_version", (Object) (long) s.version));
                     }
                     s.validated = true;
@@ -597,6 +636,9 @@ final class ImportCommand {
                 }
             }
 
+            if (left == items.size()) {
+                throw new Failed("none of the sources can be imported (see the warnings above)");
+            }
             long t4 = System.nanoTime();
             List<String> problems = verifyAll(backupStore, "snapshot ");
             if (envStore != null) {
@@ -647,7 +689,7 @@ final class ImportCommand {
     }
 
     /**
-     * Warns about a source left out by --skip-unreadable, saying what of its item is still
+     * Warns about a source left out by --skip-unreadable-sources, saying what of its item is still
      * imported (rest, null if nothing), and adds a report line for it.
      */
     private void skip(Path report, String prefix, Source s, boolean world, String problem, Item rest) throws IOException {
@@ -791,6 +833,7 @@ final class ImportCommand {
             opt.snapshotKind = "environment";
             opt.name = it.label();
             opt.worldName = envName;
+            opt.keepFree = Main.keepFree(a);
             opt.policy = policy;
             opt.threads = threads;
             opt.createdAt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(savedAt), ZoneOffset.UTC);
@@ -960,7 +1003,8 @@ final class ImportCommand {
     }
 
     private static Path downloadDir(Path temp, Source s) {
-        return temp.resolve("download-" + Integer.toHexString(s.key.hashCode()));
+        return temp.resolve("download-" + Integer.toHexString(s.key.hashCode())
+                + Integer.toHexString(new StringBuilder(s.key).reverse().toString().hashCode()));
     }
 
     /** Starts downloading the URL sources of the current and next items. */

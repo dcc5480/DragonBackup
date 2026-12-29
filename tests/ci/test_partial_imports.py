@@ -174,7 +174,7 @@ def test_a_region_file_cut_in_its_header_is_listed_as_before(tmp_path):
 
 @pytest.mark.parametrize('sort', ['saved', 'given'])
 def test_a_zip_cut_before_its_level_dat_is_skipped(tmp_path, sort):
-    """No world in what it holds whole: skipped with a warning, without --skip-unreadable,
+    """No world in what it holds whole: skipped with a warning, without --skip-unreadable-sources,
     whether ordering by save time or extraction finds it."""
     a = world(tmp_path / 'a' / 'world', 'a', 1_700_000_000_000)
     b = world(tmp_path / 'b' / 'world', 'b', 1_700_000_100_000)
@@ -185,6 +185,11 @@ def test_a_zip_cut_before_its_level_dat_is_skipped(tmp_path, sort):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'skipped the world' in proc.stderr and 'has no world in it' in proc.stderr, proc.stderr
     assert [e['version'] for e in json.loads(cli('--store', str(store), 'list', '--json').stdout)] == [0]
+    # With nothing else to import, that is a failure.
+    alone = tmp_path / 'alone'
+    proc = cli('--store', str(alone), 'import', str(archive), '--sort', sort)
+    assert proc.returncode == 1 and 'none of the sources can be imported' in proc.stderr, proc.stdout + proc.stderr
+    assert 'has no world in it' in proc.stderr and not list(alone.glob('snapshots/*.json'))
 
 
 def test_a_zip_cut_before_its_level_dat_keeping_level_dat_old_is_imported(tmp_path):

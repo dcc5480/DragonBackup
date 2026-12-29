@@ -328,7 +328,14 @@ final class Orphans {
             Path root = Paths.get(String.valueOf(e.getOrDefault("path", "")));
             if (STATUS_QUEUED.equals(e.get("status"))) {
                 if (Files.exists(root)) {
-                    FileOps.deleteWithRetries(root);
+                    try {
+                        FileOps.deleteWithRetries(root);
+                    } catch (IOException failed) {
+                        // Files another account owns, or a program holds: it stays queued, and holds up nothing.
+                        Log.warning("Could not delete " + root + " (tried again before the next backup): " + failed.getMessage());
+                        retained.add(e);
+                        continue;
+                    }
                     if (kept != null) {
                         summary.put("deleted_" + kept, (Long) summary.get("deleted_" + kept) + 1);
                     } else {

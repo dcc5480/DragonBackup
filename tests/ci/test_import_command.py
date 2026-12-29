@@ -184,7 +184,7 @@ def test_import_refuses_ambiguous_sources(tmp_path):
 def test_import_names_unreadable_sources(tmp_path):
     """With --no-partial, a zip cut off while it was being written (as a backup copied mid-write
     leaves it) or an empty one is named with the reason before anything is imported;
-    --skip-unreadable imports the rest and reports what it left out. (Without it, a cut-off zip
+    --skip-unreadable-sources imports the rest and reports what it left out. (Without it, a cut-off zip
     is a partial snapshot: test_partial_imports.py.)"""
     good = tmp_path / 'good' / 'world'
     write_world(good, VERSION, 'a')
@@ -201,13 +201,13 @@ def test_import_names_unreadable_sources(tmp_path):
     assert proc.returncode == 1
     assert '2 source(s) cannot be read, so nothing was imported' in proc.stderr
     assert f'{cut}: the zip file is cut off' in proc.stderr and f'{empty}: the file is empty' in proc.stderr
-    assert '--skip-unreadable' in proc.stderr and not store.exists()
+    assert '--skip-unreadable-sources' in proc.stderr and not store.exists()
 
     proc = cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given', '--no-partial')
     assert proc.returncode == 1 and f'{cut}: the zip file is cut off' in proc.stderr
 
     proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
-                     '--skip-unreadable', '--report', str(report), '--no-partial')
+                     '--skip-unreadable-sources', '--report', str(report), '--no-partial')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count('skipped the world, which cannot be read') == 2
     assert len(_snapshot_metadata(store)) == 2
@@ -217,6 +217,23 @@ def test_import_names_unreadable_sources(tmp_path):
     # A world folder given as its own environment is refused before anything is read.
     proc = cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--environments', str(good))
     assert proc.returncode == 2 and 'is the world folder' in proc.stderr
+
+
+@pytest.mark.parametrize('sort', ['saved', 'given'])
+def test_an_archive_with_a_file_name_the_system_refuses_is_an_unreadable_source(tmp_path, sort):
+    good = tmp_path / 'good' / 'world'
+    write_world(good, VERSION, 'a')
+    (good / 'data').mkdir(exist_ok=True)
+    (good / 'data' / 'odd_name.dat').write_bytes(b'x')
+    archive = tmp_path / 'odd.zip'
+    shutil.make_archive(str(archive.with_suffix('')), 'zip', good.parent, 'world')
+    archive.write_bytes(archive.read_bytes().replace(b'odd_name.dat', b'odd\0name.dat'))
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', str(archive), str(good), '--sort', sort)
+    assert proc.returncode == 1 and 'this system does not allow' in proc.stderr, proc.stdout + proc.stderr
+    proc = cli('--store', str(store), 'import', str(archive), str(good), '--sort', sort, '--skip-unreadable-sources')
+    assert proc.returncode == 0 and 'skipped the world' in proc.stderr, proc.stdout + proc.stderr
+    assert len(_snapshot_metadata(store)) == 1
 
 
 def _java_cli_loud(*args):
@@ -332,7 +349,7 @@ def test_import_with_environments(tmp_path):
 
 @pytest.mark.parametrize('sort', ['saved', 'given'])
 def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
-    """With --skip-unreadable (and --no-partial), a world whose zip is cut off still has its environment imported
+    """With --skip-unreadable-sources (and --no-partial), a world whose zip is cut off still has its environment imported
     on its own, and an environment whose zip is cut off still has its world imported, both
     when ordering reads the sources first and when extraction finds the problem."""
     servers = [_server_with_mods(tmp_path / f'hourly.{1 - i}', side, 10 + i) for i, side in enumerate('ab')]
@@ -343,7 +360,7 @@ def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
         cut.append(z)
     store = tmp_path / 'stores' / 'world-store'
     proc = cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
-                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable', '--no-partial')
+                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable-sources', '--no-partial')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f'skipped the world, which cannot be read: {cut[0]}: the zip file is cut off' in proc.stderr
     assert 'its environment is imported on its own' in proc.stderr
@@ -485,3 +502,64 @@ def test_import_orders_zip_links_by_save_time(tmp_path):
     finally:
         server.shutdown()
         plain.shutdown()
+
+
+def test_import_zip_names_of_old_programs(tmp_path):
+    """Names in a zip without the UTF-8 mark: DOS's code page, on every Java."""
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    (world / 'data').mkdir(exist_ok=True)
+    (world / 'data' / 'x.txt').write_text('hi')
+    archive = tmp_path / 'old.zip'
+
+    class Dos(zipfile.ZipInfo):
+        def _encodeFilenameFlags(self):
+            return self.filename.encode('cp437'), 0
+
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(world.rglob('*')):
+            if p.is_file():
+                info = Dos('Überwelt/' + p.relative_to(world).as_posix().replace('data/x.txt', 'data/ä.txt'), (2024, 1, 1, 0, 0, 0))
+                z.writestr(info, p.read_bytes(), zipfile.ZIP_DEFLATED)
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', str(archive))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    import unicodedata
+    assert 'ä.txt' in {unicodedata.normalize('NFC', p.name) for p in (out / 'data').iterdir()}
+
+
+def test_import_tar_links(tmp_path):
+    """tar stores a file it has already as a hard link to it: it has that file's content. Links to elsewhere are named, not followed."""
+    import io
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    (world / 'data').mkdir(exist_ok=True)
+    (world / 'data' / 'a.txt').write_text('hello')
+    archive = tmp_path / 'w.tar.gz'
+    with tarfile.open(archive, 'w:gz') as t:
+        t.add(world, 'world')
+        for name, kind, target in (('world/data/hard.txt', tarfile.LNKTYPE, 'world/data/a.txt'), ('world/data/soft.txt', tarfile.SYMTYPE, '/etc/hosts')):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, target
+            t.addfile(info, io.BytesIO())
+    store = tmp_path / 'store'
+    proc = _java_cli_loud('--store', str(store), 'import', str(archive))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'soft.txt' in proc.stdout + proc.stderr
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert (out / 'data' / 'hard.txt').read_text() == 'hello' and not (out / 'data' / 'soft.txt').exists()
+
+
+def test_import_keeps_space_free_and_reads_lists_with_a_byte_order_mark(tmp_path):
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    listed = tmp_path / 'list.txt'
+    listed.write_text(str(world) + '\n', encoding='utf-8-sig')  # as Notepad saves it
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', '--sources-file', str(listed), '--keep-free', '1000000TB')
+    assert proc.returncode != 0 and '--keep-free' in proc.stdout + proc.stderr
+    proc = cli('--store', str(store), 'import', '--sources-file', str(listed), '--keep-free', '0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr

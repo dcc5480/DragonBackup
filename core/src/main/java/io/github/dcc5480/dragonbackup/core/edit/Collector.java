@@ -139,9 +139,10 @@ public final class Collector {
     @SuppressWarnings("unchecked")
     void name(Map<String, Object> regions, Map<String, Object> files, Predicate<String> keys, Predicate<String> regionKeys) {
         for (Map.Entry<String, Object> e : files.entrySet()) {
-            Integer version = keys.test(e.getKey()) ? Manifests.parseFileRef(e.getValue()).version : null;
-            if (version != null) {
-                namedFiles.computeIfAbsent(e.getKey(), k -> new HashSet<>()).add(version);
+            // Removed by then: the version it had before is not this snapshot's.
+            Manifests.Ref ref = keys.test(e.getKey()) ? Manifests.parseFileRef(e.getValue()) : null;
+            if (ref != null && ref.version != null && !ref.removed) {
+                namedFiles.computeIfAbsent(e.getKey(), k -> new HashSet<>()).add(ref.version);
             }
         }
         for (Map.Entry<String, Object> r : regions.entrySet()) {
@@ -168,7 +169,8 @@ public final class Collector {
                         }
                     }
                 } else if (!k.startsWith("_")) {
-                    Integer version = Manifests.parseChunkRef(c.getValue()).version;
+                    Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+                    Integer version = ref.removed ? null : ref.version;
                     int comma = k.indexOf(',');
                     if (version != null && comma > 0) {
                         int key = BackupStore.chunkKey(Integer.parseInt(k.substring(0, comma).trim()), Integer.parseInt(k.substring(comma + 1).trim()));
@@ -247,6 +249,43 @@ public final class Collector {
                 && !namedFiles.getOrDefault(path, Collections.emptySet()).contains(version);
     }
 
+    /**
+     * Whether a dead version of a file that names another file's version (crossFileReferences)
+     * must keep its content until its own file is collected: a kept version of its file is built
+     * on it, or yet another file's version names it.
+     */
+    private boolean keptIsBuiltOn(String path, int version, Map<String, List<Object[]>> crossByTarget) throws IOException {
+        if (store.isFileDiff(path, version) == null) {
+            return false;  // collected already
+        }
+        if (crossByTarget.containsKey(path + "\0" + version)) {
+            return true;
+        }
+        Set<Integer> bases = deadBases.get(path);
+        if (bases == null) {
+            bases = new HashSet<>();
+            for (int[] r : store.fileRows(path)) {
+                if (deadFile(path, r[0])) {
+                    continue;
+                }
+                // Down the chain, to a full version, another file's or one seen already.
+                String[] base = fileDiffBase(path, r[0]);
+                while (base != null && base[0].equals(path)) {
+                    int b = Integer.parseInt(base[1]);
+                    if (deadFile(path, b) && !bases.add(b)) {
+                        break;
+                    }
+                    base = b < r[0] ? fileDiffBase(path, b) : null;
+                }
+            }
+            deadBases.put(path, bases);
+        }
+        return bases.contains(version);
+    }
+
+    /** By file, its dead versions a kept version of it is built on, as they were before the file was collected. */
+    private final Map<String, Set<Integer>> deadBases = new HashMap<>();
+
     private void collectFile(String path, Map<String, List<Object[]>> crossByTarget, boolean dryRun) throws IOException {
         List<int[]> rows = store.fileRows(path);
         TreeSet<Integer> dead = new TreeSet<>();
@@ -270,7 +309,7 @@ public final class Collector {
         }
         for (int d : dead) {
             for (Object[] ref : crossByTarget.getOrDefault(path + "\0" + d, Collections.emptyList())) {
-                if (!deadFile((String) ref[0], (Integer) ref[1])) {
+                if (!deadFile((String) ref[0], (Integer) ref[1]) || keptIsBuiltOn((String) ref[0], (Integer) ref[1], crossByTarget)) {
                     deps.computeIfAbsent(d, k -> new ArrayList<>()).add(new Object[]{ref[0], ref[1]});
                 }
             }
@@ -472,8 +511,10 @@ public final class Collector {
                     stats.fileVersionsDeleted++;
                 }
             }
-        } finally {
             store.holdCommits(false);
+        } catch (Throwable t) {
+            store.abandonHeld();  // versions built on one replaced already may not be done yet
+            throw t;
         }
     }
 
@@ -810,8 +851,10 @@ public final class Collector {
                     stats.chunkVersionsDeleted++;
                 }
             }
-        } finally {
             store.holdCommits(false);
+        } catch (Throwable t) {
+            store.abandonHeld();  // versions built on one replaced already may not be done yet
+            throw t;
         }
     }
 

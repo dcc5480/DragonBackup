@@ -5,10 +5,12 @@ version no snapshot names, storing whole what was built on them."""
 import gzip
 import json
 import os
+import random
 import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import uuid as uuidlib
 import zlib
 from pathlib import Path
@@ -1043,3 +1045,163 @@ def test_deleting_a_middle_snapshot_rewrites_only_what_changed_in_it(tmp_path):
     for index in (0, 1, 3, 4):
         problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+
+
+def _lines(seed, n):
+    return ''.join('%032x\n' % random.Random(seed * 100000 + i).getrandbits(128) for i in range(n))
+
+
+def _backup(store, world, *args):
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--keep-free', '0', *args)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _deep_ok(store):
+    proc = cli('--store', str(store), 'verify', 'all', '--deep')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_deleting_keeps_files_built_on_another_files_deleted_version(tmp_path):
+    """Two files that were the same once: one's later version is stored as a difference from
+    a version of the other. Deleting the snapshot of that one must leave it whole."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    for step in range(2):
+        for name, seed in (('a.txt', 2), ('b.txt', 3)):
+            (world / name).write_text(_lines(1, 3000) + (_lines(seed, 200) if step else ''))
+        _backup(store, world)
+    proc = cli('--store', str(store), 'delete', '0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _deep_ok(store)
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '1', str(out)).returncode == 0
+    assert {p.name: p.read_text() for p in out.iterdir()} == {p.name: p.read_text() for p in world.iterdir()}
+
+
+def test_removing_private_files_keeps_those_other_snapshots_share(tmp_path):
+    """A chunk range backup shares the private section of the snapshot before it: removing from
+    one of the two leaves the other's, whichever it is."""
+    world = tmp_path / 'world'
+    region = RegionFileWriter(world / 'region' / 'r.0.0.mca')
+    region.add_chunk(0, 0, chunk_with_owner(PLAYER, 100), timestamp=1700000000)
+    region.add_chunk(1, 0, chunk_with_owner(OTHER, 100), timestamp=1700000000)
+    region.finalize()
+    (world / 'secret').mkdir()
+    (world / 'secret' / 'player.txt').write_text('player data\n' * 50)
+    for chosen, other in ((0, 1), (1, 0)):
+        store = tmp_path / f'store-{chosen}'
+        _backup(store, world, '--private', 'secret/')
+        _backup(store, world, '--from', '0,0', '--to', '1,1')
+        proc = cli('--store', str(store), 'remove', '--path', 'secret/', '--snapshots', str(chosen))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        for version, there in ((chosen, False), (other, True)):
+            out = tmp_path / f'out-{chosen}-{version}'
+            assert cli('--store', str(store), 'restore', str(version), str(out)).returncode == 0
+            assert (out / 'secret' / 'player.txt').exists() == there, (chosen, version)
+        _deep_ok(store)
+
+
+def test_what_is_deleted_is_erased_from_the_mirror_too(tmp_path):
+    world, store, mirror = tmp_path / 'world', tmp_path / 'stores' / 'World', tmp_path / 'mirror'
+    world.mkdir()
+    secrets = [random.Random(n).randbytes(700_000) for n in range(12)]
+    for n, data in enumerate(secrets):
+        (world / f'{n}.bin').write_bytes(data)
+    _backup(store, world)
+    for n in range(12):
+        (world / f'{n}.bin').write_bytes(random.Random(100 + n).randbytes(9000))
+    _backup(store, world)
+    _backup(store, world, '--mirror', str(mirror))
+    proc = cli('--store', str(store), 'delete', '0', '--mirror', str(mirror))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for db in (store / 'store.db', next(mirror.rglob('store.db'))):
+        data = b''.join(p.read_bytes() for p in db.parent.glob(db.name + '*'))
+        assert not [n for n, s in enumerate(secrets) if s[1000:1032] in data], db
+        assert db.stat().st_size < 4_000_000, 'the space is given back'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='holds the lock with fcntl')
+def test_a_backup_that_waited_for_an_edit_writes_to_the_store_it_left(tmp_path):
+    """An edit ends by putting a compacted database in the store's place. A backup that opened
+    the store before that, and waited, must not write to the file replaced."""
+    import fcntl
+    import subprocess
+    from java_cli import java_command, java_env
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    (world / 'a.txt').write_text('one')
+    _backup(store, world)
+    (world / 'a.txt').write_text('two')
+    with open(store / 'write.lock', 'w') as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        proc = subprocess.Popen([*java_command(), '--store', str(store), 'backup', str(world), '--no-environment', '--keep-free', '0'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=java_env())
+        time.sleep(4)  # it has the database open by now, and waits
+        assert proc.poll() is None
+        conn = sqlite3.connect(store / 'store.db')
+        conn.execute('VACUUM INTO ?', (str(store / 'compacted.db'),))
+        conn.close()
+        for extra in store.glob('store.db-*'):
+            extra.unlink()
+        os.replace(store / 'compacted.db', store / 'store.db')
+    out = proc.communicate(timeout=120)[0]
+    assert proc.returncode == 0, out
+    assert cli('--store', str(store), 'restore', '1', str(tmp_path / 'out')).returncode == 0
+    assert (tmp_path / 'out' / 'a.txt').read_text() == 'two'
+    _deep_ok(store)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='holds the lock with fcntl')
+def test_a_note_waits_for_no_one_and_changes_nothing_while_the_store_is_written(tmp_path):
+    import fcntl
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    (world / 'a.txt').write_text('one')
+    _backup(store, world)
+    path = next((store / 'snapshots').glob('*.json'))
+    before = path.read_bytes()
+    with open(store / 'write.lock', 'w') as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        proc = cli('--store', str(store), 'note', '0', 'A note')
+        assert proc.returncode == 1 and 'change the note once it is done' in proc.stderr, proc.stdout + proc.stderr
+        assert path.read_bytes() == before
+    assert cli('--store', str(store), 'note', '0', 'A note').returncode == 0
+    assert b'A note' in path.read_bytes()
+
+
+def test_a_damaged_version_is_reported_for_each_snapshot_that_has_it(tmp_path):
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    (world / 'same.txt').write_text(_lines(1, 100))
+    for step in range(3):
+        (world / 'step.txt').write_text(str(step))
+        _backup(store, world)
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute("UPDATE files SET data = zeroblob(length(data)) WHERE path = 'same.txt'")
+    conn.commit()
+    conn.close()
+    proc = cli('--store', str(store), 'verify', 'all', '--deep')
+    assert proc.returncode != 0
+    for version in range(3):
+        one = cli('--store', str(store), 'verify', str(version), '--deep')
+        assert one.returncode != 0, version
+        line = next(l for l in (proc.stdout + proc.stderr).splitlines() if f'#{version}' in l or f'napshot {version}' in l)
+        assert 'OK' not in line, line
+
+
+def test_a_damaged_newest_snapshot_file_stops_neither_backups_nor_its_deletion(tmp_path):
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    (world / 'a.txt').write_text('one')
+    _backup(store, world)
+    (world / 'a.txt').write_text('two')
+    _backup(store, world)
+    next((store / 'snapshots').glob('*_1.json')).write_text('{')
+    (world / 'a.txt').write_text('three')
+    _backup(store, world)
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '2', str(out)).returncode == 0
+    assert (out / 'a.txt').read_text() == 'three'
+    proc = cli('--store', str(store), 'delete', '1')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _deep_ok(store)

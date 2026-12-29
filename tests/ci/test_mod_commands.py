@@ -695,3 +695,89 @@ def test_a_world_still_in_use_on_windows_is_left_prepared(tmp_path):
     proc = cli('complete-restore-swap', '--state-file', str(path))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (live / 'level.dat').read_text() == 'new'
+
+
+@pytest.mark.skipif(os.name == 'nt' or hasattr(os, 'geteuid') and os.geteuid() == 0, reason='needs a folder its owner cannot delete from')
+def test_a_queued_copy_that_cannot_be_deleted_stays_queued(tmp_path):
+    """Every backup and restore tidies this queue first: an entry it cannot delete must not stop them, nor the others."""
+    temp_base, store = tmp_path / '.temp-copies', tmp_path / 'dragon_backups' / 'World1'
+    stuck, other = temp_base / 'dragonbackup_stuck', temp_base / 'dragonbackup_other'
+    write(stuck, {'world/level.dat': 'old'})
+    write(other, {'world/level.dat': 'old'})
+    queue = tmp_path / 'dragon_backups' / 'orphaned-data.json'
+    orphan_manifest(queue, [{'category': 'tempcopy', 'path': str(p), 'status': 'queued', 'world_name': 'W'} for p in (stuck, other)])
+    (stuck / 'world').chmod(0o555)
+    try:
+        proc = cli('--store', str(store), 'advance-tempcopy-queue', '--temp-base', str(temp_base), '--json')
+    finally:
+        (stuck / 'world').chmod(0o755)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not other.exists() and stuck.exists()
+    assert [Path(e['path']).name for e in json.loads(queue.read_text())['entries']] == ['dragonbackup_stuck']
+    assert cli('--store', str(store), 'advance-tempcopy-queue', '--temp-base', str(temp_base), '--json').returncode == 0
+    assert not stuck.exists()
+
+
+def _swap_game_folder(tmp_path, state):
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps(dict(state, status='prepared_external_swap')))
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(path.read_text())['status'] == 'swapped'
+
+
+def test_a_game_folder_swap_with_names_differing_in_case(tmp_path):
+    """The snapshot has Mods/, the game folder mods/: one folder on most Windows and Mac
+    disks, two on others. The current one is moved aside either way, never written over."""
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    write(restored, {'Mods/old.jar': 'as in the snapshot'})
+    _swap_game_folder(tmp_path, state)
+    assert (live / 'Mods' / 'old.jar').read_text() == 'as in the snapshot'
+    assert not (live / 'mods' / 'new.jar').exists()
+    assert (rollback / 'mods' / 'new.jar').read_text() == 'added since'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='makes a symbolic link')
+def test_a_game_folder_swap_keeps_a_linked_saves_folder(tmp_path):
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    write(tmp_path / 'disk2', {'Mine/level.dat': 'my world'})
+    (live / 'saves').symlink_to(tmp_path / 'disk2')
+    _swap_game_folder(tmp_path, state)
+    assert (live / 'saves').is_symlink() and (live / 'saves' / 'Mine' / 'level.dat').read_text() == 'my world'
+
+
+def test_a_swap_that_fails_before_it_moves_anything_is_called_failed(tmp_path):
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    before = {p: p.read_bytes() for p in live.rglob('*') if p.is_file()}
+    path = tmp_path / 'restore-state.json'
+    write(tmp_path, {'server__old/in the way.txt': 'x'})
+    path.write_text(json.dumps(dict(state, status='prepared_external_swap', restored_environment_path=str(tmp_path / 'gone'))))
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode != 0
+    assert json.loads(path.read_text())['status'] == 'swap_failed'
+    assert {p: p.read_bytes() for p in live.rglob('*') if p.is_file()} == before
+
+
+def test_validate_lists_files_the_world_no_longer_has(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    write(source, {'level.dat': 'level', 'data/map_1.dat': 'map'})
+    backup(store, source)
+    assert cli('--store', str(store), 'validate', '0', str(source)).returncode == 0
+    (source / 'data' / 'map_1.dat').unlink()
+    proc = cli('--store', str(store), 'validate', '0', str(source))
+    assert proc.returncode != 0 and 'data/map_1.dat' in proc.stdout + proc.stderr and 'INVALID' in proc.stdout + proc.stderr
+    # A snapshot of the world without it says so, and holds nothing the world lacks.
+    backup(store, source)
+    proc = cli('--store', str(store), 'validate', '1', str(source))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_options_of_other_commands_are_refused(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    write(source, {'level.dat': 'level'})
+    proc = cli('--store', str(store), 'backup', str(source), '--no-environment', '--dry-run')
+    assert proc.returncode == 2 and 'backup has no option --dry-run' in proc.stderr
+    assert not store.exists()
+    # The mods' own, which the help leaves out, are taken.
+    proc = cli('--store', str(store), 'backup', str(source), '--no-environment', '--initiated-by', 'player', '--initiated-by-name', 'Alex')
+    assert proc.returncode == 0, proc.stdout + proc.stderr

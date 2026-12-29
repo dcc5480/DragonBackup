@@ -438,7 +438,7 @@ def make_stores(work: Path) -> dict:
                        backups / '_environments' / 'server', '--mirror', mirror]
         if step == 1:
             run('--store', backups / 'world', 'note', '1', 'A note')
-            run('--store', backups / 'world', 'delete', '1', '--confirm')
+            run('--store', backups / 'world', 'delete', '1')
         if step == 2:
             # All of the mirror checked in one sync: a pass ends, so mirror_verified is written too.
             mirror_args += ['--check-every', '1']

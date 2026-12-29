@@ -181,6 +181,13 @@ public final class Nbt {
             this.d = d;
         }
 
+        /** Room for n items of size bytes (an array's length, which may be more than an int holds in bytes). */
+        void need(int n, int size) {
+            if (n < 0 || n > (d.length - pos) / size) {
+                throw new NbtFormatException("Unexpected end of NBT data");
+            }
+        }
+
         void need(int n) {
             if (n < 0 || pos + n > d.length || pos + n < 0) {
                 throw new NbtFormatException("Unexpected end of NBT data");
@@ -330,7 +337,7 @@ public final class Nbt {
                 }
                 case INT_ARRAY: {
                     int len = i32();
-                    need(len < 0 ? -1 : len * 4);
+                    need(len, 4);
                     int[] out = new int[len];
                     for (int i = 0; i < len; i++) {
                         out[i] = ((d[pos] & 0xFF) << 24) | ((d[pos + 1] & 0xFF) << 16) | ((d[pos + 2] & 0xFF) << 8) | (d[pos + 3] & 0xFF);
@@ -340,7 +347,7 @@ public final class Nbt {
                 }
                 case LONG_ARRAY: {
                     int len = i32();
-                    need(len < 0 ? -1 : len * 8);
+                    need(len, 8);
                     long[] out = new long[len];
                     for (int i = 0; i < len; i++) {
                         long v = 0;

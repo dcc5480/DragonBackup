@@ -46,14 +46,56 @@ public final class Verifier {
         public boolean valid() {
             return missing.isEmpty() && mismatches.isEmpty();
         }
+
+        /** Counts another result in, its problems after prefix. */
+        private void add(Result r, String prefix) {
+            chunksTotal.addAndGet(r.chunksTotal.get());
+            chunksFound.addAndGet(r.chunksFound.get());
+            filesTotal.addAndGet(r.filesTotal.get());
+            filesFound.addAndGet(r.filesFound.get());
+            hashChecked.addAndGet(r.hashChecked.get());
+            hashUnhashed.addAndGet(r.hashUnhashed.get());
+            for (String m : new ArrayList<>(r.missing)) {
+                missing.add(prefix + m);
+            }
+            for (String m : new ArrayList<>(r.mismatches)) {
+                mismatches.add(prefix + m);
+            }
+        }
     }
 
     private final BackupStore store;
     private final int threads;
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
-    /** Versions already rebuilt (shared across snapshots so each is checked once). */
-    private final Set<String> checked = ConcurrentHashMap.newKeySet();
+    /**
+     * What was wrong with each version already rebuilt ("" if nothing): shared across snapshots,
+     * so each is checked once and named in every snapshot that has it.
+     */
+    private final Map<String, String> checked = new ConcurrentHashMap<>();
+
+    /** Whether a version is still to be checked; one checked before gives its problem to this snapshot too. */
+    private boolean toCheck(String version, Result result) {
+        String known = checked.putIfAbsent(version, "");
+        if (known != null && !known.isEmpty()) {
+            result.mismatches.add(known);
+        }
+        return known == null;
+    }
+
+    private void mismatch(String version, String problem, Result result) {
+        checked.put(version, problem);
+        result.mismatches.add(problem);
+    }
+    /**
+     * What a snapshot checked before named for each region and file, where all of it was found
+     * and sound. Snapshots share most of what they name, so checking every one costs what
+     * changed between them, not every region of each again.
+     */
+    private final Map<String, Object> intact = new ConcurrentHashMap<>();
+    /** Whether intact is of deep checks. */
+    private boolean intactDeep;
+
     /** The private store and its verifier, once a snapshot names a private snapshot. */
     private BackupStore privateStore;
     private Verifier privateSection;
@@ -112,6 +154,10 @@ public final class Verifier {
     private Result verify(int version, boolean deep, java.util.function.Predicate<String> paths) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
         Result result = new Result(version);
+        if (intactDeep != deep) {
+            intact.clear();
+            intactDeep = deep;
+        }
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "dragonbackup-verify");
             t.setDaemon(true);
@@ -187,24 +233,43 @@ public final class Verifier {
             result.missing.add("private snapshot " + version + ": " + e.getMessage());
             return;
         }
-        result.chunksTotal.addAndGet(r.chunksTotal.get());
-        result.chunksFound.addAndGet(r.chunksFound.get());
-        result.filesTotal.addAndGet(r.filesTotal.get());
-        result.filesFound.addAndGet(r.filesFound.get());
-        result.hashChecked.addAndGet(r.hashChecked.get());
-        result.hashUnhashed.addAndGet(r.hashUnhashed.get());
-        for (String m : new ArrayList<>(r.missing)) {
-            result.missing.add("private: " + m);
-        }
-        for (String m : new ArrayList<>(r.mismatches)) {
-            result.mismatches.add("private: " + m);
-        }
+        result.add(r, "private: ");
     }
 
-    private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result result) throws IOException {
-        BackupStore reader = reader();
+    private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result all) throws IOException {
+        Result result = new Result(all.version);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> before = (Map<String, Object>) intact.get(key);
         String rows = Manifests.rowsRegion(key, entry);
-        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(rows);
+        if (before != null && !rows.equals(Manifests.rowsRegion(key, before))) {
+            before = null;
+        }
+        if (entry.equals(before)) {
+            for (Map.Entry<String, Object> c : entry.entrySet()) {
+                if (!c.getKey().startsWith("_")) {
+                    result.chunksTotal.incrementAndGet();
+                    if (!Manifests.parseChunkRef(c.getValue()).removed) {
+                        result.chunksFound.incrementAndGet();
+                    }
+                }
+            }
+        } else {
+            verifyRegion(key, entry, before, rows, deep, result);
+            if (result.valid()) {
+                intact.put(key, entry);
+            } else {
+                intact.remove(key);
+            }
+        }
+        all.add(result, "");
+    }
+
+    /** before: what a snapshot already checked, all of it sound, names for this region; or null. */
+    private void verifyRegion(String key, Map<String, Object> entry, Map<String, Object> before, String rows, boolean deep, Result result)
+            throws IOException {
+        BackupStore reader = reader();
+        // The region's whole list in one query while it is short: it grows with every backup.
+        Map<Integer, List<BackupStore.VersionInfo>> index = before == null && result.version < 16 ? reader.regionIndex(rows) : null;
         // The timestamp table the snapshot names: present and readable (a restore without it
         // would write zeros). No checksum covers its values.
         Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
@@ -240,13 +305,21 @@ public final class Verifier {
                 result.missing.add(key + ":" + coord);
                 continue;
             }
+            if (before != null && c.getValue().equals(before.get(coord))) {
+                result.chunksFound.incrementAndGet();
+                continue;
+            }
             int comma = coord.indexOf(',');
             int x = Integer.parseInt(coord.substring(0, comma).trim());
             int z = Integer.parseInt(coord.substring(comma + 1).trim());
             BackupStore.VersionInfo info = null;
-            for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
-                if (v.version == ref.version) {
-                    info = v;
+            if (index == null) {
+                info = reader.chunkInfo(rows, x, z, ref.version);
+            } else {
+                for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
+                    if (v.version == ref.version) {
+                        info = v;
+                    }
                 }
             }
             if (info == null) {
@@ -254,7 +327,8 @@ public final class Verifier {
                 continue;
             }
             result.chunksFound.incrementAndGet();
-            if (!deep || !checked.add("chunk\0" + rows + ":" + coord + "\0" + ref.version)) {
+            String id = "chunk\0" + rows + ":" + coord + "\0" + ref.version;
+            if (!deep || !toCheck(id, result)) {
                 continue;
             }
             if (!info.isDiff && info.blobHash != null) {
@@ -262,7 +336,7 @@ public final class Verifier {
                 BackupStore.Row row = reader.getChunk(rows, x, z, ref.version);
                 result.hashChecked.incrementAndGet();
                 if (row == null || !Arrays.equals(XXHash.xxh3Digest(row.data), info.blobHash)) {
-                    result.mismatches.add("chunk " + key + ":" + coord + " v" + ref.version + ": full version does not match its recorded hash");
+                    mismatch(id, "chunk " + key + ":" + coord + " v" + ref.version + ": full version does not match its recorded hash", result);
                 }
                 continue;
             }
@@ -286,15 +360,32 @@ public final class Verifier {
                 problem = Restorer.message(e);
             }
             if (problem != null) {
-                result.mismatches.add("chunk " + key + ":" + coord + " v" + ref.version + ": " + problem);
+                mismatch(id, "chunk " + key + ":" + coord + " v" + ref.version + ": " + problem, result);
             }
         }
     }
 
-    private void verifyFile(String key, Object info, boolean deep, Result result) throws IOException {
+    private void verifyFile(String key, Object info, boolean deep, Result all) throws IOException {
         if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
             return;
         }
+        String known = "file\0" + key;
+        if (info != null && info.equals(intact.get(known))) {
+            all.filesTotal.incrementAndGet();
+            all.filesFound.incrementAndGet();
+            return;
+        }
+        Result result = new Result(all.version);
+        checkFile(key, info, deep, result);
+        if (info != null && result.valid() && result.filesFound.get() == 1) {
+            intact.put(known, info);
+        } else {
+            intact.remove(known);
+        }
+        all.add(result, "");
+    }
+
+    private void checkFile(String key, Object info, boolean deep, Result result) throws IOException {
         result.filesTotal.incrementAndGet();
         Manifests.Ref ref = Manifests.parseFileRef(info);
         if (ref.removed) {
@@ -318,7 +409,8 @@ public final class Verifier {
             return;
         }
         result.filesFound.incrementAndGet();
-        if (!deep || !checked.add("file\0" + key + "\0" + ref.version)) {
+        String id = "file\0" + key + "\0" + ref.version;
+        if (!deep || !toCheck(id, result)) {
             return;
         }
         if (row.contentHash == null) {
@@ -342,7 +434,7 @@ public final class Verifier {
                 problem = row.parts ? "its parts do not match its recorded hash" : "rebuilt, it does not match its recorded hash";
             }
             if (problem != null) {
-                result.mismatches.add("file " + key + " v" + ref.version + ": " + problem);
+                mismatch(id, "file " + key + " v" + ref.version + ": " + problem, result);
             }
             return;
         }
@@ -356,11 +448,11 @@ public final class Verifier {
             }
             result.hashChecked.incrementAndGet();
             if (data == null || !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
-                result.mismatches.add("file " + key + " v" + ref.version + ": does not match its recorded hash");
+                mismatch(id, "file " + key + " v" + ref.version + ": does not match its recorded hash", result);
             }
         } catch (Exception | StackOverflowError e) {
             result.hashChecked.incrementAndGet();
-            result.mismatches.add("file " + key + " v" + ref.version + ": " + Restorer.message(e));
+            mismatch(id, "file " + key + " v" + ref.version + ": " + Restorer.message(e), result);
         }
     }
 

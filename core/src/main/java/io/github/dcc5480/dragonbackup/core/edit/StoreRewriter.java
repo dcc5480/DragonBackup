@@ -520,7 +520,7 @@ public final class StoreRewriter {
     private int rewriteChunk(String region, int key, TreeSet<Integer> holding) throws IOException {
         int x = key >> 5;
         int z = key & 31;
-        List<BackupStore.VersionInfo> versions = store.regionIndex(region).getOrDefault(key, Collections.emptyList());
+        List<BackupStore.VersionInfo> versions = store.chunkVersions(region, x, z);
         int first = holding.first();
         Map<Integer, Integer> baseOf = new HashMap<>();
         Set<Integer> bases = new HashSet<>();

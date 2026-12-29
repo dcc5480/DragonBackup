@@ -6,6 +6,7 @@ import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -399,6 +400,15 @@ public final class ChunkRestorer {
                         entry = regions.get(mcr);
                     }
                 }
+                Manifests.Ref asFile = otherFiles.get(key) == null ? null : Manifests.parseFileRef(otherFiles.get(key));
+                if (asFile != null && asFile.version != null && !asFile.removed && !(entry instanceof Map && hasChunks((Map<String, Object>) entry))
+                        && mayHoldChunks(parts.storeOf(key), key, asFile.version)) {
+                    // Not chunk by chunk, so which chunks it held is not known here: they are not
+                    // taken for absent, which would delete the world's.
+                    problems.add(key + " was damaged when it was backed up, so the snapshot holds it as a whole file only"
+                            + " (restore-files gives it); its chunks are left as they are");
+                    continue;
+                }
                 LinkedHashMap<Integer, byte[]> regionPlan = plan.computeIfAbsent(key, k -> new LinkedHashMap<>());
                 BackupStore store = parts.storeOf(key);
                 ChunkFinisher finisher = new ChunkFinisher(store, key, entry);
@@ -462,6 +472,69 @@ public final class ChunkRestorer {
         Path backupDir = backupRoot != null ? backupRoot : world.toAbsolutePath().getParent().resolve(
                 world.getFileName() + ".chunk-restore-backup-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
         progress.stage("Writing region files", plan.size(), 0);
+        List<Path[]> changed = new ArrayList<>();
+        try {
+            writeRegions(parts, world, regions, otherFiles, plan, mccPlan, backupDir, report, progress, changed);
+        } catch (IOException | RuntimeException e) {
+            // The files done already go back: a world half restored is neither one thing nor the other.
+            List<String> left = new ArrayList<>();
+            for (int i = changed.size() - 1; i >= 0; i--) {
+                Path file = changed.get(i)[0];
+                Path copy = changed.get(i)[1];
+                try {
+                    if (copy == null) {
+                        Files.deleteIfExists(file);
+                    } else {
+                        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+                        Files.copy(copy, tmp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                        FileOps.replaceWithRetries(tmp, file);
+                    }
+                } catch (IOException | RuntimeException failed) {
+                    left.add(world.relativize(file).toString().replace('\\', '/'));
+                }
+            }
+            throw new IOException(e.getMessage() + (left.isEmpty() ? "; the world was left as it was"
+                    : "; these files could not be put back, and their originals are in " + backupDir + ": " + String.join(", ", left)), e);
+        }
+        return report;
+    }
+
+    /**
+     * Whether a region file stored whole may hold chunks. The game leaves region files of no
+     * bytes (a poi/ or entities/ file it opened and had nothing to put in), which are stored
+     * whole too and are not damaged: they hold none, as one whose table of chunks is all zeros.
+     */
+    private static boolean mayHoldChunks(BackupStore store, String key, int version) {
+        byte[] data;
+        try {
+            data = Chains.fileData(store, key, version);
+        } catch (IOException e) {
+            return true;  // a large file, or one that cannot be read
+        }
+        if (data == null) {
+            return true;
+        }
+        for (int i = 0; i < Math.min(4096, data.length); i++) {
+            if (data[i] != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasChunks(Map<String, Object> entry) {
+        for (String k : entry.keySet()) {
+            if (!k.startsWith("_")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Writes each region file (and .mcc file) of the plan; changed gets each file about to be, with the copy of what it was (null: none). */
+    private static void writeRegions(Parts parts, Path world, Map<String, Object> regions, Map<String, Object> otherFiles,
+                                     Map<String, LinkedHashMap<Integer, byte[]>> plan, Map<String, Map<Integer, byte[]>> mccPlan,
+                                     Path backupDir, Report report, io.github.dcc5480.dragonbackup.core.edit.EditProgress progress, List<Path[]> changed) throws IOException {
         for (Map.Entry<String, LinkedHashMap<Integer, byte[]>> e : plan.entrySet()) {
             progress.items(1);
             String key = e.getKey();
@@ -481,7 +554,17 @@ public final class ChunkRestorer {
                 RegionFile region = new RegionFile(path);
                 for (int x = 0; x < 32; x++) {
                     for (int z = 0; z < 32; z++) {
-                        byte[] blob = region.chunkBlob(x, z);
+                        byte[] blob;
+                        try {
+                            blob = region.chunkBlob(x, z);
+                        } catch (IOException damaged) {
+                            // Damaged in the world: often why chunks are restored.
+                            blob = null;
+                            if (!regionPlan.containsKey(x + z * 32)) {
+                                report.warnings.add(key + ":" + x + "," + z + " is damaged in the world and was left out ("
+                                        + damaged.getMessage() + "); the region file as it was is in " + backupDir);
+                            }
+                        }
                         if (blob != null) {
                             existing.put(x + z * 32, blob);
                             existingTs.put(x + z * 32, region.timestamp(x, z));
@@ -523,12 +606,12 @@ public final class ChunkRestorer {
             }
             Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
             writer.write(tmp);
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            changed.add(new Path[]{path, Files.exists(path) ? backupDir.resolve(key) : null});
+            FileOps.replaceWithRetries(tmp, path);
             syncExternalChunks(parts, world, key, regionPlan, otherFiles, backupDir, report,
-                    mccPlan.getOrDefault(key, java.util.Collections.emptyMap()));
+                    mccPlan.getOrDefault(key, java.util.Collections.emptyMap()), changed);
             report.regionsWritten.add(key);
         }
-        return report;
     }
 
     /**
@@ -554,7 +637,7 @@ public final class ChunkRestorer {
      */
     private static void syncExternalChunks(Parts parts, Path world, String key, Map<Integer, byte[]> regionPlan,
                                            Map<String, Object> otherFiles, Path backupDir, Report report,
-                                           Map<Integer, byte[]> mccData) throws IOException {
+                                           Map<Integer, byte[]> mccData, List<Path[]> changed) throws IOException {
         for (Map.Entry<Integer, byte[]> c : regionPlan.entrySet()) {
             String mccKey = externalChunkKey(key, c.getKey() % 32, c.getKey() / 32);
             if (mccKey == null) {
@@ -565,6 +648,7 @@ public final class ChunkRestorer {
             if (Files.exists(mcc)) {
                 keepCopy(mcc, backupDir.resolve(mccKey));
                 report.backupDir = backupDir;
+                changed.add(new Path[]{mcc, backupDir.resolve(mccKey)});
                 if (!external) {
                     Files.delete(mcc);
                 }
@@ -577,7 +661,10 @@ public final class ChunkRestorer {
                 }
                 Path tmp = mcc.resolveSibling(mcc.getFileName() + ".tmp");
                 Files.write(tmp, data);
-                Files.move(tmp, mcc, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                if (!Files.exists(mcc)) {
+                    changed.add(new Path[]{mcc, null});
+                }
+                FileOps.replaceWithRetries(tmp, mcc);
             }
         }
     }

@@ -369,13 +369,11 @@ class RegionFileWriter:
         blob_size = len(compressed_blob)
         sectors_needed = (blob_size + self.SECTOR_SIZE - 1) // self.SECTOR_SIZE
         
-        if sectors_needed > 255:
-            raise ValueError(f"Chunk too large: {blob_size} bytes")
-        
         padded_size = sectors_needed * self.SECTOR_SIZE
         padded_blob = compressed_blob + bytes(padded_size - blob_size)
         
-        self.locations[index] = (self.next_sector << 8) | sectors_needed
+        # As Forge does (1.7.10-1.12.2) for a chunk over 255 sectors: 255, its real size in its own header.
+        self.locations[index] = (self.next_sector << 8) | min(sectors_needed, 255)
         self.timestamps[index] = timestamp
         
         self.chunk_data.extend(padded_blob)

@@ -1,4 +1,5 @@
 """restore-chunks: restore a chunk rectangle from a snapshot into an existing world."""
+import random
 import shutil
 
 from conftest import cli, corpus_versions, payload
@@ -241,3 +242,88 @@ def test_oversized_chunks_are_stored_as_chunks(tmp_path):
         assert cli('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(snap, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
+
+
+def test_chunks_over_255_sectors_kept_in_the_region_file(tmp_path):
+    """Forge for 1.7.10-1.12.2 keeps a chunk over 1 MB in its region file, with 255 for its
+    sector count and its size in its own header: every restore must write it back the same way."""
+    from compare_worlds import compare
+    from mcdata.region import RegionFileWriter
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    path = world / 'region' / 'r.0.0.mca'
+    chunks = _chunks(path)
+    huge = (1_200_001).to_bytes(4, 'big') + b'\x02' + bytes(random.Random(1).randbytes(1_200_000))
+    region = RegionFileWriter(path)
+    for n, ((x, z), (blob, stamp)) in enumerate(sorted(_blobs(path).items())):
+        region.add_chunk(x, z, huge if n == 1 else blob, stamp)
+        if n == 1:
+            big = (x, z)
+    region.finalize()
+    assert len(chunks) > 2 and path.read_bytes()[4 * (big[0] + 32 * big[1]) + 3] == 255
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    out = tmp_path / 'out'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    problems, summary = compare(world, out)
+    assert not problems, f'{summary}: {problems[:5]}'
+    # And into a world that lost it.
+    shutil.rmtree(out)
+    write_world(out, VERSION, 'a')
+    proc = cli('--store', str(store), 'restore-chunks', '0', str(out), '--from', f'{big[0]},{big[1]}', '--to', f'{big[0]},{big[1]}', '--force')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _blobs(out / 'region' / 'r.0.0.mca')[big][0] == huge
+
+
+def _blobs(path):
+    data = path.read_bytes()
+    out = {}
+    for i in range(1024):
+        start = int.from_bytes(data[i * 4:i * 4 + 3], 'big') * 4096
+        if start:
+            out[i % 32, i // 32] = (data[start:start + 4 + int.from_bytes(data[start:start + 4], 'big')],
+                                    int.from_bytes(data[4096 + i * 4:4100 + i * 4], 'big'))
+    return out
+
+
+def test_a_region_file_with_an_empty_chunk_is_kept_as_it_is(tmp_path):
+    """A crash can leave zeros where a chunk was to go: a chunk of no length. The file is then
+    kept whole, damage and all, and a chunk restore from it is refused, not taken as "no chunks here"."""
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    path = world / 'region' / 'r.0.0.mca'
+    data = bytearray(path.read_bytes())
+    start = int.from_bytes(data[:3], 'big') * 4096
+    assert start
+    data[start:start + 4096] = bytes(4096)
+    path.write_bytes(data)
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    out = tmp_path / 'out'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (out / 'region' / 'r.0.0.mca').read_bytes() == bytes(data)
+    live = tmp_path / 'live'
+    write_world(live, VERSION, 'b')
+    before = (live / 'region' / 'r.0.0.mca').read_bytes()
+    proc = cli('--store', str(store), 'restore-chunks', '0', str(live), '--from', '0,0', '--to', '3,3')
+    assert proc.returncode != 0 and 'r.0.0.mca' in proc.stdout + proc.stderr
+    assert (live / 'region' / 'r.0.0.mca').read_bytes() == before
+
+
+def test_an_empty_region_file_is_not_a_damaged_one(tmp_path):
+    """The game leaves region files of no bytes in poi/ and entities/. They are stored whole, and hold
+    no chunks: a chunk restore goes ahead, and takes out what was put there since."""
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    (world / 'poi').mkdir(exist_ok=True)
+    (world / 'poi' / 'r.0.0.mca').write_bytes(b'')
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    live = tmp_path / 'live'
+    write_world(live, VERSION, 'a')
+    (live / 'poi').mkdir(exist_ok=True)
+    shutil.copy(live / 'region' / 'r.0.0.mca', live / 'poi' / 'r.0.0.mca')
+    there = set(_blobs(live / 'poi' / 'r.0.0.mca'))
+    x, z = sorted(there)[0]
+    proc = cli('--store', str(store), 'restore-chunks', '0', str(live), '--from', f'{x},{z}', '--to', f'{x},{z}')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert set(_blobs(live / 'poi' / 'r.0.0.mca')) == there - {(x, z)}

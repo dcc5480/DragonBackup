@@ -10,6 +10,7 @@ import shutil
 import time
 import zipfile
 
+import pytest
 from conftest import cli, corpus_versions, manifest, payload
 from test_end_to_end import write_world
 
@@ -220,6 +221,9 @@ def test_files_from_an_older_snapshot_are_refused(tmp_path):
 def test_a_chunk_range_backup_keeps_the_index_but_for_its_range(tmp_path):
     from test_chunk_range_backup import copy_range
     world, game, store = make(tmp_path)
+    (world / 'playerdata').mkdir(exist_ok=True)
+    (world / 'playerdata' / '1.dat').write_bytes(b'player' * 50)
+    age(world)
     proc, _ = backup(tmp_path, world, game, store, 0)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     before = index(store)
@@ -237,6 +241,7 @@ def test_a_chunk_range_backup_keeps_the_index_but_for_its_range(tmp_path):
     assert after['version'] == 1 and after['skip_before'] == before['skip_before']
     assert after['full_read_due'] == before['full_read_due']
     assert set(after['files']) == set(before['files']) - {'region/r.0.0.mca'}
+    assert 'playerdata/1.dat' in after['files'], 'a file of the private section, which the range backup shares'
     for key in ('read_at', 'full_read_at'):
         assert manifest(store, 0)[key] and manifest(store, 1)[key] == manifest(store, 0)[key], key
 
@@ -303,3 +308,37 @@ def test_the_rolling_read_takes_a_share_of_the_unchanged_files_at_each_backup(tm
     out = tmp_path / 'restored'
     assert cli('--store', str(store), 'restore', str(3 * every), str(out)).returncode == 0
     assert files(out) == files(world)
+
+
+@pytest.mark.skipif(os.name == 'nt' or hasattr(os, 'geteuid') and os.geteuid() == 0, reason='needs a file its owner cannot read')
+def test_a_game_folder_file_that_cannot_be_read_does_not_stop_backups(tmp_path):
+    world, game, store = make(tmp_path)
+    locked = game / 'config' / 'locked.cfg'
+    locked.write_text('no one may read this')
+    locked.chmod(0)
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    environment = store.parent / '_environments' / 'game'
+    out = tmp_path / 'out'
+    assert cli('--store', str(environment), 'restore', '0', str(out), '--confirm').returncode == 0
+    names = files(out)
+    assert 'locked.cfg' in log(environment) + log(store) + proc.stdout + proc.stderr
+    assert not any('locked.cfg' in n for n in names) and any('a.cfg' in n for n in names)
+    assert not list(environment.glob('.temp-environment-copies/*'))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='makes a symbolic link')
+def test_world_folders_that_are_links_keep_their_names(tmp_path):
+    """A server with its worlds in several folders, the main one a link (linkedWorlds): the
+    snapshot names each folder as the server does, not by where a link leads."""
+    from test_mod_commands import write
+    server, store = tmp_path / 'server', tmp_path / 'store'
+    write(tmp_path / 'disk2' / 'big', {'level.dat': 'level', 'data/a.dat': 'a'})
+    write(server, {'world_nether/level.dat': 'nether'})
+    (server / 'world').symlink_to(tmp_path / 'disk2' / 'big')
+    proc = cli('mod-backup', '--world-path', str(server / 'world'), '--additional-world-path', str(server / 'world_nether'),
+               '--store-path', str(store))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert {k: v.decode() for k, v in files(out).items()} == {'world/level.dat': 'level', 'world/data/a.dat': 'a', 'world_nether/level.dat': 'nether'}

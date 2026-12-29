@@ -286,6 +286,10 @@ final class SourceTimes {
                     try {
                         z = zin.getNextEntry();
                     } catch (java.util.zip.ZipException | java.io.EOFException cut) {
+                        if (names.equals(StandardCharsets.UTF_8) && cut instanceof java.util.zip.ZipException
+                                && ImportSources.badName((java.util.zip.ZipException) cut)) {
+                            throw new IllegalArgumentException("names that are not UTF-8", cut);
+                        }
                         return null;
                     }
                     if (z == null) {
@@ -341,7 +345,7 @@ final class SourceTimes {
             List<Entry> out = new ArrayList<>();
             InputStream raw = new BufferedInputStream(Files.newInputStream(path), 1 << 16);
             try (InputStream in = gzip ? new GZIPInputStream(raw, 1 << 16) : raw) {
-                ImportSources.readTar(in, (name, type, size, mtime, data) -> {
+                ImportSources.readTar(in, (name, type, size, mtime, link, data) -> {
                     if (type != '0' && type != '\0' && type != '7') {
                         return;
                     }

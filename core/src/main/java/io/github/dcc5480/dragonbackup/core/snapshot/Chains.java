@@ -114,23 +114,13 @@ public final class Chains {
             diffs.add(diff);
             Integer prev = diff.baseVersion();
             if (prev == null) {
-                prev = previousChunkVersion(store, region, x, z, current);
+                prev = store.previousChunkVersion(region, x, z, current);
             }
             if (prev == null) {
                 return null;
             }
             current = prev;
         }
-    }
-
-    private static Integer previousChunkVersion(BackupStore store, String region, int x, int z, int version) {
-        Integer best = null;
-        for (BackupStore.VersionInfo info : store.regionIndex(region).getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
-            if (info.version < version && (best == null || info.version > best)) {
-                best = info.version;
-            }
-        }
-        return best;
     }
 
     /**

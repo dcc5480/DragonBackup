@@ -27,9 +27,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Validates a snapshot against its source directory:
- * every chunk and file in the source must be referenced by the snapshot and restore to
- * the same bytes (chunks: the same uncompressed NBT), and region timestamp tables must
- * match.
+ * every chunk of a region file and every file the snapshot lists must restore to the same
+ * bytes as the source's (chunks: the same uncompressed NBT), and region timestamp tables must
+ * match. A file the source has and the snapshot does not is not looked for (the rules leave
+ * files out); one only the snapshot has is in filesMissingInOriginal, and not a problem for a
+ * backup being checked.
  *
  * <p>In quick mode (the default), versions written by this snapshot are rebuilt and
  * compared byte for byte, while versions carried over from earlier snapshots are checked
@@ -442,7 +444,6 @@ public final class Validator {
                 result.error(result.chunkErrors, key + ":" + chunk.x + "," + chunk.z + " - in source but not in snapshot");
             }
         }
-        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(rows);
         ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
         for (Map.Entry<String, Object> c : entry.entrySet()) {
             String coord = c.getKey();
@@ -515,12 +516,8 @@ public final class Validator {
                 }
                 continue;
             }
-            BackupStore.VersionInfo info = null;
-            for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
-                if (v.version == ref.version) {
-                    info = v;
-                }
-            }
+            // (One version looked up: the region's whole list grows with every backup.)
+            BackupStore.VersionInfo info = full || ref.version == snapshotVersion ? null : reader.chunkInfo(rows, x, z, ref.version);
             if (!full && ref.version != snapshotVersion && info != null && info.blobHash != null
                     && Arrays.equals(XXHash.xxh3Digest(orig), info.blobHash)) {
                 result.chunksValid.incrementAndGet();
@@ -584,17 +581,16 @@ public final class Validator {
         if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
             return;
         }
+        Manifests.Ref ref = Manifests.parseFileRef(info);
+        if (ref.removed) {
+            return;  // deleted before the snapshot: one there now was added since
+        }
         Path orig = source.resolve(key);
         boolean leftOut = copySkipped.contains(key) && notReadAgain.contains(key) && !Files.exists(orig);
         if (!leftOut && !Files.exists(orig)) {
             if (!partial) {
                 result.filesMissingInOriginal.add(key);
             }
-            return;
-        }
-        Manifests.Ref ref = Manifests.parseFileRef(info);
-        if (ref.removed) {
-            result.filesTotal.incrementAndGet();
             return;
         }
         if (ref.version == null) {

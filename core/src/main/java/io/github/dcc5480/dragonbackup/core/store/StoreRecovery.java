@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.store;
 
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +33,8 @@ import java.util.Properties;
  */
 public final class StoreRecovery {
     private static final int BATCH = 512;
+    /** A batch also ends once its rows hold this much: a large file's parts are megabytes each. */
+    private static final long BATCH_BYTES = 16L << 20;
     private static final int CAREFUL_ROWS = 64;
     private static final int COMMIT_EVERY = 4000;
 
@@ -115,6 +119,7 @@ public final class StoreRecovery {
             Files.delete(wal);
         }
         Files.deleteIfExists(sibling(rebuilt, "-shm"));
+        FileOps.force(rebuilt);  // written without waiting for the disk
         String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT));
         Path kept = root.resolve(BackupStore.DB_FILENAME + ".damaged-" + stamp);
         for (String suffix : new String[] {"", "-wal", "-shm"}) {
@@ -124,6 +129,7 @@ public final class StoreRecovery {
             }
         }
         Files.move(rebuilt, db, StandardCopyOption.ATOMIC_MOVE);
+        FileOps.force(root);
         report.keptAs = kept;
         return report;
     }
@@ -211,7 +217,7 @@ public final class StoreRecovery {
     private static Connection openReadOnly(Path db) throws SQLException {
         Properties props = new Properties();
         props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
-        return DriverManager.getConnection("jdbc:sqlite:file:" + db.toUri().getRawPath(), props);
+        return DriverManager.getConnection("jdbc:sqlite:" + BackupStore.fileUri(db), props);
     }
 
     private static int intPragma(Statement st, String name) throws SQLException {
@@ -310,12 +316,17 @@ public final class StoreRecovery {
             List<Object[]> rows = new ArrayList<>();
             long[] ids = new long[BATCH];
             boolean damaged = false;
+            long bytes = 0;
             try (PreparedStatement ps = from.prepareStatement(batch)) {
                 ps.setLong(1, after);
                 ResultSet rs = ps.executeQuery();
-                while (rs.next()) {
+                while (bytes < BATCH_BYTES && rs.next()) {
                     ids[n++] = rs.getLong(1);
-                    rows.add(read(rs, 2, width));
+                    Object[] values = read(rs, 2, width);
+                    rows.add(values);
+                    for (Object v : values) {
+                        bytes += v instanceof byte[] ? ((byte[]) v).length : 0;
+                    }
                 }
             } catch (SQLException e) {
                 if (!isDamage(e)) {
@@ -327,7 +338,7 @@ public final class StoreRecovery {
                 add(rows.get(i));
                 after = ids[i];
             }
-            return damaged ? null : n == BATCH;
+            return damaged ? null : n == BATCH || bytes >= BATCH_BYTES;
         }
 
         /** One row: false at the end of the table. */

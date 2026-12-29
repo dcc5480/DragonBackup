@@ -457,7 +457,7 @@ public final class SectionMover {
             Set<Integer> named = new TreeSet<>();
             for (int v : plan.keySet()) {
                 Integer shared = parts.get(v);
-                if (shared != null && priv.manifestFiles().containsKey(shared)
+                if (shared != null && priv.manifestPath(shared) != null
                         && (shared == v || sameAsShared(plan.get(v), shared, parts, plan))) {
                     named.add(shared);
                     continue;
@@ -642,9 +642,9 @@ public final class SectionMover {
      * earlier one's (whose payload it starts with). One left there by an interrupted move,
      * which no snapshot names yet, is made again.
      */
-    private static void makePrivateSnapshot(BackupStore priv, int version, Map<String, Object> main, Integer shared) throws IOException {
+    static void makePrivateSnapshot(BackupStore priv, int version, Map<String, Object> main, Integer shared) throws IOException {
         Map<String, Object> payload = new LinkedHashMap<>();
-        if (shared != null && priv.manifestFiles().containsKey(shared)) {
+        if (shared != null && priv.manifestPath(shared) != null) {
             Map<String, Object> m = Manifests.load(priv, shared);
             payload.put("regions", new LinkedHashMap<>(PayloadEdits.section(m, "regions")));
             payload.put("other_files", new LinkedHashMap<>(PayloadEdits.section(m, "other_files")));
@@ -652,7 +652,7 @@ public final class SectionMover {
             payload.put("regions", new LinkedHashMap<>());
             payload.put("other_files", new LinkedHashMap<>());
         }
-        Path existing = priv.manifestFiles().get(version);
+        Path existing = priv.manifestPath(version);
         if (existing != null) {
             dropUnnamed(priv, version, existing);
         }

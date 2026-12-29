@@ -94,6 +94,15 @@ open, so backups leave those files out with a warning. World and pack folders ra
 such names (only what players name: a data pack, a structure, a world's folder); if yours
 do, keep them off such drives.
 
+## Copying or moving a game folder
+
+If the backups are inside the game folder, they move with it, and a copy of the game folder has
+its own copy of the backups. If `backupStore` is a folder elsewhere:
+
+- **You moved or renamed the game folder:** it goes on using the same backups.
+- **You copied the game folder and still have the original:** the original keeps its backups.
+  The copy starts with no backups, in a new folder of its own in `backupStore`.
+
 ## Backups on another drive
 
 With the store (or `tempCopyBase`) on another drive than the world:
@@ -152,7 +161,8 @@ backups and restores that failed, are there to find out what happened if the sto
 - **After an edit** of the store on the command line (`remove`, `rewrite`, `delete` and the
   like), its mirrors are brought up to date right away, comparing the whole mirror with the
   store (reading the mirror once): those the game's settings list, if they are there already,
-  and any given with `--mirror` ([command line](command-line.md#editing-a-store)). With
+  and any given with `--mirror` ([command line](command-line.md#editing-a-store)). What the edit
+  erased is erased from the mirror as well, and its space is given back. With
   `--no-mirror`, or if one cannot be reached then, the next backup does it, and until then the
   mirror still holds what the edit erased. An edit cut short in the store is cut short in the
   mirror too, which says so, until it is finished. A mirror edited itself is made the same as

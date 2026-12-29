@@ -162,8 +162,9 @@ public final class MirrorSync {
      * (check, if not null). guard, if not null: SpaceGuard.LowSpace is thrown before a new
      * mirror is started without room for it, and by a sync before it leaves less free than the
      * guard keeps (as a sync cut short: the next one goes on). What the store no longer holds
-     * is removed after what is new is copied, so a sync that follows an edit has none, or a
-     * nearly full drive would keep what the edit erased.
+     * is removed after what is new is copied, so a sync that follows an edit has none, and a
+     * whole comparison none while the store is no larger than the mirror: a nearly full drive
+     * would keep what the edit erased.
      */
     public static Result sync(Path storeRoot, Path mirror, RowCheck check, SpaceGuard guard) throws IOException {
         Path root = storeRoot.toAbsolutePath().normalize();
@@ -177,7 +178,8 @@ public final class MirrorSync {
         try (BackupStore store = BackupStore.openReadOnly(root)) {
             refuseOther(store.storeId(), target);
             if (guard != null && !Files.exists(target.resolve(BackupStore.DB_FILENAME))) {
-                guard.checkRoomFor(sizeOf(store));
+                // Less what a first sync cut short left, which this one replaces.
+                guard.checkRoomFor(Math.max(0, sizeOf(store) - leftover(target) - leftover(PrivateData.store(target))));
             }
         }
         // An edit cut short, first: the rows copied next may be part-way through it.
@@ -204,6 +206,12 @@ public final class MirrorSync {
         // Last: the mirror's record of an edit cut short goes once the store has none.
         syncRecord(root, target, false);
         return result;
+    }
+
+    /** The size of a new mirror's database a sync cut short left unfinished (seed), or 0. */
+    private static long leftover(Path mirror) throws IOException {
+        Path unfinished = mirror.resolve(BackupStore.DB_FILENAME + ".mirroring");
+        return Files.exists(unfinished) ? Files.size(unfinished) : 0;
     }
 
     /** About what a new mirror of the store takes: its databases without their free pages, and its snapshots. */
@@ -461,6 +469,8 @@ public final class MirrorSync {
                     return result;  // nothing to do: nothing written
                 }
                 result.whole = whole;
+                m.secureDelete();  // what an edit erased must not stay in the mirror's file
+                SpaceGuard room = whole && store.liveBytes() <= m.liveBytes() ? null : guard;
                 copyMeta(src, dst, id);
                 // Until the snapshot files are copied and removed: only those both hold.
                 java.util.TreeSet<Integer> both = store.heldSnapshots();
@@ -473,15 +483,15 @@ public final class MirrorSync {
                     if (whole) {
                         // After a recover, rows the store lacks are ones it lost: the mirror keeps them.
                         boolean keepGone = store.meta(RECOVERED_KEY) != null && store.meta(RECOVERED_KEY).equals(store.meta(CHANGE_KEY));
-                        compareWhole(src, dst, t, result, deletes, store, check, keepGone, guard);
+                        compareWhole(src, dst, t, result, deletes, store, check, keepGone, room);
                     } else {
                         Object since = ((Map<?, ?>) stateRowids).get(t.name);
-                        copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result, guard);
+                        copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result, room);
                     }
                 }
                 dst.commit();
-                if (guard != null && !fileCopies.isEmpty()) {
-                    guard.checkNow();
+                if (room != null && !fileCopies.isEmpty()) {
+                    room.checkNow();
                 }
                 applyFiles(fileCopies, fileDeletes, result);
                 for (Runnable d : deletes) {
@@ -490,6 +500,9 @@ public final class MirrorSync {
                 setMeta(dst, BackupStore.SNAPSHOTS_KEY, store.meta(BackupStore.SNAPSHOTS_KEY));
                 setMeta(dst, STATE_KEY, stateJson(store, highest));
                 dst.commit();
+                if (whole && result.rowsCopied + result.rowsDeleted > 0) {
+                    m.finishErasure();  // and its space goes back to the drive
+                }
             } catch (SQLException e) {
                 throw new IOException("Mirror " + mirror + ": " + e.getMessage(), e);
             } catch (Sql e) {
@@ -829,7 +842,7 @@ public final class MirrorSync {
                 if (c < 0) {
                     copy.add(keyOf(t, x));
                 } else if (c == 0 && !sameRow(x, y)) {
-                    changed.add(x);
+                    changed.add(keyOf(t, x));
                 } else if (c > 0) {
                     if (keepGone) {
                         result.rowsKept++;
@@ -847,9 +860,10 @@ public final class MirrorSync {
         }
         // A row changed in place: an edit's, or damage in the store or in the mirror. Copied
         // unless the store's fails its check, so damage in the store never replaces a sound copy.
-        for (Object[] x : changed) {
+        for (Object[] key : changed) {
             String problem = null;
-            if (check != null) {
+            Object[] x = check == null ? null : readRow(src, t, key);
+            if (x != null) {
                 Map<String, Object> named = new LinkedHashMap<>();
                 for (int i = 0; i < t.columns.size(); i++) {
                     String c = t.columns.get(i);  // quoted for SQL
@@ -866,7 +880,7 @@ public final class MirrorSync {
                 problem = check.problem(store, t.name, named);
             }
             if (problem == null) {
-                copy.add(keyOf(t, x));
+                copy.add(key);
             } else {
                 result.storeDamaged.add(problem);
             }
@@ -915,6 +929,18 @@ public final class MirrorSync {
 
         Sql(SQLException e) {
             super(e);
+        }
+    }
+
+    /** The row with these key columns, or null. */
+    private static Object[] readRow(Connection c, Table t, Object[] key) throws SQLException {
+        try (PreparedStatement one = c.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name) + " WHERE " + where(t))) {
+            for (int i = 0; i < key.length; i++) {
+                one.setObject(i + 1, key[i]);
+            }
+            try (ResultSet rs = one.executeQuery()) {
+                return rs.next() ? row(rs, t.columns.size(), 0) : null;
+            }
         }
     }
 

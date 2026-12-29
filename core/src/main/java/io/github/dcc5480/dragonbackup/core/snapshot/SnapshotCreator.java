@@ -106,6 +106,8 @@ public final class SnapshotCreator {
          * AUTO_KEEP_FREE: SpaceGuard.reserveFor what is backed up; null: none.
          */
         public Long keepFree;
+        /** Files of the folder this source is a copy of that could not be read to copy them (key, why): recorded as unreadable. */
+        public Map<String, IOException> unreadable = Collections.emptyMap();
         /** Store format 12: read every file, even those unchanged in size and time since the previous snapshot (see skipBefore). */
         public boolean readAll;
         /**
@@ -384,8 +386,30 @@ public final class SnapshotCreator {
         opt.scan = split[0];
         if (!split[1].isEmpty()) {
             createPrivateSection(source, split[1], null,
-                    privateCarried.isEmpty() ? null : new CopyIndex.Carried(opt.carried.version, privateCarried));
+                    privateCarried.isEmpty() ? null : new CopyIndex.Carried(privatePart(opt.carried), privateCarried));
         }
+    }
+
+    /**
+     * The private snapshot of the snapshot the files left out of the copy are taken from: the
+     * same number, or an earlier one if that was a chunk range backup, which shares one.
+     */
+    private int privatePart(CopyIndex.Carried carried) {
+        Integer before = store.manifestFiles().lowerKey(opt.version != null ? opt.version : store.nextVersion());
+        Object named = null;
+        if (before != null && before == carried.version) {
+            try {
+                Object meta = Manifests.loadMain(store, before).get("metadata");
+                named = meta instanceof Map ? ((Map<?, ?>) meta).get(PRIVATE_SNAPSHOT_KEY) : null;
+            } catch (IOException e) {
+                // it cannot be read, so nothing can be taken from it
+            }
+        }
+        if (!(named instanceof Number)) {
+            throw new CarriedMismatch("Private file(s) the copy left out as unchanged cannot be taken from snapshot " + carried.version
+                    + ": it is not the snapshot before this one, or has no private files");
+        }
+        return ((Number) named).intValue();
     }
 
     /**
@@ -555,6 +579,7 @@ public final class SnapshotCreator {
             warnings.addAll(creator.warnings);
             alerts.addAll(creator.alerts);
             privateNotReadAgain = creator.notReadAgain;
+            rangeRegions.addAll(creator.rangeRegions);
             for (Map.Entry<String, CopyIndex.Entry> e : creator.copyIndex.entrySet()) {
                 privateCopyIndex.put(e.getKey(), e.getValue().inPrivateSection());
             }
@@ -653,7 +678,7 @@ public final class SnapshotCreator {
                 }
             } catch (IOException e) {
                 prev = null;
-                opt.log.accept("Previous snapshot unreadable, storing a full snapshot: " + e.getMessage());
+                warn("The snapshot before this one cannot be read, so this one stores everything whole: " + e.getMessage());
             }
         }
         skipBefore = skipBefore(prev);
@@ -684,7 +709,6 @@ public final class SnapshotCreator {
         }
         // As skipBefore will work them out from this snapshot's manifest (its times as written there).
         Long readAtWritten = isoMillis(manifest.get(Manifests.READ_AT_KEY));
-        Long fullAtWritten = isoMillis(manifest.get(Manifests.FULL_READ_AT_KEY));
         nextSkipBefore = readAtWritten == null ? 0 : readAtWritten - SKIP_MARGIN_MS;
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
@@ -905,7 +929,7 @@ public final class SnapshotCreator {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("regions", regions);
         payload.put("other_files", otherFiles);
-        Map<String, Object> prevMain = prevRegions != null && prevVersion != null ? Manifests.loadMain(store, prevVersion) : null;
+        Map<String, Object> prevMain = prev == null ? null : Manifests.loadMain(store, prevVersion);
         String payloadFile;
         String payloadDeltaOf;
         long payloadSize;
@@ -918,7 +942,7 @@ public final class SnapshotCreator {
             payloadSize = 0;
         } else {
             Path payloadPath = store.payloadPath(manifestPath);
-            String payloadBase = prevRegions != null && prevVersion != null ? Manifests.payloadBaseForNext(store, prevVersion) : null;
+            String payloadBase = prev == null ? null : Manifests.payloadBaseForNext(store, prevVersion);
             payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase, prevFull);
             payloadSize = Files.size(payloadPath);
             payloadFile = store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/');
@@ -930,9 +954,7 @@ public final class SnapshotCreator {
         }
         manifest.put("regions_count", (long) regions.size());
         manifest.put("other_files_count", (long) otherFiles.size());
-        long writeStart = System.nanoTime();
         statsMap.put("manifest_payload_size", payloadSize);
-        statsMap.put("manifest_write_time_sec", (System.nanoTime() - writeStart) / 1e9);
         statsMap.put("snapshot_total_time_sec", (System.nanoTime() - start) / 1e9);
         // The manifest records its own size: settled in memory (a few tries, as the number's
         // own digits count), then written once. Each write waits for the disk, which on a hard
@@ -951,6 +973,7 @@ public final class SnapshotCreator {
             }
             previous = mainSize;
         }
+        store.guardSpace(null);  // from here on it is a backup, whatever space is left
         Manifests.writeMain(store, manifestPath, manifest);
         // Held from now on: if its manifest goes missing, its rows are kept (BackupStore.missingSnapshots).
         store.holdSnapshots(java.util.Collections.singleton(version));
@@ -1312,14 +1335,12 @@ public final class SnapshotCreator {
                     }
                 }
             }
-            Map<Integer, List<BackupStore.VersionInfo>> index = prevRefs.isEmpty()
-                    ? Collections.emptyMap() : reader.regionIndex(rr.storedAs);
             Object prevVolatileObj = prevEntry != null ? prevEntry.get(Manifests.VOLATILE_KEY) : null;
             Map<String, Object> prevVolatile = prevVolatileObj instanceof Map ? (Map<String, Object>) prevVolatileObj : Collections.emptyMap();
             for (RegionFile.Chunk chunk : region.chunks()) {
                 // A chunk range backup of a whole world reads only the range's chunks.
                 if (opt.range == null || opt.range.contains(rr.key, chunk.x, chunk.z)) {
-                    processChunk(rr, reader, index, prevRefs, prevVolatile, source, path, chunk);
+                    processChunk(rr, reader, prevRefs, prevVolatile, source, path, chunk);
                 }
             }
             if (rr.entry.isEmpty()) {
@@ -1357,18 +1378,6 @@ public final class SnapshotCreator {
         }
     }
 
-    private static BackupStore.VersionInfo findVersion(List<BackupStore.VersionInfo> versions, int version) {
-        if (versions == null) {
-            return null;
-        }
-        for (BackupStore.VersionInfo v : versions) {
-            if (v.version == version) {
-                return v;
-            }
-        }
-        return null;
-    }
-
     /** entries ordered by chunk index (x + 32 z), as manifests list them. */
     static Map<String, Object> byChunkIndex(Map<String, Object> entries) {
         List<String> coords = new ArrayList<>(entries.keySet());
@@ -1380,8 +1389,7 @@ public final class SnapshotCreator {
         return out;
     }
 
-    private void processChunk(RegionResult rr, BackupStore reader, Map<Integer, List<BackupStore.VersionInfo>> index,
-                              Map<String, Manifests.Ref> prevRefs, Map<String, Object> prevVolatile, Path source, Path regionPath,
+    private void processChunk(RegionResult rr, BackupStore reader, Map<String, Manifests.Ref> prevRefs, Map<String, Object> prevVolatile, Path source, Path regionPath,
                               RegionFile.Chunk chunk) throws IOException {
         long t0 = System.nanoTime();
         int x = chunk.x;
@@ -1407,8 +1415,7 @@ public final class SnapshotCreator {
             rr.addedSize += blob.length;
             result = "added";
         } else {
-            List<BackupStore.VersionInfo> versions = index.get(BackupStore.chunkKey(x, z));
-            BackupStore.VersionInfo prevInfo = findVersion(versions, prev.version);
+            BackupStore.VersionInfo prevInfo = reader.chunkInfo(rr.storedAs, x, z, prev.version);
             byte[] raw = null;
             byte[] rawHash = null;
             Replayed prevReplayed = null;
@@ -1439,7 +1446,7 @@ public final class SnapshotCreator {
             }
             Map<String, Long> resaved = null;
             if (!identical && raw != null && !prev.removed
-                    && (storedType(reader, rr.storedAs, x, z, versions, prev.version) & 0xFF) == (blob[4] & 0x7F)) {
+                    && (storedType(reader, rr.storedAs, x, z, prevInfo) & 0xFF) == (blob[4] & 0x7F)) {
                 resaved = resavedValues(reader, rr.storedAs, x, z, prev.version, raw);
             }
             if (identical) {
@@ -1475,15 +1482,7 @@ public final class SnapshotCreator {
                 Diff diff = null;
                 int base = prev.version;
                 if (opt.enableDiffs && raw != null) {
-                    List<BackupStore.VersionInfo> upToPrev = new ArrayList<>();
-                    if (versions != null) {
-                        for (BackupStore.VersionInfo v : versions) {
-                            if (v.version <= prev.version) {
-                                upToPrev.add(v);
-                            }
-                        }
-                    }
-                    base = Chains.jumpBase(upToPrev, prev.version);
+                    base = Chains.jumpBase(reader.chunkVersionsSinceFull(rr.storedAs, x, z, prev.version), prev.version);
                     Replayed replayed = base == prev.version && prevReplayed != null ? prevReplayed
                             : replayOrNull(reader, rr.storedAs, x, z, base);
                     if (replayed == null && base != prev.version) {
@@ -1593,15 +1592,8 @@ public final class SnapshotCreator {
      * The compression type a stored chunk version is restored with: its diff row's, or a full
      * version's own; -1 if unknown.
      */
-    private static int storedType(BackupStore reader, String region, int x, int z, List<BackupStore.VersionInfo> versions, int version) {
-        if (versions != null) {
-            for (BackupStore.VersionInfo v : versions) {
-                if (v.version == version) {
-                    return v.isDiff ? (v.compression != null ? v.compression : -1) : reader.chunkType(region, x, z, v.version);
-                }
-            }
-        }
-        return -1;
+    private static int storedType(BackupStore reader, String region, int x, int z, BackupStore.VersionInfo v) {
+        return v == null ? -1 : v.isDiff ? (v.compression != null ? v.compression : -1) : reader.chunkType(region, x, z, v.version);
     }
 
     /**
@@ -2089,6 +2081,8 @@ public final class SnapshotCreator {
                         + " an ignore rule can leave it out", fr.key, fr.storedSize / 1e9));
             } catch (FileOps.Unavailable e) {
                 throw new java.io.UncheckedIOException(unavailable(fr.key, e));
+            } catch (SpaceGuard.LowSpace | BackupStore.StoreException e) {
+                throw e;  // the store's trouble, not the file's: the backup stops
             } catch (IOException | RuntimeException e) {
                 fr.entry = errorEntry(e, fr.large, fr.key);
                 fr.result = "";
@@ -2433,6 +2427,10 @@ public final class SnapshotCreator {
             CopyIndex.Entry carried = carried(fr.key);
             Integer mode;
             long size;
+            IOException notCopied = opt.unreadable.get(fr.key);
+            if (notCopied != null) {
+                throw notCopied;
+            }
             if (carried != null) {
                 mode = carried.mode;
                 size = carried.size;
@@ -2607,7 +2605,7 @@ public final class SnapshotCreator {
                     Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
                     return null;
                 }
-            } catch (JarWriter.GroupLost e) {
+            } catch (JarWriter.GroupLost | SpaceGuard.LowSpace | BackupStore.StoreException e) {
                 throw e;
             } catch (IOException | RuntimeException e) {
                 Log.warning("A jar is stored whole: " + e);
@@ -2648,7 +2646,7 @@ public final class SnapshotCreator {
                     Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
                     return null;
                 }
-            } catch (JarWriter.GroupLost e) {
+            } catch (JarWriter.GroupLost | SpaceGuard.LowSpace | BackupStore.StoreException e) {
                 throw e;
             } catch (IOException | RuntimeException e) {
                 Log.warning("A jar is stored whole: " + e);
