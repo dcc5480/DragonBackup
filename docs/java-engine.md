@@ -1246,6 +1246,14 @@ whole, and one the store no longer has (a month's log compressed into its `.gz`)
 removed. Neither is needed to restore, and a failure to copy them is reported in the
 sync's line without failing it. What users see: [storage.md](storage.md#mirrors).
 
+A sync keeps space free on the mirror's drive as a backup does on the store's
+(`SpaceGuard.forMirror`): what the backup kept (`backup --mirror`), or for `mod-mirror` 1 GB or
+a tenth of the newest snapshot's `source_size`. It looks before making a new mirror, whose size
+it knows (the databases' pages in use and the snapshot files), and before each batch of rows
+(2,000 rows or 64 MB); stopped there, it is as a sync cut short. A mirror already up to date
+writes nothing and is not refused. The sync after an edit keeps none, as what the edit erased
+goes from the mirror only after what is new is copied.
+
 The snapshots the store holds (`store_meta` `snapshots`, [missing manifests](#missing-manifests))
 reach the mirror in two steps: with the rows, only those both hold (a new mirror starts with
 none); after the snapshot files are copied and removed, the store's. So a sync cut short

@@ -22,6 +22,7 @@ public final class SpaceGuard {
     private final long reserve;
     private final boolean automatic;
     private boolean restore;
+    private boolean mirror;
     private long lastCheck;
 
     /** automatic: the reserve is reserveFor what is backed up (as the message says). */
@@ -35,6 +36,13 @@ public final class SpaceGuard {
     public static SpaceGuard forRestore(Path place, long reserve, boolean automatic) {
         SpaceGuard guard = new SpaceGuard(place, reserve, automatic);
         guard.restore = true;
+        return guard;
+    }
+
+    /** A mirror sync's guard, on the mirror's drive: its messages speak of mirrors. */
+    public static SpaceGuard forMirror(Path place, long reserve, boolean automatic) {
+        SpaceGuard guard = new SpaceGuard(place, reserve, automatic);
+        guard.mirror = true;
         return guard;
     }
 
@@ -61,15 +69,16 @@ public final class SpaceGuard {
     public void checkNow() {
         long free = DiskFull.usable(place);
         if (free >= 0 && free < reserve) {
-            throw new LowSpace(restore ? restoreMessage(place, free, -1, reserve, automatic) : message(place, free, reserve, automatic));
+            throw new LowSpace(restore ? restoreMessage(place, free, -1, reserve, automatic)
+                    : mirror ? mirrorMessage(place, free, -1, reserve, automatic) : message(place, free, reserve, automatic));
         }
     }
 
-    /** Before a restore: throws LowSpace unless writing bytes there still leaves the reserve free. */
+    /** Before a restore, or a new mirror: throws LowSpace unless writing bytes there still leaves the reserve free. */
     public void checkRoomFor(long bytes) {
         long free = DiskFull.usable(place);
         if (free >= 0 && free - bytes < reserve) {
-            throw new LowSpace(restoreMessage(place, free, bytes, reserve, automatic));
+            throw new LowSpace(mirror ? mirrorMessage(place, free, bytes, reserve, automatic) : restoreMessage(place, free, bytes, reserve, automatic));
         }
     }
 
@@ -87,6 +96,13 @@ public final class SpaceGuard {
                 + " and restores keep at least " + mb(reserve) + " free there" + (automatic ? " (1 GB, or a tenth of what is restored if more)" : "")
                 + " so the game and other programs can still save: " + (bytes >= 0 ? "nothing was restored." : "the restore was stopped part way.")
                 + " Free some space there, or restore to a drive with more room.";
+    }
+
+    /** Why a mirror was not made (bytes: what it takes) or brought up to date (-1). */
+    static String mirrorMessage(Path place, long free, long bytes, long reserve, boolean automatic) {
+        return "Only " + mb(free) + " is free on the disk holding " + place + (bytes > 0 ? ", the mirror takes " + mb(bytes) + "," : ",")
+                + " and mirrors keep at least " + mb(reserve) + " free there" + (automatic ? " (1 GB, or a tenth of what is backed up if more)" : "")
+                + " so the game and other programs can still save. Free some space there, or put the mirror on a drive with more room.";
     }
 
     static String mb(long bytes) {

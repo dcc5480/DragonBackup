@@ -18,6 +18,7 @@ import io.github.dcc5480.dragonbackup.core.store.StoreRecovery;
 import io.github.dcc5480.dragonbackup.core.store.StoreSize;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -342,7 +343,7 @@ public final class Main {
             }
         }
         for (Path mirror : mirrors) {
-            Map<String, Object> m = syncMirror(storePath, mirror, 0, threads, "the edit itself is done");
+            Map<String, Object> m = syncMirror(storePath, mirror, 0, threads, "the edit itself is done", null, false);
             if (Boolean.TRUE.equals(m.get("ok"))) {
                 if (!quiet) {
                     info.println("Mirror " + mirror + ": " + m.get("message"));
@@ -426,7 +427,7 @@ public final class Main {
             case "validate":
                 return validate(a);
             case "list":
-                return a.flag("--json") ? listJson() : list();
+                return a.flag("--json") ? listJson(a) : list(a);
             case "info":
                 return info(a);
             case "note":
@@ -756,7 +757,8 @@ public final class Main {
             if (!quiet) {
                 out.println("Snapshot version: " + version);
             }
-            for (Map<String, Object> m : syncMirrors(a.all("--mirror"), store.root, environmentStore == null ? null : environmentStore.root)) {
+            for (Map<String, Object> m : syncMirrors(a.all("--mirror"), store.root, environmentStore == null ? null : environmentStore.root,
+                    0, 1, creator.keptFree, base.keepFree != null && base.keepFree == SnapshotCreator.AUTO_KEEP_FREE)) {
                 if (Boolean.TRUE.equals(m.get("ok"))) {
                     if (!quiet) {
                         out.println("Mirror " + m.get("path") + ": " + m.get("message"));
@@ -790,43 +792,42 @@ public final class Main {
      * backup alone). Secondary to the backup: a mirror that cannot be synced is reported, not
      * thrown, and the next backup syncs it again.
      * Returns one {path, ok, message} per mirror, each also logged.
-     */
-    static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore) {
-        return syncMirrors(dirs, store, environmentStore, 0, 1);
-    }
-
-    /**
-     * As above; then each mirror synced gets a slice of its rolling check (MirrorCheck: a
+     *
+     * <p>Then each mirror synced gets a slice of its rolling check (MirrorCheck: a
      * checkEvery-th of it each time, so all of it once every checkEvery syncs, as verify all
      * --deep checks a store; 0: never), with threads. What the slice checked is "checked" in its result, damage it found
      * "damaged", and "verified" says how a pass that ended went.
+     *
+     * <p>keepFree: the bytes a sync keeps free on the mirror's drive (null: none), or
+     * SnapshotCreator.AUTO_KEEP_FREE for SpaceGuard.reserveFor what the store last backed up;
+     * automatic: it was not given but worked out that way (as the message says).
      */
     static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore,
-                                                 int checkEvery, int threads) {
+                                                 int checkEvery, int threads, Long keepFree, boolean automatic) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String dir : dirs) {
             Path mirrors = Paths.get(dir).toAbsolutePath().normalize();
             if (store != null) {
-                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), checkEvery, threads));
+                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), checkEvery, threads,
+                        "the backup itself is done", keepFree, automatic));
             }
             if (environmentStore != null) {
                 out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString()),
-                        checkEvery, threads));
+                        checkEvery, threads, "the backup itself is done", keepFree, automatic));
             }
         }
         return out;
     }
 
-    private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads) {
-        return syncMirror(store, mirror, checkEvery, threads, "the backup itself is done");
-    }
-
-    private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads, String done) {
+    private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads, String done,
+                                                  Long keepFree, boolean automatic) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("path", mirror.toString());
         try {
             long started = System.nanoTime();
-            MirrorSync.Result r = MirrorSync.sync(store, mirror, Main::storeRowProblem);
+            MirrorSync.Result r = MirrorSync.sync(store, mirror, Main::storeRowProblem, keepFree == null ? null
+                    : SpaceGuard.forMirror(mirror, keepFree == SnapshotCreator.AUTO_KEEP_FREE ? SpaceGuard.reserveFor(lastSourceSize(store)) : keepFree,
+                            automatic));
             m.put("ok", true);
             m.put("message", r + String.format(Locale.ROOT, " (%.1f s)", (System.nanoTime() - started) / 1e9));
             Log.info("Mirror " + mirror + ": " + m.get("message"));
@@ -882,6 +883,16 @@ public final class Main {
             }
         }
         return m;
+    }
+
+    /** The size of what the store's newest snapshot backed up, as the mods record it; 0 if not recorded. */
+    private static long lastSourceSize(Path root) throws IOException {
+        try (BackupStore store = BackupStore.openReadOnly(root)) {
+            List<Integer> versions = store.snapshotVersions();
+            Object metadata = versions.isEmpty() ? null : Manifests.loadMain(store, versions.get(versions.size() - 1)).get("metadata");
+            Object size = metadata instanceof Map ? ((Map<?, ?>) metadata).get("source_size") : null;
+            return size instanceof Number ? ((Number) size).longValue() : 0;
+        }
     }
 
     /**
@@ -1261,9 +1272,9 @@ public final class Main {
     }
 
     @SuppressWarnings("unchecked")
-    private int list() throws IOException {
+    private int list(Args a) throws IOException {
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            for (int v : store.snapshotVersions()) {
+            for (int v : snapshotSelection(a.one("--snapshots"), store.snapshotVersions())) {
                 try {
                     Map<String, Object> m = Manifests.loadMain(store, v);
                     Object stats = m.get("stats");
@@ -1281,9 +1292,10 @@ public final class Main {
         }
     }
 
-    private int listJson() throws IOException {
+    private int listJson(Args a) throws IOException {
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(ModCommands.listSnapshots(store), true));
+            out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(
+                    ModCommands.listSnapshots(store, snapshotSelection(a.one("--snapshots"), store.snapshotVersions())), true));
             return 0;
         }
     }

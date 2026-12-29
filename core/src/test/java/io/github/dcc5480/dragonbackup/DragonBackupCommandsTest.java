@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,6 +55,66 @@ class DragonBackupCommandsTest {
         // Wrapping is at spaces: two words that do not fit together take two rows.
         assertEquals(2, ChatPages.rows(repeat('a', 30) + " " + repeat('b', 30)));
         assertEquals(1, ChatPages.rows(""));
+    }
+
+    @Test
+    void listPagesHoldEverySnapshotOnceAndFitTheClosedChat() {
+        for (int count : new int[] {1, 9, 10, 16, 17, 100, 1000, 20000}) {
+            List<Integer> versions = new ArrayList<Integer>();
+            for (int v = count - 1; v >= 0; v--) {
+                versions.add(v);
+            }
+            List<Integer> seen = new ArrayList<Integer>();
+            String title = "Environment backups (UTC)";
+            String command = "/dragonbackup list environment";
+            int size = ChatPages.pageSize(count, title, command);
+            int pages = ChatPages.pageCount(count, size);
+            for (int page = 1; page <= pages; page++) {
+                List<Integer> shown = ChatPages.pageOf(versions, size, page);
+                String header = ChatPages.header(title, page, pages, command);
+                assertTrue(shown.size() + ChatPages.rows(header) <= ChatPages.ROWS, count + " snapshots, page " + page);
+                seen.addAll(shown);
+            }
+            assertEquals(versions, seen, count + " snapshots");
+            assertEquals(ChatPages.pageOf(versions, size, pages), ChatPages.pageOf(versions, size, pages + 5), "past the last page: the last");
+        }
+    }
+
+    @Test
+    void listShowsTheNameAndCutsALongOneToOneRow() {
+        String line = "{'version': %d, 'snapshot_kind': 'world', 'created_at': '2026-12-01T10:11:12.5Z', 'name': '%s', 'note': 'before the raid'}";
+        List<BackupProcess.SnapshotListEntry> entries = BackupProcess.parseSnapshotList(("[" + String.format(line, 3, "Manual backup") + ","
+            + String.format(line, 4, "an imported world, named after a zip with a long file name")
+            + ", {'version': 5, 'error': 'damaged'}]").replace('\'', '"'), "world");
+        assertEquals("§a#5  §ccannot be read: damaged", DragonBackupCommands.listLine(entries.get(0)));
+        String longName = DragonBackupCommands.listLine(entries.get(1));
+        assertTrue(longName.endsWith("§fan imported world, named after a zip with a long file name"), longName);
+        assertEquals(1, ChatPages.rows(ChatPages.oneRow(longName)));
+        assertTrue(ChatPages.oneRow(longName).endsWith("…") && ChatPages.oneRow(longName).contains("an imported"), ChatPages.oneRow(longName));
+        String usual = DragonBackupCommands.listLine(entries.get(2));
+        assertTrue(usual.contains("#3  ") && usual.endsWith("§fManual backup"), usual);
+        assertEquals(usual, ChatPages.oneRow(usual));
+        // A character of two halves is not cut in the middle.
+        String dragons = new String(new char[40]).replace("\0", "\uD83D\uDC09");
+        assertFalse(Character.isHighSurrogate(ChatPages.oneRow("a" + dragons).charAt(ChatPages.oneRow("a" + dragons).length() - 2)));
+        // A damaged snapshot is not offered for a restore, in either store.
+        assertTrue(DragonBackupCommands.unrestorable(entries.get(0)).contains("damaged"));
+        assertNull(DragonBackupCommands.unrestorable(entries.get(2)));
+        assertEquals(1, BackupProcess.parseSnapshotList("[{\"version\": 5, \"error\": \"damaged\"}]", "environment").size());
+    }
+
+    @Test
+    void snapshotNumbersComeFromTheFileNames() throws Exception {
+        Path store = dir.resolve("numbers");
+        assertEquals(java.util.Collections.emptyList(), BackupProcess.snapshotNumbers(store));
+        Path snapshots = Files.createDirectories(store.resolve("snapshots/payloads")).getParent();
+        for (String name : new String[] {"2026-12-01T10-11-12Z_2.json", "2026-12-01T10-11-12Z_10.json", "2026-12-01T10-11-12Z_9.json",
+            "2026-12-01T10-11-12Z_11.json.tmp", "notes.json", "a_b.json"}) {
+            Files.write(snapshots.resolve(name), new byte[0]);
+        }
+        assertEquals(java.util.Collections.emptyList(), BackupProcess.snapshotNumbers(store), "no database");
+        Files.write(store.resolve("store.db"), new byte[0]);
+        assertEquals(Arrays.asList(10, 9, 2), BackupProcess.snapshotNumbers(store));
     }
 
     @Test

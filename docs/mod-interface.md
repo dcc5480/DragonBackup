@@ -180,7 +180,8 @@ After a backup succeeds, a mod with `mirrorFolders` set starts the engine again,
 background and at the lowest priority (Starting the engine), to bring the mirrors up to
 date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
 STORE] --mirror DIR [--mirror DIR ...] --check-every N --notify-failure-path FILE` (an
-environment backup alone: `--environment-store-path` only). It reads the stores without their
+environment backup alone: `--environment-store-path` only). Like a backup, it takes
+`--keep-free SIZE` (default auto) for each mirror's drive. It reads the stores without their
 write lock, so the next backup does not wait for it; the mod runs one per store at a time, and
 once more if a backup ended meanwhile. After syncing, it checks an Nth of each mirror (the
 rolling check, java-engine.md "Mirrors": all of it once every N syncs, `mirrorCheckEvery`,
@@ -289,7 +290,10 @@ A restore asked for with `force` (`/dragonbackup restore ... force`) is run with
 - `list --json` lists snapshots for `/dragonbackup list` and `/dragonbackup info`: besides
   sizes and counts, each entry has `note`, `initiated_by`, `source_size`,
   `linked_environment_snapshot_version` (world snapshots), `linked_world_snapshot_version`
-  (environment snapshots) and `chunk_range` (chunk range backups).
+  (environment snapshots) and `chunk_range` (chunk range backups). A snapshot whose file
+  cannot be read has only `version` and `error`. The mod takes the snapshots' numbers from the
+  names in the store's `snapshots/` folder and asks only for those it shows
+  (`--snapshots 41,40,39`), so its commands take as long with a thousand snapshots as with ten.
 - `note SNAPSHOT --note=TEXT` sets a snapshot's note (`/dragonbackup note`); without
   `--note` it removes it.
 - Temporary copies and their state are tracked in an orphan manifest in the store.

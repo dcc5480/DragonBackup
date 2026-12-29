@@ -93,6 +93,54 @@ final class ChatPages {
         return pages.size();
     }
 
+    /**
+     * How many lines of one row each a page holds when there are {@code count} in all: the same
+     * on every page, so which lines a page holds does not take reading those before it.
+     */
+    static int pageSize(int count, String title, String pageCommand) {
+        for (int headerRows = 1; ; headerRows++) {
+            int pages = pageCount(count, ROWS - headerRows);
+            if (rows(header(title, Math.max(1, pages - 1), pages, pageCommand)) <= headerRows) {  // the longest header
+                return ROWS - headerRows;
+            }
+        }
+    }
+
+    /** Which of {@code items} a page of {@code size} shows; a page past the last is the last. */
+    static <T> List<T> pageOf(List<T> items, int size, int requestedPage) {
+        int from = (pageNumber(items.size(), size, requestedPage) - 1) * size;
+        return items.subList(from, Math.min(items.size(), from + size));
+    }
+
+    static int pageNumber(int count, int size, int requestedPage) {
+        return Math.max(1, Math.min(requestedPage, pageCount(count, size)));
+    }
+
+    static int pageCount(int count, int size) {
+        return Math.max(1, (count + size - 1) / size);
+    }
+
+    /** A line cut to one row, with an ellipsis if anything was cut (§ codes take no room). */
+    static String oneRow(String line) {
+        if (line.replaceAll("§.", "").length() <= ROW_CHARS) {
+            return line;
+        }
+        int used = 0;
+        int i = 0;
+        while (i < line.length() && used < ROW_CHARS - 1) {
+            if (line.charAt(i) == '§' && i + 1 < line.length()) {
+                i += 2;
+            } else {
+                i++;
+                used++;
+            }
+        }
+        if (Character.isHighSurrogate(line.charAt(i - 1))) {
+            i--;
+        }
+        return line.substring(0, i) + "…";
+    }
+
     static String header(String title, int page, int pages, String pageCommand) {
         if (pages <= 1) {
             return "§6[DragonBackup] " + title;

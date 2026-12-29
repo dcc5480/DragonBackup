@@ -14,6 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,9 +35,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Backups and restores for every loader (through {@link ServerPlatform}):
@@ -1459,37 +1463,63 @@ public class BackupProcess {
         return storeDir;
     }
 
-    public static List<SnapshotListEntry> listSnapshots(ServerPlatform server, boolean environment) throws IOException, InterruptedException {
+    private static final Pattern SNAPSHOT_FILE = Pattern.compile(".+_(\\d+)\\.json");
+
+    /**
+     * The numbers of the world's snapshots (or its environment's), newest first; empty if
+     * there is no backup yet. Read from the names in the store's snapshots folder, so it takes
+     * one listing however many there are; readSnapshots reads the ones that are shown.
+     */
+    public static List<Integer> snapshotNumbers(ServerPlatform server, boolean environment) throws IOException {
         if (server == null) {
             throw new IOException("Failed to resolve server instance");
         }
+        return snapshotNumbers(snapshotStore(new AbstractBackupTask(server), environment));
+    }
 
-        DragonBackupConfig cfg = DragonBackupConfig.load();
+    static List<Integer> snapshotNumbers(Path storeDir) throws IOException {
+        TreeSet<Integer> numbers = new TreeSet<Integer>(Collections.reverseOrder());
+        Path snapshots = storeDir.resolve("snapshots");
+        if (Files.isRegularFile(storeDir.resolve("store.db")) && Files.isDirectory(snapshots)) {
+            try (DirectoryStream<Path> files = Files.newDirectoryStream(snapshots, "*_*.json")) {
+                for (Path file : files) {
+                    Matcher name = SNAPSHOT_FILE.matcher(file.getFileName().toString());
+                    if (name.matches()) {
+                        try {
+                            numbers.add(Integer.valueOf(name.group(1)));
+                        } catch (NumberFormatException ignored) {
+                            // not a snapshot's
+                        }
+                    }
+                }
+            } catch (java.nio.file.DirectoryIteratorException e) {
+                throw e.getCause();
+            }
+        }
+        return new ArrayList<Integer>(numbers);
+    }
+
+    /** What the engine's list --json says of these snapshots (null: all of them), newest first. */
+    public static List<SnapshotListEntry> readSnapshots(ServerPlatform server, boolean environment, List<Integer> versions)
+        throws IOException, InterruptedException {
+        if (versions != null && versions.isEmpty()) {
+            return Collections.emptyList();
+        }
         AbstractBackupTask probe = new AbstractBackupTask(server);
-        Path worldRoot = probe.resolveWorldRoot();
-        if (!probe.isWorldRoot(worldRoot)) {
-            throw new IOException("Failed to resolve live world root");
-        }
-
-        Path storeDir = snapshotStore(probe, environment);
-        if (!Files.isRegularFile(storeDir.resolve("store.db"))) {
-            return Collections.emptyList();  // no backup yet
-        }
-
-        List<String> enginePrefix = probe.engineCommand(cfg);
-        if (enginePrefix == null || enginePrefix.isEmpty()) {
-            throw new IOException("The backup engine is unavailable");
-        }
-
-        List<String> command = new ArrayList<String>();
-        command.addAll(enginePrefix);
+        List<String> command = new ArrayList<String>(probe.engineCommand(DragonBackupConfig.load()));
         command.add("--store");
-        command.add(storeDir.toAbsolutePath().toString());
+        command.add(snapshotStore(probe, environment).toAbsolutePath().toString());
         command.add("list");
         command.add("--json");
-
-        String output = runStructuredMaintenanceCommand(command, 5L, "list snapshots");
-        return parseSnapshotList(output, environment ? "environment" : "world");
+        if (versions != null) {
+            StringBuilder numbers = new StringBuilder();
+            for (Integer version : versions) {
+                numbers.append(numbers.length() > 0 ? "," : "").append(version);
+            }
+            command.add("--snapshots");
+            command.add(numbers.toString());
+        }
+        return parseSnapshotList(runStructuredMaintenanceCommand(command, 5L, "list snapshots"), environment ? "environment" : "world");
     }
 
     public static List<String> pruneOrphanedArtifacts(ServerPlatform server, boolean includeAll) throws IOException, InterruptedException {
@@ -1616,7 +1646,7 @@ public class BackupProcess {
         return output.toString();
     }
 
-    private static List<SnapshotListEntry> parseSnapshotList(String json, String requiredKind) {
+    static List<SnapshotListEntry> parseSnapshotList(String json, String requiredKind) {
         if (json == null || json.trim().isEmpty()) {
             return Collections.emptyList();
         }
@@ -1637,7 +1667,7 @@ public class BackupProcess {
                 String snapshotKind = object.has("snapshot_kind") && !object.get("snapshot_kind").isJsonNull()
                     ? object.get("snapshot_kind").getAsString()
                     : "world";
-                if (requiredKind != null && !requiredKind.equals(snapshotKind)) {
+                if (requiredKind != null && !requiredKind.equals(snapshotKind) && !object.has("error")) {
                     continue;
                 }
                 if (!object.has("version") || object.get("version").isJsonNull()) {
@@ -1670,7 +1700,7 @@ public class BackupProcess {
         public final int version;
         public final String createdAt;
         public final String name;
-        /** The engine's list --json entry (note, initiated_by, sizes, linked snapshots, chunk_range). */
+        /** The engine's list --json entry (error if its file cannot be read; note, initiated_by, sizes, linked snapshots, chunk_range). */
         public final JsonObject details;
 
         private SnapshotListEntry(int version, String createdAt, String name, JsonObject details) {

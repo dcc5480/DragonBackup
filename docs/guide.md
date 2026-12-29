@@ -266,9 +266,11 @@ cannot start during a restore.
 /dragonbackup list environment [page]
 ```
 
-Each line shows when the snapshot was made, its number and its note, newest first, a page at
-a time. The [command-line tool](command-line.md)'s `list` shows more: the Minecraft version
-and how much each snapshot added.
+Each line shows a snapshot's number, when it was made and what kind of backup it is, such as
+"Manual backup" or "Scheduled backup". The newest come first. Players see a page at a time; the
+console shows every snapshot. To read a snapshot's note, use `info` (below). The
+[command-line tool](command-line.md)'s `list` shows more: the Minecraft version and how much
+each snapshot added.
 
 ```text
 /dragonbackup info 42                    everything about world snapshot 42 ("latest" works too)

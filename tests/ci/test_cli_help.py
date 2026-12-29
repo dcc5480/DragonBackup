@@ -1,5 +1,6 @@
 """The command-line tool's help, usage errors, its refusal to create stores when reading, and
 the licenses its jar carries."""
+import json
 import os
 import re
 import zipfile
@@ -107,6 +108,38 @@ def test_reading_commands_create_no_store(tmp_path):
         assert not (folder / 'store.db').exists() and not (folder / 'snapshots').exists()
     proc = cli('--store', str(tmp_path / 'missing'), 'list')
     assert proc.returncode == 2 and not (tmp_path / 'missing').exists()
+
+
+def test_list_shows_chosen_snapshots(tmp_path):
+    """list --snapshots reads only those (the mods ask for the page they show), each with its
+    environment snapshot's sizes; one whose manifest is damaged is listed with the error."""
+    game, world = tmp_path / 'game', tmp_path / 'game' / 'saves' / 'World'
+    world.mkdir(parents=True)
+    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_environments' / 'pack'
+    for i in range(5):
+        (world / 'notes.txt').write_text(f'version {i}')
+        (game / 'options.txt').write_text(f'fov:{i}')
+        proc = cli('--store', str(store), 'backup', str(world), '--environment', str(game), '--environment-name', 'pack')
+        assert proc.returncode == 0, proc.stderr
+    assert (env / 'store.db').is_file()
+
+    def listed(*args):
+        proc = cli('--store', str(store), 'list', '--json', *args)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    everything = listed()
+    assert [s['version'] for s in everything] == [0, 1, 2, 3, 4]
+    assert all(s['environment_files'] == 1 and s['environment_total_new_size'] > 0 for s in everything), everything
+    assert listed('--snapshots', '4,1-2') == [everything[1], everything[2], everything[4]]
+    assert listed('--snapshots', 'latest') == [everything[4]]
+    text = cli('--store', str(store), 'list', '--snapshots', '3').stdout.split('\n')
+    assert len(text) == 2 and text[0].split()[0] == '3', text
+    assert cli('--store', str(store), 'list', '--snapshots', '9').returncode == 2
+    [damaged] = (store / 'snapshots').glob('*_2.json')
+    damaged.write_text('{"version": 2,')
+    after = listed()
+    assert 'damaged' in after[2]['error'] and after[:2] + after[3:] == everything[:2] + everything[3:]
 
 
 def test_restore_accepts_latest(tmp_path):

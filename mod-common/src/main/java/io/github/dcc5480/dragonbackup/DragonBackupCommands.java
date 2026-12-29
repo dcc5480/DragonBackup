@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.Position;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -718,28 +719,42 @@ public final class DragonBackupCommands {
             return 0;
         }
 
+        String title = (environment ? "Environment backups" : "Backups") + " (UTC)";
+        String pageCommand = "/dragonbackup list" + (environment ? " environment" : "");
         acknowledge(source, "Reading the backups...");
         Thread worker = new Thread(() -> {
             List<String> lines = new ArrayList<String>();
             String failure = null;
+            int count = 0;
             try {
-                for (BackupProcess.SnapshotListEntry entry : BackupProcess.listSnapshots(server, environment)) {
-                    String[] time = splitTimestamp(entry.createdAt);
-                    lines.add("§a#" + entry.version + "  §7" + time[0] + " " + time[1] + "  §f" + displaySnapshotName(entry.name));
+                // A player sees one page, so only its snapshots are read; the console sees all.
+                List<Integer> versions = BackupProcess.snapshotNumbers(server, environment);
+                count = versions.size();
+                boolean page = source.isPlayer();
+                int size = ChatPages.pageSize(count, title, pageCommand);
+                for (BackupProcess.SnapshotListEntry entry : versions.isEmpty() ? Collections.<BackupProcess.SnapshotListEntry>emptyList()
+                        : BackupProcess.readSnapshots(server, environment, page ? ChatPages.pageOf(versions, size, requestedPage) : null)) {
+                    String line = listLine(entry);
+                    lines.add(page ? ChatPages.oneRow(line) : line);
                 }
             } catch (Exception e) {
                 Log.error("Failed to list snapshots", e);
                 failure = "§cFailed to list backups: " + e.getMessage();
             }
             String error = failure;
+            int total = count;
             server.execute(() -> {
                 if (error != null) {
                     source.sendMessage(error);
-                } else if (lines.isEmpty()) {
+                } else if (total == 0) {
                     source.sendMessage(noBackupsYet(environment));
                 } else {
-                    ChatPages.send(source, (environment ? "Environment backups" : "Backups") + " (UTC)", lines, requestedPage,
-                        "/dragonbackup list" + (environment ? " environment" : ""));
+                    int size = ChatPages.pageSize(total, title, pageCommand);
+                    source.sendMessage(source.isPlayer() ? ChatPages.header(title, ChatPages.pageNumber(total, size, requestedPage),
+                        ChatPages.pageCount(total, size), pageCommand) : "§6[DragonBackup] " + title);
+                    for (String line : lines) {
+                        source.sendMessage(line);
+                    }
                 }
             });
         }, "DragonBackup-List");
@@ -748,44 +763,66 @@ public final class DragonBackupCommands {
         return 1;
     }
 
+    /** A line of list: number, time and name (what kind of backup it is). The note, often longer than a line, is info's. */
+    static String listLine(BackupProcess.SnapshotListEntry entry) {
+        String error = entry.text("error");
+        if (error != null) {
+            return "§a#" + entry.version + "  §ccannot be read: " + error;
+        }
+        String[] time = splitTimestamp(entry.createdAt);
+        return "§a#" + entry.version + "  §7" + time[0] + " " + time[1] + "  §f" + displaySnapshotName(entry.name);
+    }
+
     static String noBackupsYet(boolean environment) {
         return environment ? "§eNo environment backups have been made yet; /dragonbackup start makes one."
             : "§eNo backups of this world have been made yet; /dragonbackup start makes one.";
     }
 
-    /** Why a snapshot cannot be used (with § colour), or null if the list holds it. */
-    static String missingSnapshot(List<BackupProcess.SnapshotListEntry> snapshots, int version, boolean environment) {
-        if (snapshots.isEmpty()) {
+    /** Why a snapshot cannot be used (with § colour), or null if it is one of these. */
+    static String missingSnapshot(List<Integer> versions, int version, boolean environment) {
+        if (versions.isEmpty()) {
             return noBackupsYet(environment);
         }
-        for (BackupProcess.SnapshotListEntry e : snapshots) {
-            if (e.version == version) {
-                return null;
-            }
-        }
-        return "§cThere is no " + (environment ? "environment" : "world") + " snapshot #" + version + "; /dragonbackup list"
-            + (environment ? " environment" : "") + " shows them.";
+        return versions.contains(version) ? null
+            : "§cThere is no " + (environment ? "environment" : "world") + " snapshot #" + version + "; /dragonbackup list"
+                + (environment ? " environment" : "") + " shows them.";
+    }
+
+    /** A snapshot of the world's (or its environment's), or null if it is not there. */
+    private static BackupProcess.SnapshotListEntry readSnapshot(ServerPlatform server, boolean environment, int version)
+        throws IOException, InterruptedException {
+        List<BackupProcess.SnapshotListEntry> found =
+            BackupProcess.readSnapshots(server, environment, Collections.singletonList(version));
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    /** Why a snapshot cannot be restored in game (with § colour), or null: not there, or as unrestorable(entry) says. */
+    private static String unrestorable(ServerPlatform server, int version, boolean environment) throws IOException, InterruptedException {
+        String missing = missingSnapshot(BackupProcess.snapshotNumbers(server, environment), version, environment);
+        return missing != null ? missing : unrestorable(readSnapshot(server, environment, version));
     }
 
     /**
-     * Why a snapshot cannot be restored in game (with § colour), or null: not there, or partial
-     * (from a zip or backup cut off before its end), which only the command line restores.
+     * Why a snapshot that is there cannot be restored in game, or null: its file is damaged,
+     * or it is partial (from a zip or backup cut off before its end), which only the command
+     * line restores.
      */
-    static String unrestorable(List<BackupProcess.SnapshotListEntry> snapshots, int version, boolean environment) {
-        String missing = missingSnapshot(snapshots, version, environment);
-        if (missing != null) {
-            return missing;
+    static String unrestorable(BackupProcess.SnapshotListEntry entry) {
+        if (entry == null) {
+            return null;  // the engine says what is wrong
         }
-        for (BackupProcess.SnapshotListEntry e : snapshots) {
-            com.google.gson.JsonObject partial = e.version == version ? e.object("partial") : null;
-            if (partial != null) {
-                com.google.gson.JsonElement reason = partial.get("reason");
-                return "§cSnapshot #" + version + " is partial (" + (reason != null && reason.isJsonPrimitive() ? reason.getAsString()
-                    : "cut off") + "): what it lost is listed as in the snapshot before, so it is not restored in game."
-                    + " The command line's restore --allow-partial restores it.";
-            }
+        String error = entry.text("error");
+        if (error != null) {
+            return "§cSnapshot #" + entry.version + " cannot be read: " + error;
         }
-        return null;
+        com.google.gson.JsonObject partial = entry.object("partial");
+        if (partial == null) {
+            return null;
+        }
+        com.google.gson.JsonElement reason = partial.get("reason");
+        return "§cSnapshot #" + entry.version + " is partial (" + (reason != null && reason.isJsonPrimitive() ? reason.getAsString()
+            : "cut off") + "): what it lost is listed as in the snapshot before, so it is not restored in game."
+            + " The command line's restore --allow-partial restores it.";
     }
 
     /**
@@ -802,15 +839,14 @@ public final class DragonBackupCommands {
         Thread worker = new Thread(() -> {
             List<String> lines = new ArrayList<String>();
             try {
-                BackupProcess.SnapshotListEntry entry = null;
-                List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, environment);
-                for (BackupProcess.SnapshotListEntry e : snapshots) {
-                    if (version < 0 ? entry == null || e.version > entry.version : e.version == version) {
-                        entry = e;
-                    }
-                }
-                if (entry == null) {
-                    lines.add(missingSnapshot(snapshots, version, environment));
+                List<Integer> versions = BackupProcess.snapshotNumbers(server, environment);
+                int wanted = version < 0 && !versions.isEmpty() ? versions.get(0) : version;
+                String missing = missingSnapshot(versions, wanted, environment);
+                BackupProcess.SnapshotListEntry entry = missing == null ? readSnapshot(server, environment, wanted) : null;
+                if (missing != null) {
+                    lines.add(missing);
+                } else if (entry == null || entry.text("error") != null) {
+                    lines.add("§cSnapshot #" + wanted + " cannot be read" + (entry == null ? "." : ": " + entry.text("error")));
                 } else {
                     describeSnapshot(entry, environment, lines);
                 }
@@ -900,7 +936,7 @@ public final class DragonBackupCommands {
         Thread worker = new Thread(() -> {
             String message;
             try {
-                String missing = missingSnapshot(BackupProcess.listSnapshots(server, environment), version, environment);
+                String missing = missingSnapshot(BackupProcess.snapshotNumbers(server, environment), version, environment);
                 if (missing != null) {
                     server.execute(() -> source.sendMessage(missing));
                     return;
@@ -960,9 +996,9 @@ public final class DragonBackupCommands {
             String missing;
             try {
                 missing = snapshotVersion != null
-                    ? unrestorable(BackupProcess.listSnapshots(server, false), snapshotVersion.intValue(), false) : null;
+                    ? unrestorable(server, snapshotVersion.intValue(), false) : null;
                 if (missing == null && environmentSnapshotVersion != null) {
-                    missing = unrestorable(BackupProcess.listSnapshots(server, true), environmentSnapshotVersion.intValue(), true);
+                    missing = unrestorable(server, environmentSnapshotVersion.intValue(), true);
                 }
             } catch (Exception e) {
                 missing = "§cFailed to read the backups: " + e.getMessage();
@@ -1106,7 +1142,7 @@ public final class DragonBackupCommands {
         Thread check = new Thread(() -> {
             String missing;
             try {
-                missing = unrestorable(BackupProcess.listSnapshots(server, false), snapshot, false);
+                missing = unrestorable(server, snapshot, false);
             } catch (Exception e) {
                 missing = "§cFailed to read the backups: " + e.getMessage();
             }
@@ -1156,19 +1192,16 @@ public final class DragonBackupCommands {
             com.google.gson.JsonObject range = null;
             String problem = null;
             try {
-                List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, false);
-                problem = missingSnapshot(snapshots, snapshot, false);
-                for (BackupProcess.SnapshotListEntry e : snapshots) {
-                    if (e.version == snapshot) {
-                        range = e.object("chunk_range");
-                        problem = range == null ? "Snapshot #" + snapshot + " is a backup of the whole world; give the blocks to restore: "
-                            + CHUNKS_USAGE : null;
-                    }
+                problem = missingSnapshot(BackupProcess.snapshotNumbers(server, false), snapshot, false);
+                BackupProcess.SnapshotListEntry entry = problem == null ? readSnapshot(server, false, snapshot) : null;
+                if (problem == null) {
+                    problem = unrestorable(entry);
                 }
                 if (problem == null) {
-                    problem = unrestorable(snapshots, snapshot, false);
+                    range = entry == null ? null : entry.object("chunk_range");
+                    problem = range == null ? "Snapshot #" + snapshot + " is a backup of the whole world; give the blocks to restore: "
+                        + CHUNKS_USAGE : null;
                 }
-
             } catch (Exception e) {
                 problem = "Failed to read the snapshot: " + e.getMessage();
             }

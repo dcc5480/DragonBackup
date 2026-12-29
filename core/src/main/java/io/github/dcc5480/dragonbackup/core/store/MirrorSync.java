@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.store;
 
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -153,11 +154,18 @@ public final class MirrorSync {
      * files are written, so every snapshot listed has its rows in what is read.
      */
     public static Result sync(Path storeRoot, Path mirror) throws IOException {
-        return sync(storeRoot, mirror, null);
+        return sync(storeRoot, mirror, null, null);
     }
 
-    /** As above; a whole comparison checks each store row it would copy over a different one (check, if not null). */
-    public static Result sync(Path storeRoot, Path mirror, RowCheck check) throws IOException {
+    /**
+     * As above; a whole comparison checks each store row it would copy over a different one
+     * (check, if not null). guard, if not null: SpaceGuard.LowSpace is thrown before a new
+     * mirror is started without room for it, and by a sync before it leaves less free than the
+     * guard keeps (as a sync cut short: the next one goes on). What the store no longer holds
+     * is removed after what is new is copied, so a sync that follows an edit has none, or a
+     * nearly full drive would keep what the edit erased.
+     */
+    public static Result sync(Path storeRoot, Path mirror, RowCheck check, SpaceGuard guard) throws IOException {
         Path root = storeRoot.toAbsolutePath().normalize();
         Path target = mirror.toAbsolutePath().normalize();
         Path realRoot = root.toRealPath();
@@ -168,6 +176,9 @@ public final class MirrorSync {
         // Refused folders are refused before anything is written there.
         try (BackupStore store = BackupStore.openReadOnly(root)) {
             refuseOther(store.storeId(), target);
+            if (guard != null && !Files.exists(target.resolve(BackupStore.DB_FILENAME))) {
+                guard.checkRoomFor(sizeOf(store));
+            }
         }
         // An edit cut short, first: the rows copied next may be part-way through it.
         syncRecord(root, target, true);
@@ -177,11 +188,11 @@ public final class MirrorSync {
         Path privateStore = PrivateData.store(root);
         if (Files.exists(privateStore.resolve(BackupStore.DB_FILENAME))) {
             try (BackupStore part = BackupStore.openReadOnly(privateStore)) {
-                result.add(syncOne(part, PrivateData.store(target), check));
+                result.add(syncOne(part, PrivateData.store(target), check, guard));
             }
         }
         try (BackupStore store = BackupStore.openReadOnly(root)) {
-            Result main = syncOne(store, target, check);
+            Result main = syncOne(store, target, check, guard);
             result.add(main);
             result.created = main.created;
         }
@@ -193,6 +204,23 @@ public final class MirrorSync {
         // Last: the mirror's record of an edit cut short goes once the store has none.
         syncRecord(root, target, false);
         return result;
+    }
+
+    /** About what a new mirror of the store takes: its databases without their free pages, and its snapshots. */
+    private static long sizeOf(BackupStore store) throws IOException {
+        long bytes = store.liveBytes();
+        for (Path dir : new Path[] {store.snapshotsDir, store.payloadsDir}) {
+            for (Listed file : files(dir).values()) {
+                bytes += file.size;
+            }
+        }
+        Path privateStore = PrivateData.store(store.root);
+        if (!PrivateData.isPrivateStore(store.root) && Files.exists(privateStore.resolve(BackupStore.DB_FILENAME))) {
+            try (BackupStore part = BackupStore.openReadOnly(privateStore)) {
+                bytes += sizeOf(part);
+            }
+        }
+        return bytes;
     }
 
     /**
@@ -389,7 +417,7 @@ public final class MirrorSync {
         }
     }
 
-    private static Result syncOne(BackupStore store, Path mirror, RowCheck check) throws IOException {
+    private static Result syncOne(BackupStore store, Path mirror, RowCheck check, SpaceGuard guard) throws IOException {
         Result result = new Result();
         String id = store.storeId();
         refuseOther(id, mirror);
@@ -445,13 +473,16 @@ public final class MirrorSync {
                     if (whole) {
                         // After a recover, rows the store lacks are ones it lost: the mirror keeps them.
                         boolean keepGone = store.meta(RECOVERED_KEY) != null && store.meta(RECOVERED_KEY).equals(store.meta(CHANGE_KEY));
-                        compareWhole(src, dst, t, result, deletes, store, check, keepGone);
+                        compareWhole(src, dst, t, result, deletes, store, check, keepGone, guard);
                     } else {
                         Object since = ((Map<?, ?>) stateRowids).get(t.name);
-                        copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result);
+                        copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result, guard);
                     }
                 }
                 dst.commit();
+                if (guard != null && !fileCopies.isEmpty()) {
+                    guard.checkNow();
+                }
                 applyFiles(fileCopies, fileDeletes, result);
                 for (Runnable d : deletes) {
                     d.run();
@@ -709,11 +740,18 @@ public final class MirrorSync {
         int rows;
         long bytes;
 
-        Writer(Connection dst) {
+        /** Looked at before each batch (what a sync adds), or null. */
+        final SpaceGuard guard;
+
+        Writer(Connection dst, SpaceGuard guard) {
             this.dst = dst;
+            this.guard = guard;
         }
 
         void wrote(Object[] row) throws SQLException {
+            if (rows == 0 && guard != null) {
+                guard.checkNow();
+            }
             rows++;
             for (Object v : row) {
                 if (v instanceof byte[]) {
@@ -754,8 +792,8 @@ public final class MirrorSync {
     }
 
     /** Rows the store wrote since the last sync: those numbered above the highest it had then. */
-    private static void copyNewer(Connection src, Connection dst, Table t, long since, Result result) throws SQLException {
-        Writer w = new Writer(dst);
+    private static void copyNewer(Connection src, Connection dst, Table t, long since, Result result, SpaceGuard guard) throws SQLException {
+        Writer w = new Writer(dst, guard);
         try (PreparedStatement select = src.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name)
                 + " WHERE rowid > ? ORDER BY rowid");
              PreparedStatement insert = insertStatement(dst, t)) {
@@ -776,7 +814,7 @@ public final class MirrorSync {
      * what the store no longer has is deleted later (deletes), after the snapshot files.
      */
     private static void compareWhole(Connection src, Connection dst, Table t, Result result, List<Runnable> deletes,
-                                     BackupStore store, RowCheck check, boolean keepGone) throws SQLException {
+                                     BackupStore store, RowCheck check, boolean keepGone, SpaceGuard guard) throws SQLException {
         String select = "SELECT " + t.columnList() + " FROM " + quote(t.name) + " ORDER BY " + t.keyList();
         List<Object[]> copy = new ArrayList<>();
         List<Object[]> changed = new ArrayList<>();
@@ -835,7 +873,7 @@ public final class MirrorSync {
         }
         String where = where(t);
         if (!copy.isEmpty()) {
-            Writer w = new Writer(dst);
+            Writer w = new Writer(dst, guard);
             try (PreparedStatement one = src.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name) + " WHERE " + where);
                  PreparedStatement insert = insertStatement(dst, t)) {
                 for (Object[] k : copy) {
@@ -857,7 +895,7 @@ public final class MirrorSync {
             String sql = "DELETE FROM " + quote(t.name) + " WHERE " + where;
             deletes.add(() -> {
                 try (PreparedStatement del = dst.prepareStatement(sql)) {
-                    Writer dw = new Writer(dst);
+                    Writer dw = new Writer(dst, null);
                     for (Object[] k : gone) {
                         put(del, k);
                         result.rowsDeleted++;

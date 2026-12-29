@@ -318,6 +318,45 @@ def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
     same_store(env, tmp_path / 'mirrors' / '_environments' / 'pack')
 
 
+def test_a_mirror_keeps_space_free_on_its_drive(tmp_path):
+    """Too little room for a new mirror: none is started. Too little for what a backup added:
+    the mirror keeps what it has, and catches up once there is room. One already up to date is
+    not refused, and what an edit erased goes from the mirror however full its drive is."""
+    import json
+    world, store, mirror = tmp_path / 'World', tmp_path / 'backups' / 'World', tmp_path / 'mirrors' / 'World'
+    write_world(world, 0)
+    backup(store, world, [])
+    notify = tmp_path / 'notify.json'
+
+    def sync(keep):
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirror.parent), '--keep-free', keep,
+                   '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        [m] = json.loads(notify.read_text())['mirrors']
+        return m
+
+    refused = sync('1000000TB')
+    assert not refused['ok'] and 'the mirror takes' in refused['message'] and 'mirrors keep at least' in refused['message'], refused
+    assert not mirror.exists()
+    assert sync('0')['ok']
+    assert sync('1000000TB')['ok'], 'nothing to copy'
+    write_world(world, 1)
+    backup(store, world, [])
+    refused = sync('1000000TB')
+    assert not refused['ok'] and 'mirrors keep at least' in refused['message'], refused
+    assert 'brings the mirror up to date' in refused['message']
+    assert snapshot_numbers(mirror) == [0]
+    proc = cli('--store', str(mirror), 'verify', 'all', '--deep')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # --keep-free given to backup is for its mirrors too (0: none).
+    backup(store, world, [mirror.parent], '--no-environment', '--keep-free', '0')
+    same_store(store, mirror)
+    # An edit's sync keeps none.
+    proc = cli('--store', str(store), 'delete', '1', '--mirror', str(mirror.parent))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert snapshot_numbers(mirror) == [0, 2]
+
+
 def test_mod_mirror_checks_each_mirror(tmp_path):
     """mod-mirror --check-every N: each sync checks an Nth of the mirror (here all of it at
     once: WHOLE), a new mirror's first sync too. A damaged mirror (a stored chunk's bytes

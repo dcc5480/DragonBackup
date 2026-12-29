@@ -975,7 +975,7 @@ final class ModCommands {
     // ------------------------------------------------------------------------------
 
     /**
-     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N]
+     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N] [--keep-free SIZE]
      * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or an environment
      * store's alone, without --store-path) up to date, after a backup and apart from it (the
      * mods run it in the background, at low priority), then checks an Nth of each (MirrorCheck:
@@ -993,7 +993,8 @@ final class ModCommands {
         }
         Log.setup(logStore, "mod-mirror");
         int checkEvery = a.one("--check-every") != null ? Integer.parseInt(a.one("--check-every")) : 0;
-        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, checkEvery, threads);
+        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, checkEvery, threads,
+                Main.keepFree(a), a.one("--keep-free") == null);
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "success");
         n.put("timestamp", Orphans.now());
@@ -1507,14 +1508,45 @@ final class ModCommands {
         return 0;
     }
 
-    @SuppressWarnings("unchecked")
     /** Metadata that list --json shows for each snapshot (the mods' info command reads it). */
     static final String[] LISTED_METADATA = {"note", "initiated_by", "source_size", "linked_environment_snapshot_version",
             "linked_world_snapshot_version", Manifests.PARTIAL_KEY};
 
-    static List<Object> listSnapshots(BackupStore store) {
+    static List<Object> listSnapshots(BackupStore store, java.util.Collection<Integer> versions) {
+        // The environment stores the snapshots are linked to (nearly always one), each opened once.
+        Map<String, BackupStore> environments = new HashMap<>();
+        try {
+            return listSnapshots(store, versions, environments);
+        } finally {
+            for (BackupStore env : environments.values()) {
+                if (env != null) {
+                    env.close();
+                }
+            }
+        }
+    }
+
+    /** The store at a path, opened read-only the first time, or null if it cannot be. */
+    private static BackupStore openOnce(Map<String, BackupStore> opened, String path) {
+        if (!opened.containsKey(path)) {
+            BackupStore store = null;
+            try {
+                if (Files.exists(Paths.get(path).resolve(BackupStore.DB_FILENAME))) {
+                    store = BackupStore.openReadOnly(Paths.get(path));
+                }
+            } catch (IOException | RuntimeException ignored) {
+                // unavailable
+            }
+            opened.put(path, store);
+        }
+        return opened.get(path);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> listSnapshots(BackupStore store, java.util.Collection<Integer> versions,
+                                              Map<String, BackupStore> environments) {
         List<Object> out = new ArrayList<>();
-        for (int version : store.snapshotVersions()) {
+        for (int version : versions) {
             try {
                 Map<String, Object> m = Manifests.loadMain(store, version);
                 Map<String, Object> s = m.get("stats") instanceof Map ? (Map<String, Object>) m.get("stats") : new LinkedHashMap<>();
@@ -1561,9 +1593,10 @@ final class ModCommands {
                 if ("world".equals(m.getOrDefault("snapshot_kind", "world")) && meta instanceof Map) {
                     Object envStore = ((Map<?, ?>) meta).get("linked_environment_store");
                     Object envVersion = ((Map<?, ?>) meta).get("linked_environment_snapshot_version");
-                    if (envStore instanceof String && !((String) envStore).isEmpty() && envVersion instanceof Number
-                            && Files.exists(Paths.get((String) envStore).resolve(BackupStore.DB_FILENAME))) {
-                        try (BackupStore env = BackupStore.openReadOnly(Paths.get((String) envStore))) {
+                    BackupStore env = envStore instanceof String && !((String) envStore).isEmpty() && envVersion instanceof Number
+                            ? openOnce(environments, (String) envStore) : null;
+                    if (env != null) {
+                        try {
                             Map<String, Object> em = Manifests.loadMain(env, ((Number) envVersion).intValue());
                             Map<String, Object> es = em.get("stats") instanceof Map ? (Map<String, Object>) em.get("stats") : new LinkedHashMap<>();
                             info.put("environment_files", num(es, "total_files"));

@@ -1561,17 +1561,21 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** What compact needs: the bytes the database holds without its free pages, and the bytes free on its disk. */
-    public long[] compactSpace() throws IOException {
+    /** The bytes the database holds, without its free pages. */
+    long liveBytes() throws IOException {
         try (Statement st = conn.createStatement()) {
-            long pageSize = longPragma(st, "page_size");
-            long live = (longPragma(st, "page_count") - longPragma(st, "freelist_count")) * pageSize;
-            // dragonbackup.freeSpace stands in for the disk's free space (tests).
-            long free = Long.getLong("dragonbackup.freeSpace", Files.getFileStore(root).getUsableSpace());
-            return new long[]{live, free};
+            return (longPragma(st, "page_count") - longPragma(st, "freelist_count")) * longPragma(st, "page_size");
         } catch (SQLException e) {
             throw new IOException("Cannot read the store's size: " + e.getMessage(), e);
         }
+    }
+
+    /** What compact needs: the bytes the database holds without its free pages, and the bytes free on its disk. */
+    public long[] compactSpace() throws IOException {
+        long live = liveBytes();
+        // dragonbackup.freeSpace stands in for the disk's free space (tests).
+        long free = Long.getLong("dragonbackup.freeSpace", Files.getFileStore(root).getUsableSpace());
+        return new long[]{live, free};
     }
 
     private static long longPragma(Statement st, String name) throws SQLException {
@@ -2509,8 +2513,18 @@ public final class BackupStore implements AutoCloseable {
     }
 
     public Path manifestPath(int version) {
-        return manifestFiles().get(version);
+        // The folder as last listed, and listed again only if the file is not (or no longer)
+        // there: a command that reads every manifest would otherwise list it once for each.
+        Path known = listed.get(version);
+        if (known != null && Files.exists(known)) {
+            return known;
+        }
+        listed = manifestFiles();
+        return listed.get(version);
     }
+
+    /** What manifestPath last found. */
+    private volatile TreeMap<Integer, Path> listed = new TreeMap<>();
 
     /**
      * The next snapshot's number: after every snapshot there is, and every one the store holds

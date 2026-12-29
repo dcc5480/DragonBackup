@@ -154,6 +154,9 @@ public final class SnapshotCreator {
     public static final String PRIVATE_SNAPSHOT_KEY = "private_snapshot";
     public static final long AUTO_KEEP_FREE = -1;
 
+    /** The bytes create() kept free on the store's disk (Options.keepFree), or null if none. */
+    public Long keptFree;
+
     private final BackupStore store;
     private final Options opt;
     private int version;
@@ -307,6 +310,7 @@ public final class SnapshotCreator {
                     }
                     keep = SpaceGuard.reserveFor(opt.scan == null ? Files.size(source) : opt.scan.bytes());
                 }
+                keptFree = keep;
                 SpaceGuard guard = new SpaceGuard(store.root, keep, opt.keepFree == AUTO_KEEP_FREE);
                 guard.checkNow();
                 store.guardSpace(guard);

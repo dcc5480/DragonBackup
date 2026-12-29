@@ -62,10 +62,12 @@ Lists the store's snapshots, oldest first: number, time saved, Minecraft version
 of chunks and files, how much the snapshot added to the store, and its name.
 
 Options:
-  --json           Print the list as JSON, with each snapshot's details
+  --snapshots LIST  Only these: numbers, ranges and "latest", such as 3,7-9,latest
+  --json            Print the list as JSON, with each snapshot's details
 
 Examples:
   PROG --store dragon_backups/MyWorld list
+  PROG --store dragon_backups/MyWorld list --snapshots 100-120
   PROG --store dragon_backups/_environments/server list
 
 @@ find
@@ -561,10 +563,11 @@ Options:
                            keep what it wrote as a partial snapshot ("Partial: cut-off
                            backup": the snapshot before it with what it wrote; restored
                            only with --allow-partial) instead of deleting it
-  --keep-free SIZE         Space to keep free on the store's disk, such as 2GB or 500MB
-                           (default auto: 1 GB, or a tenth of what is backed up if more;
-                           0: none). A backup with less free is refused, and one that
-                           would leave less stops before it does, making no snapshot
+  --keep-free SIZE         Space to keep free on the store's disk (and on each mirror's),
+                           such as 2GB or 500MB (default auto: 1 GB, or a tenth of what
+                           is backed up if more; 0: none). A backup with less free is
+                           refused, and one that would leave less stops before it does,
+                           making no snapshot
   --mirror DIR             After the backup, bring a mirror of the store up to date in
                            DIR (DIR/<store folder name>; the environment store's in
                            DIR/_environments/<name>), making it if missing: a second,

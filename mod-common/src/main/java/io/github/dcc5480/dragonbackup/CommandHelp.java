@@ -41,9 +41,9 @@ final class CommandHelp {
             "By default the bar shows during restores only; on shows it during backups too, off never. The choice is yours "
                 + "alone and is kept.");
         topic("list",
-            "/dragonbackup list [page]: this world's backups, newest first: number, date and note.",
+            "/dragonbackup list [page]: this world's backups, newest first: number, date and kind.",
             "/dragonbackup list environment [page]: the environment backups (the game folder).",
-            "The numbers are what info, note and restore take.");
+            "The numbers are what info, note and restore take; info also shows a backup's note.");
         topic("info",
             DragonBackupCommands.INFO_USAGE + ": one backup's date, size, note and who made it.");
         topic("note",

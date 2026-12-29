@@ -163,10 +163,10 @@ backups and restores that failed, are there to find out what happened if the sto
   ([command line](command-line.md#a-snapshot-whose-manifest-is-missing)).
 - **A sync cut short** (the game closed, a drive pulled) is caught up by the next one; until
   then the mirror's newest backup may not restore.
-- **It needs about as much space as the backups themselves,** and grows with them. Dragon
-  Backup does not keep any space free on a mirror's drive, so put mirrors on a drive that the
-  game does not use. If that drive fills up, your backups go on as usual and chat warns after
-  each one that the mirror was not updated. The mirror keeps every backup it already has. Once
+- **It needs about as much space as the backups themselves,** and grows with them. Like
+  backups, a mirror keeps [some space free](#when-the-disk-is-nearly-full) on its drive. When
+  less is left, your backups go on as usual, the mirror stops growing, and chat warns after each
+  backup that the mirror was not updated. The mirror keeps every backup it already has. Once
   there is room again, the next backup brings it up to date.
 - **To start a mirror again from nothing,** move its folder (`<folder>/<world>`) somewhere else,
   or delete it. The next backup creates the folder again and copies everything into it. If the
@@ -178,9 +178,9 @@ On a network share or in a synced folder, the notes on such places
 
 ## When the disk is nearly full
 
-Backups keep some space free on the disks they write to (the store's, and the temporary
-copy's), so that the game and other programs can still save: 1 GB or a tenth of the world's
-size, whichever is larger. (Mirrors are different: see [above](#mirrors).)
+Backups keep some space free on the disks they write to (the store's, the temporary copy's
+and each [mirror](#mirrors)'s), so that the game and other programs can still save: 1 GB or a
+tenth of the world's size, whichever is larger.
 
 - **Before a backup:** with less than that free, the backup does not start, and chat says
   so in red, with how much is free and where. A scheduled backup is skipped (and counts
