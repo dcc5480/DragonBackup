@@ -24,8 +24,8 @@ that installation.
 
 Each backup starts by copying the world (`tempCopyBase`, inside the backup folder by
 default). Set `tempCopyBase` in the [settings](settings.md) to a folder with room for a copy
-of the world, where the game may write. Backups also keep 1 GB (or a tenth of the world,
-if more) free on the disks they write to; chat names the disk when there is not that much
+of the world, where the game may write. Backups also keep 1 GB or a tenth of the world's
+size, whichever is larger, free on the disks they write to; chat names the disk when there is not that much
 ([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)).
 
 A failed backup's temporary copy is kept for a look (deleted at once when the disk is full).
@@ -79,36 +79,61 @@ When Minecraft updates a world to a new version, it rewrites the chunks it loads
 chunk, with "Optimize World" or `--forceUpgrade`). The next backup compares each rewritten
 chunk with its stored version, so it takes longer than usual: up to several times as long as
 a first backup when every chunk was rewritten. Most updates change little in each chunk, and
-little is stored. A few change chunks so much that they are stored whole, as much space as
-a first backup when every chunk was rewritten: 1.13 (every block renamed) and 1.18 (taller
-worlds). 26.1 moved the region files and wrote block palettes in a new form; backups follow
-both, and store about a sixth of a first backup when every chunk was rewritten. Later
-backups are small and quick again.
+little is stored.
+
+Some updates change chunks so much that they are stored whole: Minecraft 1.13 (every block was
+renamed) and Minecraft 1.18 (worlds became taller). If every chunk was rewritten, that takes as
+much space as a first backup. Minecraft 26.1 moved the world's files and changed how blocks are
+written; if every chunk was rewritten, the next backup takes about a sixth of the space of a
+first backup. Backups after that are small and quick again.
 
 ## Lag
 
-Each backup writes a line to the game log, and to its store's `private/logs/lag.log`, saying
-how the game kept up: the time from one server tick to the next (50 ms when it keeps up)
-in the minute before the backup and during each part of it, with the computer's CPU load and
-the game's garbage collection. The parts are:
+Minecraft updates the world in steps called ticks, 20 a second. When the game keeps up, a new
+tick starts every 50 ms; when ticks take longer than that, you see lag. To show whether backups
+cause any, each backup writes a line to the game log and to its store's `private/logs/lag.log`,
+with the time between ticks in each of these periods:
 
-- `save`: the world is saved before it is copied; the game waits while it hands every
-  changed chunk to be written.
-- `copy`: the world is copied while saving is paused.
-- `engine`: the backup itself, in its own process, while the game carries on.
+- `before`: the minute before the backup, for comparison.
+- `save`: Minecraft saves the world. The game waits while it prepares every changed chunk for
+  writing.
+- `copy`: Dragon Backup copies the world. Saving is paused, but the game goes on.
+- `engine`: the backup itself, made from the copy by a separate program while the game goes on.
 
-For example, `before ... mean 50ms max 61ms; save 0.4s ... max 410ms; copy 2.1s ... mean
-51ms; engine 31.0s ... mean 58ms p95 75ms cpu 70%` says the save held the game for 0.4 s and
-the backup made ticks about 16% longer while it ran.
+Here is an example, shortened, with one period to a line:
+
+```text
+before ticks 1200 mean 50ms p95 52ms max 61ms
+save 0.4s max 410ms
+copy 2.1s mean 51ms
+engine 31.0s mean 58ms p95 75ms max 120ms cpu 70% gc 45ms
+```
+
+| In the line | What it means |
+|---|---|
+| `0.4s`, `31.0s` | how long the period lasted |
+| `ticks` | how many ticks there were |
+| `mean` | the average time from one tick to the next |
+| `p95` | 95% of the ticks came within this time, so only the slowest 5% took longer |
+| `max` | the longest time between two ticks |
+| `cpu` | how busy the computer's processor was, counting every program |
+| `gc` | how long the game spent on garbage collection (Java freeing memory) |
+
+In this example the save held the game up for about 0.4 s. While the engine ran, the average
+time between ticks was 58 ms, compared with 50 ms before the backup, so ticks took 16% longer
+(58 / 50 = 1.16).
+
+What to do about lag:
 
 - Longer ticks during `engine`, with a high CPU load: the backup's threads compete with the
-  game. Set `backupThreads` lower in the [settings](settings.md); `1` loads the computer
-  least, and backups then take longer.
+  game. Set `backupThreads` lower in the [settings](settings.md). `1` uses the least
+  processing power, and backups then take longer.
 - A long `save`: much of the world changed since it was last saved.
-- A slow `copy`: the disk. Keeping `tempCopyBase` on the world's drive helps.
+- A long `copy`: the disk is slow. Keeping `tempCopyBase` on the same drive as the world
+  helps.
 
-In singleplayer a paused game does not tick, so gaps over 2 s are counted apart, as
-`paused-or-stalled`.
+In singleplayer the game does not tick while it is paused, so times over 2 s between ticks
+are counted separately, as `paused-or-stalled`.
 
 ## Logs
 

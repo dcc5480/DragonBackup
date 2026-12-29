@@ -1,33 +1,40 @@
 # Dragon Backup
 
-A Minecraft Java Edition mod that backs up your worlds while you play, keeps every backup,
-and takes very little space after the first one. Each backup stores only the chunks and
-files that changed since the one before, mostly as small diffs, and any backup restores the
+Dragon Backup is a Minecraft Java Edition mod that backs up your worlds while you play. It
+takes so little space that you can back up a world every hour you play for months, and all
+of those backups together usually take about as much space as the world itself. So you can
+keep every backup, and go back to an earlier time whenever something in your world needs
+undoing.
+
+Backup tools that copy or zip the whole world need that much space again for every backup,
+so most people can keep only a few. Dragon Backup stores only the chunks and files that
+changed since the backup before, mostly as small differences. Any backup still restores the
 world exactly as it was, byte for byte.
 
-To see what that means in practice, we imported six and a half years of a modded 1.7.10
-server's backups of its world: 147 distinct copies, plus repeats of them that take no extra
-space. Dragon Backup holds them all in 6.9 GiB, less than the world itself takes today. For
-comparison, the server's rsnapshot backups, which store each unchanged file only once, kept
-82 of these copies in 36 GiB: on average, each added about 0.34 GiB on top of the latest
-world, though some copies were hours apart and others weeks.
+As an example, we imported six and a half years of a modded 1.7.10 server's backups of its
+world: 147 distinct copies, plus repeats of them that take no extra space. Dragon Backup
+holds them all in 6.9 GiB, less than the world itself takes today. For comparison, the
+server's rsnapshot backups, which store each unchanged file only once, kept 82 of these
+copies in 36 GiB: on average, each added about 0.34 GiB on top of the latest world, though
+some copies were hours apart and others weeks.
 
 Today the world is 8.5 GiB. An hourly backup of it takes about 13 seconds and, in an hour
 when little changed, adds about 450 KiB. Exploring or traveling adds more, since every new
 chunk is stored whole, and so can mods that change the world on their own. Treat these
-numbers as a rough baseline, not a promise
+numbers as a rough estimate, not a guarantee
 ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
 ## Features
 
-- **A backup every hour of play, by default.** The schedule counts only time the world is
-  running, so a paused game or a stopped server does not pile up identical backups. Each
-  world can have its own schedule (`/dragonbackup schedule 2 30`: every 2 hours 30 minutes),
-  and `/dragonbackup start` backs up at any time.
+- **A backup every hour of play.** Backups start on their own once the mod is installed;
+  there is nothing to turn on. The schedule counts only time the world is running, so a
+  paused game or a stopped server does not pile up identical backups. Each world can have
+  its own schedule (`/dragonbackup schedule 2 30`: every 2 hours 30 minutes), and
+  `/dragonbackup start` backs up at any time.
 - **No waiting.** Dragon Backup saves the world and makes a quick copy of it, then backs up
   the copy while you keep playing. The game never stops: while the copy is made, it only
   holds off writing the world to disk.
-- **Backups that are checked.** Each backup is compared with the world before it counts as
+- **Backups are verified.** Each backup is compared with the world before it counts as
   done, so any backup that succeeded can restore the world exactly.
 - **Restores of a whole world, part of it, or single files.** You can recover the whole
   world, the game folder (mods and configs), a rectangle of chunks (a griefed base, say) or
@@ -37,11 +44,12 @@ numbers as a rough baseline, not a promise
 - **Customizable.** You can change where backups are stored (another drive, with a second
   copy elsewhere), how often they run, who on a server may use them, what they leave out,
   and how much processing power and memory they use, all in the
-  [settings](docs/settings.md). A [command-line tool](docs/command-line.md) works with
-  backups outside the game.
-- **Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.3 (every release), NeoForge
-  1.20.3-26.3, Forge 1.5.2-26.3 (most releases), Bukkit (Spigot, Paper) 1.8.8 and later
-  ([version coverage](docs/versions.md)). Modded worlds included.
+  [settings](docs/settings.md).
+- **Usable without the game.** A [command-line tool](docs/command-line.md) can list, check,
+  restore and edit backups, and import backups made with other tools.
+- **Support for Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.3 (every release),
+  NeoForge 1.20.3-26.3, Forge 1.5.2-26.3 (most releases), Bukkit (Spigot, Paper) 1.8.8 and
+  later ([version coverage](docs/versions.md)). Modded worlds included.
 - **Nothing else to install.** The backup engine is inside the jar and runs on the game's
   own Java.
 
@@ -52,6 +60,7 @@ numbers as a rough baseline, not a promise
 2. Start the game or server and open a world. It is backed up every hour of play;
    `/dragonbackup start` backs it up now.
 3. `/dragonbackup list` shows your backups; `/dragonbackup restore help` explains restores.
+4. See the [guide](docs/guide.md) for more on how to use Dragon Backup.
 
 Backups are kept in `dragon_backups/` in the game or server folder.
 
@@ -59,7 +68,7 @@ Backups are kept in `dragon_backups/` in the game or server folder.
 
 For players and server operators:
 
-- [Installing](docs/install.md): finding your version and loader, the right jar, `mods/`
+- [Installing](docs/install.md): which jar you need, and where to put it
 - [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
 - [Settings](docs/settings.md): what you can change, and the defaults
 - [What is backed up](docs/what-is-backed-up.md): rules, the private section, sharing backups

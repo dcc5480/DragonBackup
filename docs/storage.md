@@ -9,7 +9,7 @@ keep a second copy on another drive, and what happens when a disk is nearly full
 By default backups are in `dragon_backups/` in the game folder (singleplayer) or the server
 folder: one folder per world, `dragon_backups/<world>/`, and the game folder's own backups
 in `dragon_backups/_environments/<game folder>/`. Each of these folders is a **store**: a
-database of every backup of that world, and a `private/` folder beside it
+database of every backup of that world, and a `private/` folder next to it
 ([the private section](what-is-backed-up.md#the-private-section)).
 
 Backups inside the game folder go with it: a launcher's "Delete Pack", or a reinstall that
@@ -22,12 +22,13 @@ then holds what `dragon_backups/` would. A pack deleted and installed again unde
 name finds its backups there; a different game folder with the same name gets
 `My pack (2)`.
 
-A folder outside the game folder must exist: create it once. Dragon Backup never creates
-it again in its place, since new backups there would start over without the old ones. If it
-is on a drive that is not connected, backups, restores and the commands that read backups
-(`list`, `info`, `note`, `prune`) stop with a message saying so until it is back; `status`
-says so too. To start over after deleting the backups on purpose, create an empty folder
-where they were.
+A folder outside the game folder must already exist: create it yourself before you set
+`backupStore` to it. If the folder is missing later, Dragon Backup does not create a new one.
+Usually it is missing because its drive is not connected, and in a new, empty folder your
+backups would start over from nothing while the real ones are on the other drive. Instead,
+backups, restores and the commands that read backups (`list`, `info`, `note`, `prune`) stop
+with a message saying so until the folder is back; `status` says so too. If you deleted the
+backups on purpose and want to start over, create an empty folder where they were.
 
 When `backupStore` changes, the backups move the next time a world opens: renamed on the
 same drive, or copied to another drive, checked, and the old folder kept until the second
@@ -102,8 +103,8 @@ With the store (or `tempCopyBase`) on another drive than the world:
   drive keeps the pause shorter; on APFS (macOS), Btrfs and XFS the copy is then instant and
   takes no space.
 - A world restore is prepared on the world's own drive when it has room for a copy of the
-  world and the usual reserve (1 GB, or a tenth of the world if more), in
-  `.dragonbackup-restore-sessions/`, a hidden folder beside the world. The restored world is
+  world and the usual reserve (1 GB or a tenth of the world's size, whichever is larger), in
+  `.dragonbackup-restore-sessions/`, a hidden folder next to the world's. The restored world is
   written there while the game still runs, so once the world closes, the swap only renames
   folders.
 - Without that room it is prepared on the backups' drive, and the swap copies both worlds
@@ -134,19 +135,20 @@ backups and restores that failed, are there to find out what happened if the sto
   backups since added. One that cannot be brought up to date (a drive not connected, a share
   that is down) is a warning in chat; the backup still succeeds, and the next backup catches
   the mirror up.
-- **It is checked**, a part after each sync, so that all of it is checked once every 24
-  backups (`mirrorCheckEvery`) without one long check: every stored chunk and file version
-  rebuilt and compared with the hash recorded when it was backed up, the versions it holds
-  compared with the store's so that none is missing, and, once per round, its snapshot
-  files, logs, status files and copy index compared with the store's. Each part is the same
-  size however long since the last; data added or changed since is checked when the round
-  reaches it, within one round. A copy that no longer reads is replaced by the one that does, and one that
-  differs while both read is reported and left as it is on both sides, as nothing says which
-  is sound. A damaged mirror is a warning in chat, and the next sync copies the
-  store's data over the damage, but only data that passes the store's own check, so damage
-  in the store never replaces a sound copy in the mirror. Damage found in the store is a
-  warning too: restore from the mirror (`--store <folder>/<world>`), or move the damaged store
-  aside and copy the mirror in its place.
+- **It is checked** a little at a time: about 1/24 of it after each backup, a different
+  share each time, so that all of it is checked once every 24 backups (`mirrorCheckEvery`)
+  without one long check: every stored chunk and file version rebuilt and compared with the
+  hash recorded when it was backed up, the versions it holds compared with the store's so
+  that none is missing, and, once per round, its snapshot files, logs, status files and copy
+  index compared with the store's. Each part is the same size however long since the last;
+  data added or changed since is checked when the round reaches it, within one round. A copy
+  that no longer reads is replaced by the one that does, and one that differs while both
+  read is reported and left as it is on both sides, as nothing says which is sound. A
+  damaged mirror is a warning in chat, and the next sync copies the store's data over the
+  damage, but only data that passes the store's own check, so damage in the store never
+  replaces a sound copy in the mirror. Damage found in the store is a warning too: restore
+  from the mirror (`--store <folder>/<world>`), or move the damaged store aside and copy the
+  mirror in its place.
 - **After an edit** of the store on the command line (`remove`, `rewrite`, `delete` and the
   like), its mirrors are brought up to date right away, comparing the whole mirror with the
   store (reading the mirror once): those the game's settings list, if they are there already,
@@ -161,9 +163,15 @@ backups and restores that failed, are there to find out what happened if the sto
   ([command line](command-line.md#a-snapshot-whose-manifest-is-missing)).
 - **A sync cut short** (the game closed, a drive pulled) is caught up by the next one; until
   then the mirror's newest backup may not restore.
-- To start a mirror afresh, move its folder aside: the next backup makes a new one. A folder
-  that holds other files, or another store or its mirror, is refused, so nothing there is
-  overwritten.
+- **It needs about as much space as the backups themselves,** and grows with them. Dragon
+  Backup does not keep any space free on a mirror's drive, so put mirrors on a drive that the
+  game does not use. If that drive fills up, your backups go on as usual and chat warns after
+  each one that the mirror was not updated. The mirror keeps every backup it already has. Once
+  there is room again, the next backup brings it up to date.
+- **To start a mirror again from nothing,** move its folder (`<folder>/<world>`) somewhere else,
+  or delete it. The next backup creates the folder again and copies everything into it. If the
+  folder holds other files, or the mirror of another store, Dragon Backup leaves it alone and
+  warns in chat, so nothing there is overwritten.
 
 On a network share or in a synced folder, the notes on such places
 [above](#local-drives-network-drives-and-synced-folders) apply to mirrors too.
@@ -171,8 +179,8 @@ On a network share or in a synced folder, the notes on such places
 ## When the disk is nearly full
 
 Backups keep some space free on the disks they write to (the store's, and the temporary
-copy's), so that the game and other programs can still save: 1 GB, or a tenth of the world
-if that is more.
+copy's), so that the game and other programs can still save: 1 GB or a tenth of the world's
+size, whichever is larger. (Mirrors are different: see [above](#mirrors).)
 
 - **Before a backup:** with less than that free, the backup does not start, and chat says
   so in red, with how much is free and where. A scheduled backup is skipped (and counts
@@ -193,8 +201,8 @@ lose recent changes or damage the world's files. Free some space, or move the ba
 forcing backups as a habit.
 
 Restores keep the same reserve where they write the restored world (or game folder): a
-restore needs room for a full copy of what it restores, plus 1 GB or a tenth of that. With
-less, the restore does not start, and chat says how much is free and where. A chunk restore
+restore needs room for a full copy of what it restores, plus 1 GB or a tenth of the size of
+what it restores, whichever is larger. With less, the restore does not start, and chat says how much is free and where. A chunk restore
 rewrites only a few region files, so it needs just 1 GB free. What a restore replaces is kept
 until the second backup after it, so for a while the disk holds both. `force` after the
 snapshot numbers (`/dragonbackup restore 42 force`) restores anyway, its pre-restore backup
@@ -203,11 +211,20 @@ scheduled backups are skipped until space is freed.
 
 ## Deleting backups
 
-Dragon Backup keeps every backup; it never deletes one by itself. To delete all of a world's
-backups, delete its folder in `dragon_backups/`, `private/` included: a store made again
-beside an old `private/` folder refuses to back up, since that private section belongs to the
-old store. The [command-line tool](command-line.md) deletes chosen backups (`delete`) or
-chosen files from every backup (`remove`).
+Dragon Backup keeps every backup; it never deletes one by itself. There are two ways to delete
+backups yourself, and they treat [mirrors](#mirrors) differently:
+
+- **To delete all of a world's backups,** close the game and delete the world's whole folder in
+  `dragon_backups/`, including the `private/` folder in it. (If `private/` is left behind, new
+  backups of that world fail, because it belongs to the deleted backups.) Mirrors are not
+  touched, so you still have a copy if this was a mistake. The world's next backup starts over,
+  and chat then warns that the mirror belongs to other backups and was not updated. Move or
+  delete the mirror's folder for that world to get a new mirror.
+- **To delete chosen backups, or chosen files from every backup,** use the
+  [command-line tool](command-line.md) (`delete` and `remove`). It deletes them from the
+  mirrors too, so that what you wanted gone is gone everywhere. With `--no-mirror` it leaves
+  the mirrors alone, but only until the next backup. To keep a mirror as it is for good, copy
+  it to another place first.
 
 Interrupted backups and restores leave things behind: temporary copies, and what a restore
 replaced. Each backup start lists them and the next backup deletes them (setting

@@ -117,8 +117,10 @@ config/somemod/cache/
 ## What restores keep
 
 A restore puts back what the backup holds, and leaves alone what backups leave out: the
-current files are kept. Such a folder (a mod's own `backups/`, say) is moved over whole,
-replacing any copy an older backup held, so old and new files are never mixed.
+current files are kept. When a whole folder is left out of backups (a mod's own `backups/`
+folder, for example), the restored world gets the current folder as it is. If an older backup
+does hold a copy of that folder, the current one replaces it, so old and new files are never
+mixed.
 
 Restore rules change that, in `config/dragonbackup/rules/world-restore.txt` (and a world's
 own `<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt`:

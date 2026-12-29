@@ -2,7 +2,7 @@
 
 For players and server operators:
 
-- [Installing](install.md): finding your Minecraft version and loader, the right jar, `mods/`
+- [Installing](install.md): which jar you need, and where to put it
 - [Using Dragon Backup](guide.md): commands, who can use them, backing up, scheduling,
   restoring
 - [Settings](settings.md): every setting and its default

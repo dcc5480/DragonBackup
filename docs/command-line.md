@@ -476,11 +476,11 @@ first.
   before it finished and kept with `--keep-cut-off`) are restored only with `--allow-partial`,
   and never in game. What such a snapshot lacks is as the snapshot before it had it.
 
-Restores keep space free as backups do. With less free on the output's disk than the snapshot
-restores to plus 1 GB (or a tenth of that, if more), a restore is refused before writing
-anything, and one that would leave less stops part way. `--keep-free` sets another amount
-(`0`: none), for `restore`, `restore-files` and `restore-chunks`. `restore-chunks` needs only
-the 1 GB, as it rewrites a few region files.
+Restores keep space free as backups do. With less free on the output's disk than the
+snapshot restores to plus 1 GB or a tenth of that, whichever is larger, a restore is refused
+before writing anything, and one that would leave less stops part way. `--keep-free` sets
+another amount (`0`: none), for `restore`, `restore-files` and `restore-chunks`.
+`restore-chunks` needs only the 1 GB, as it rewrites a few region files.
 
 ### Single files
 

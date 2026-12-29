@@ -26,8 +26,8 @@ a page of their own.
 │   └── cli/dragonbackup-cli-<id>.jar    the backup engine, unpacked from the mod jar
 ├── saves/<world>/
 │   └── dragonbackup/                    backed up with the world, kept as it is by restores
-│       ├── rules/backup.txt             this world's own rules, after world-backup.txt (optional)
-│       ├── rules/restore.txt            after world-restore.txt (optional)
+│       ├── rules/backup.txt             extra rules for this world only (optional; see below)
+│       ├── rules/restore.txt            the same, for what restores of this world keep (optional)
 │       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
 ├── saves/.dragonbackup-restore-sessions/  a world restore prepared beside the world, when the
 │                                        short-lived copies are on another drive (as restore-sessions/)
@@ -43,13 +43,20 @@ a page of their own.
 │   │   └── restore-sessions/dragonbackup_restore_<time>/    a world restore
 │   │       ├── <world>/                 the restored world, until it is swapped in
 │   │       ├── rollback/                the world it replaced, until the second backup after it
-│   │       ├── rollback-chunks/         a chunk restore's: the chunks it replaced
+│   │       ├── rollback-chunks/         after a restore of only some chunks (`restore chunks`):
+│   │       │                            the files those chunks were in, as they were before it
 │   │       ├── dragonbackup-cli-<id>.jar    a server's: the engine copy that swaps the world in after
 │   │       │                                the server stops
 │   │       └── world-restore-helper.log     what that swap did
 │   └── orphaned-data.json               what the next backup starts delete (leftovers, replaced folders)
 └── logs/latest.log                      the game's log, with Dragon Backup's lines
 ```
+
+The rule files in `config/dragonbackup/rules/` apply to every world. A world's own
+`dragonbackup/rules/` is for rules that only that world needs. They are inside the world's
+folder so that they stay with the world when you move, copy or share it. When both say
+something about the same file, the world's own rule wins
+([leaving more out](what-is-backed-up.md#leaving-more-out)).
 
 ## Servers (Fabric, Forge, NeoForge)
 
@@ -135,9 +142,9 @@ short-lived copies go there instead of `.temp-copies/`.
 
 Each folder in `mirrorFolders` ([mirrors](storage.md#mirrors)) keeps a complete copy of every
 store, private sections and logs included: a mirror is there to keep the backups safe, not to
-share them (share a copy of a store without its `private/` folder instead). Of the status
-files under `private/logs/notify/`, only those of runs that failed go with it, as the store
-keeps them for good; the others stay with the store. A folder inside the game folder
+share them (share a copy of a store without its `private/` folder instead). The one exception
+is `private/logs/notify/`: the mirror gets only the files about backups and restores that
+failed, since the others are deleted soon anyway. A folder inside the game folder
 holds the mirrors directly; one elsewhere gets a folder per game folder, as `backupStore`
 does:
 
