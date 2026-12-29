@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup;
 
+import io.github.dcc5480.dragonbackup.compat.ArgumentCompat;
 import io.github.dcc5480.dragonbackup.compat.ChatCompat;
 import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
@@ -21,10 +22,10 @@ public final class ForgeCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         for (String name : DragonBackupCommands.NAMES) {
             dispatcher.register(Commands.literal(name)
-                .requires(source -> DragonBackupCommands.canUse(platform(source), sender(source)))
+                .requires(PermissionCompat.requirement(source -> DragonBackupCommands.canUse(platform(source), sender(source))))
                 .executes(context -> run(context.getSource(), ""))
-                .then(Commands.argument("arguments", StringArgumentType.greedyString())
-                    .suggests((context, builder) -> suggest(builder))
+                .then(Commands.argument("arguments", ArgumentCompat.restOfLine())
+                    .suggests(ArgumentCompat.suggestions(ForgeCommands::suggest))
                     .executes(context -> run(context.getSource(), StringArgumentType.getString(context, "arguments")))));
         }
     }

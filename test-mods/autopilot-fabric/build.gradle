@@ -43,7 +43,7 @@ if (unobfuscated) {
     // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
     def unobfSingleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
     sourceSets.main.java.srcDirs = ['src/unobf/java', "../../mojang-compat/${unobfSingleplayer}/java", '../../mojang-compat/chat-v26/java',
-                                  '../../mojang-compat/screen-v26/java']
+                                  "../../mojang-compat/${mcVersionParts[1] >= 4 ? 'screen-v264' : 'screen-v26'}/java"]
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
     sourceSets.main.java.srcDir "../../fabric-mod/src/compat/singleplayer-${singleplayerVariant}/java"

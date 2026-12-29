@@ -27,7 +27,7 @@ from java_cli import cli
 
 WORLD = 'SpTest'
 X, Y, Z = 3, 100, 3
-TARGETS = [('fabric', '1.21.11'), ('fabric', '26.3'), ('neoforge', '1.21.1'), ('neoforge', '26.3'),
+TARGETS = [('fabric', '1.21.11'), ('fabric', '26.4.1'), ('neoforge', '1.21.1'), ('neoforge', '26.4.1'),
            ('forge', '1.20.1')]
 
 
@@ -107,7 +107,7 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
         client.quit()
 
 
-RECOMPRESS_TARGETS = [('fabric', '26.3'), ('forge', '1.20.1')]
+RECOMPRESS_TARGETS = [('fabric', '26.4.1'), ('forge', '1.20.1')]
 
 
 def filler_jar(path, entries=400):

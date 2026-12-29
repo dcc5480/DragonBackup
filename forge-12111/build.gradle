@@ -21,8 +21,9 @@ if (release < 2111) {
     throw new GradleException("forge-12111 builds Minecraft 1.21.11 and later, not ${mcVersion} (see ../forge-1202)")
 }
 def compat = release >= 2601
-    ? ['chat-v26', 'permission-v12111', release >= 2602 ? 'singleplayer-v262' : 'singleplayer-v1216', 'worldroot', 'screen-v26']
-    : ['chat-v121', 'permission-v12111', 'singleplayer-v1216', 'worldroot', 'screen-v1202']
+    ? ['chat-v26', release >= 2604 ? 'argument-v264' : 'argument-v113', release >= 2604 ? 'permission-v264-forge' : 'permission-v12111', release >= 2602 ? 'singleplayer-v262' : 'singleplayer-v1216', 'worldroot',
+       release >= 2604 ? 'screen-v264' : 'screen-v26']
+    : ['chat-v121', 'argument-v113', 'permission-v12111', 'singleplayer-v1216', 'worldroot', 'screen-v1202']
 
 version = project.mod_version
 group = project.maven_group

@@ -102,7 +102,7 @@ def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
 
 # NeoForge versions for each of mojang-compat's screens it uses (screen-v1202, screen-v26), at
 # the ends of jars' ranges; the Forge autopilot has no screen ops (its sources compile for 1.16 too).
-@pytest.mark.parametrize('mc_version', ['1.20.3', '1.21.1', '1.21.6', '1.21.11', '26.3'])
+@pytest.mark.parametrize('mc_version', ['1.20.3', '1.21.1', '1.21.6', '1.21.11', '26.3', '26.4.1'])
 def test_the_restore_screen_covers_the_world_and_cancels_on_neoforge(tmp_path, mc_version):
     """As the Fabric test of the same name: from the confirm on the restore screen covers the
     world, with the progress and Cancel, which stops the restore and leaves the world as it was.

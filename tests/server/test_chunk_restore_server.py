@@ -64,8 +64,9 @@ def confirm_when_checked(server, timeout=300):
 @pytest.mark.parametrize('loader, mc_version, dim', [
     ('fabric', '1.21.11', 'overworld'),
     ('fabric', '26.3', 'the_nether'),
+    ('fabric', '26.4.1', 'the_nether'),
     ('paper', '1.21.1', 'the_nether'),
-    ('paper', '26.3', 'overworld'),
+    ('paper', '26.4.1', 'overworld'),
     ('neoforge', '1.21.1', 'the_nether'),
     ('forge', '1.20.1', 'overworld'),
 ])

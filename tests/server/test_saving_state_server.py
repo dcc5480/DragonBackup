@@ -21,7 +21,7 @@ from test_forge_server import TARGETS as FORGE_TARGETS
 
 TARGETS = [('fabric', '1.14.4'), ('fabric', '1.21.11'), ('forge', '1.5.2'), ('forge', '1.6.4'), ('forge', '1.7.10'), ('forge', '1.8.9'),
            ('forge', '1.12.2'), ('forge', '1.16.5'), ('forge', '1.20.1'), ('neoforge', '1.21.1'), ('paper', '1.12.2'), ('paper', '1.21.1'),
-           ('paper', '26.3'), ('spigot', '1.21.1')]
+           ('paper', '26.4.1'), ('spigot', '1.21.1')]
 NUMBERS = {'gold': '#41', 'diamond': '#57', 'emerald': '#133'}  # before 1.13
 TIMES = {'gold': 1000, 'diamond': 7000, 'emerald': 13000}
 

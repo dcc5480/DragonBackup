@@ -16,7 +16,7 @@ from test_forge_legacy_singleplayer import FORGE as LEGACY_FORGE
 from test_forge_singleplayer import TARGETS as FORGE_TARGETS
 
 CASES = [('forge-mcp', '1.7.10'), ('forge-mcp', '1.8.9'), ('forge-mcp', '1.12.2'), ('forge-legacy', '1.6.4'),
-         ('forge', '1.20.1'), ('neoforge', '1.21.11'), ('neoforge', '26.3')]
+         ('forge', '1.20.1'), ('neoforge', '1.21.11'), ('neoforge', '26.3'), ('neoforge', '26.4.1')]
 RESULT = (r'Backup (succeeded|failed)|Backup #\d+ complete|Backup complete \(|Backup failed|'
           r'do not have permission|Unknown command|Unknown or incomplete')
 

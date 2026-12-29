@@ -60,7 +60,7 @@ def renamedSources = layout.buildDirectory.dir('generated/sources/classNames116'
 def renameClasses = tasks.register('renameClassesFor116', Sync) {
     from(new File(forgeModern, 'src/main/java'))
     // 1.15's chat, world folder and singleplayer calls differ (src/compat-v115, already in Forge's names).
-    (v115 ? ['permission-legacy'] : ['chat-v118', 'permission-legacy', 'singleplayer-v118', 'worldroot'])
+    (v115 ? ['argument-v113', 'permission-legacy'] : ['chat-v118', 'argument-v113', 'permission-legacy', 'singleplayer-v118', 'worldroot'])
         .each { from("../mojang-compat/${it}/java") }
     into renamedSources
     inputs.property('classNames', classNames116.toString())

@@ -6,7 +6,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 
 /**
- * The restore screen (see {@link SingleplayerRestoreFlow}), Minecraft 26.1 and later: what the
+ * The restore screen (see {@link SingleplayerRestoreFlow}), Minecraft 26.1-26.3: what the
  * restore is doing, a progress bar and Cancel while it is prepared over the paused world;
  * then, out of the world while it is swapped in, the message alone. Escape does not close it.
  */

@@ -124,7 +124,7 @@ public final class Autopilot {
             if (element instanceof net.minecraft.client.gui.components.Button) {
                 net.minecraft.client.gui.components.Button button = (net.minecraft.client.gui.components.Button) element;
                 if (button.active && label.equals(button.getMessage().getString())) {
-                    button.onPress(new net.minecraft.client.input.KeyEvent(257, 0, 0));
+                    button.onPress(new net.minecraft.client.input.MouseButtonInfo(0, 0));
                     return true;
                 }
             }

@@ -150,7 +150,7 @@ def test_restore_closes_the_game_when_the_world_stays_in_use(tmp_path):
 # mojang-compat/screen-v26), plus the old ends of the jars whose screens fall back to an older
 # call there (1.19: the button; 1.20.2: the background).
 @pytest.mark.parametrize('mc_version', ['1.14.4', '1.16.5', '1.17.1', '1.19', '1.19.4', '1.20.1', '1.20.2', '1.20.4',
-                                        '1.21.11', '26.3'])
+                                        '1.21.11', '26.3', '26.4.1'])
 def test_the_restore_screen_covers_the_world_from_the_start_and_cancels(tmp_path, mc_version):
     """From the moment a restore is confirmed, its screen covers the world (nothing done there
     meanwhile would be kept), with the progress and a Cancel button. The pre-restore backup is

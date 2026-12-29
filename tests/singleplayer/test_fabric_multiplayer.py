@@ -9,7 +9,7 @@ import pytest
 from harness.client import TestClient, built_autopilot_jar
 from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, held_lock
 
-VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3']  # 1.21.2-1.21.10: the operator check's calls differ
+VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3', '26.4.1']  # 1.21.2-1.21.10: the operator check's calls differ
 
 
 def chat_lines(client, mark):
@@ -44,8 +44,8 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
             client.quit()
 
 
-# 1.20.2: the 1.20.1 jar disconnects through the method 1.20.2 moved; 26.3: Mojang's names.
-@pytest.mark.parametrize('mc_version', ['1.20.2', '1.21.11', '26.3'])
+# 1.20.2: the 1.20.1 jar disconnects through the method 1.20.2 moved; 26.x: Mojang's names.
+@pytest.mark.parametrize('mc_version', ['1.20.2', '1.21.11', '26.4.1'])
 def test_a_restore_disconnects_players_without_a_level(tmp_path, mc_version):
     """A world restore on a server disconnects players without a Dragon Backup level, and
     anyone without one who joins until it is done, as nothing they did would be kept; a player

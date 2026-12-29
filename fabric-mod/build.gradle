@@ -49,10 +49,14 @@ def compatVariants = [
 ]
 if (unobfuscated) {
     // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
-    // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
+    // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui. 26.4 changed how screens draw
+    // and what a command's requirement and arguments may be.
     def singleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
+    def screen = mcVersionParts[1] >= 4 ? 'screen-v264' : 'screen-v26'
+    def permission = mcVersionParts[1] >= 4 ? 'permission-v264-fabric' : 'permission-v12111'
+    def argument = mcVersionParts[1] >= 4 ? 'argument-v264' : 'argument-v113'
     sourceSets.main.java.srcDirs = ['src/unobf/java'] +
-        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26', 'unforced-v117'].collect { "../mojang-compat/${it}/java" }
+        ['chat-v26', argument, permission, singleplayer, 'worldroot', screen, 'unforced-v117'].collect { "../mojang-compat/${it}/java" }
     sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
     sourceSets.main.resources.srcDir 'src/compat/watchdog-none/resources'
 } else {

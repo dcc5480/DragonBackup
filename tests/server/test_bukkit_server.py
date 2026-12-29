@@ -65,7 +65,7 @@ def unforced_save(loader, mc_version):
 
 @pytest.mark.parametrize('loader,mc_version', [
     ('paper', '1.16.5'), ('paper', '1.17.1'), ('paper', '1.18.2'), ('paper', '1.19.4'), ('paper', '1.20.6'), ('paper', '1.21.1'),
-    ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.16.5'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'),
+    ('paper', '26.3'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.16.5'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'),
     ('spigot', '1.21.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
@@ -166,7 +166,7 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
 def test_world_and_environment_restore(tmp_path, loader, mc_version):
     """Restoring the world with its environment: every folder of the world (split ones
     before 26.1) is the restored one, the environment comes back, the plugin's settings and
@@ -207,7 +207,7 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='kills the helper with POSIX tools')
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('paper', '1.12.2')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('paper', '1.12.2')])
 def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_path, loader, mc_version):
     """The server and the helper that would swap a restore in stop before anything was moved (a
     kill, a power cut): the next start cancels the restore, changes nothing and says so, no
@@ -255,7 +255,7 @@ def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_pa
         server.stop()
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3'), ('spigot', '1.21.1')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '26.3'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the
     server exits, and leaves every world folder (split ones before 26.1) alone, and what the
