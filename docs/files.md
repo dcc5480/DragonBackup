@@ -170,6 +170,7 @@ restore runs, and for a while after a restore of the game folder, these files ar
 |---|---|
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
 | `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in as the game or server closes; a server started meanwhile waits |
+| `dragonbackup_restore_state_<game folder>.json.game` | held by the running game or server from the moment such a restore is ready, so that the swap can tell when it has closed |
 | `dragonbackup_env_restore_<time>/` | a restore of the game folder being prepared (with the engine copy that swaps it in, and its log) |
 | `dragonbackup_restore_state_<game folder>.json.helper/` | where a restore of the game folder that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
 | `<game folder>__dragonbackup_old_<time>/` | what a restore of the game folder replaced; deleted at the second backup after it |

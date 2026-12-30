@@ -157,7 +157,7 @@ public final class Main {
             "--environment-path", "--environment-store-path", "--mod-loader",
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
-            "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
+            "--state-file", "--wait-pid", "--wait-lock", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
             "--mirror", "--check-every", "--priority");

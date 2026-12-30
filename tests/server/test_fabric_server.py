@@ -618,6 +618,62 @@ def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_ve
     assert sorted(p.name for p in root.parent.iterdir()) == ['server'], 'something was written beside the server folder'
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='the helper is paused with a signal')
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_restore_helper_that_hangs_does_not_keep_the_server_from_starting(tmp_path, mc_version):
+    """A helper that is still there but never notices that the game ended (as in a launcher's
+    sandbox that keeps it from looking processes up) is given up on after a minute: the
+    restore is cancelled, and the helper does nothing when it comes to later."""
+    import signal
+    root = tmp_path / 'server'
+    server = TestServer(root, mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    server.prepare()
+    note, state_file = root / 'config' / 'note.txt', restore_state_file(root)
+    note.write_text('v1\n')
+    helper = None
+
+    def helper_runs():
+        return helper in subprocess.run(['pgrep', '-f', pattern], capture_output=True, text=True).stdout.split()
+
+    try:
+        with server:
+            mark = server.line_count()
+            server.command('dragonbackup start env')
+            assert 'fail' not in server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark).lower()
+            note.write_text('v2\n')
+            server.command('dragonbackup restore env 0')
+            server.command('dragonbackup restore confirm')
+            pattern = re.escape(state_file.name) + '.*--wait-pid ' + str(server.process.pid) + ' .*--wait-lock'
+            deadline = time.monotonic() + 600
+            while not helper:
+                assert time.monotonic() < deadline, 'no restore helper was started'
+                helper = next(iter(subprocess.run(['pgrep', '-f', pattern], capture_output=True, text=True).stdout.split()), None)
+                time.sleep(0.02)
+            server.process.send_signal(signal.SIGSTOP)  # before it tells the helper to swap
+            time.sleep(3)  # the helper has its own lock by then, and waits for the server
+            os.kill(int(helper), signal.SIGSTOP)
+            server.process.kill()
+            server.process.wait(timeout=60)
+        assert note.read_text() == 'v2\n', 'swapped before the helper could be paused'
+        mark = server.line_count()
+        with server:
+            assert server.lines_since(mark, r'did not notice that the last run of the game ended')
+            assert server.lines_since(mark, r'it is cancelled, and nothing was changed')
+            wait_until_gone(state_file)
+            os.kill(int(helper), signal.SIGCONT)
+            time.sleep(3)
+            assert helper_runs() and note.read_text() == 'v2\n', 'the helper went on while the server ran'
+        deadline = time.monotonic() + 60
+        while helper_runs():
+            assert time.monotonic() < deadline, 'the helper still waits after the server exited'
+            time.sleep(0.2)
+        assert note.read_text() == 'v2\n', 'the cancelled restore was put in place'
+    finally:
+        if helper and helper_runs():
+            os.kill(int(helper), signal.SIGKILL)
+
+
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_path, mc_version):
     """The server stopped while a restore was still being prepared (its pre-restore backup

@@ -152,12 +152,16 @@ the server's process, the helper too. So a server stays until the swap is done
 (`staysForTheSwap`, `letHelperSwap`): a shutdown hook waits for the server thread to end and
 for other mods' shutdown hooks (`awaitServerDone`), tells the helper to start, and waits for
 it. On Windows, where a file the server has open cannot be moved, and in the game's client, the
-helper waits for the process to exit instead.
+helper waits for the process to exit instead. It tells by a file the game keeps locked until
+its process ends (`holdGameLock`), since a launcher's sandbox may not let it look processes up.
 
 A restore interrupted before its swap began (still prepared at the next start, with no helper
 holding its lock: `helperGone`) is cancelled before any world opens
 (`cancelUnswappedRestore`), as a swap cut short while it moved folders is undone. Swapped in
-later, it would undo what was played since. The state's `prepared_at` tells a restore an
+later, it would undo what was played since. The same goes for a helper that is still there but
+has not noticed within a minute that the last run ended (`giveUpOnHelper`): the game starts
+rather than wait for it. A swap that has begun is waited for however long it takes, since
+no world may open half moved. The state's `prepared_at` tells a restore an
 earlier run prepared from one this run will still swap in (`preparedByAnEarlierRun`; Bukkit's
 `/reload` loads the plugin again).
 

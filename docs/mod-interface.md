@@ -248,8 +248,13 @@ A restore never replaces files the running game has open:
    `--defer-if-busy` finds the world in use on any system.
 4. An environment restore (and every Bukkit world restore, since Bukkit disables plugins
    before it saves) writes a state file and starts
-   `complete-restore-swap --state-file F --wait-pid PID` as a detached process. It waits
-   for the game process to exit and then swaps the folders. The state lists what
+   `complete-restore-swap --state-file F --wait-pid PID --wait-lock F.game` as a detached
+   process. It waits for the game process to exit and then swaps the folders. The game holds
+   `F.game` locked (`BackupProcess.holdGameLock`) until its process ends, and the helper goes
+   by that lock (`ModCommands.waitForGameExit`): in a launcher's sandbox, looking a process up
+   may be refused or never answered. Without the lock (a drive that has none) it goes by the
+   process alone. After the wait it reads the state again, and does nothing if the restore is
+   no longer prepared. The state lists what
    environment backups left out (`environment_preserve_exclude_relpaths`: the world
    folders the server reports, the stores), which the swap keeps as it is, and for a world
    restored with the environment the folders its restore wrote (`restored_world_relpaths`,
@@ -273,7 +278,11 @@ A restore never replaces files the running game has open:
 5. A restore still `prepared...` at the next start, with no helper holding its lock (the
    server and the helper were killed, or the computer stopped), is cancelled before any world
    opens: the mod sets the state to `swap_failed` with `swap_not_begun`, and says so once the
-   server has started. Nothing is run and nothing is moved.
+   server has started. Nothing is run and nothing is moved. A helper that still holds its lock
+   a minute into that start, with nothing moved and `F.game` free, has missed the game's exit:
+   the mod takes `F.game` and cancels the restore the same way (`BackupProcess.giveUpOnHelper`).
+   A swap that has begun (`swapping`) is never cancelled by a start: it is waited for however
+   long it takes.
 
 Partial restores run `restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z --blocks --dimension D`
 first with `--dry-run` (the summary the player confirms). The

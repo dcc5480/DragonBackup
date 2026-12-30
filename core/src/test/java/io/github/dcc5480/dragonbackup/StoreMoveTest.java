@@ -338,6 +338,69 @@ class StoreMoveTest {
     }
 
     @Test
+    void aHelperThatMissedTheGamesExitDoesNotKeepTheNextStartWaiting() throws Exception {
+        Path game = Files.createDirectories(dir.resolve("server"));
+        Path state = BackupProcess.restoreStatePath(game);
+        Files.createDirectories(state.getParent());
+        String prepared = "{\"status\": \"prepared_external_swap\", \"prepared_at\": \"2026-01-01T00:00:00Z\"}";
+        Files.write(state, prepared.getBytes(StandardCharsets.UTF_8));
+        java.nio.file.StandardOpenOption create = java.nio.file.StandardOpenOption.CREATE, write = java.nio.file.StandardOpenOption.WRITE;
+        long stuckMs = BackupProcess.helperStuckMs;
+        BackupProcess.helperStuckMs = 500L;
+        try (java.nio.channels.FileChannel helper = java.nio.channels.FileChannel.open(BackupProcess.helperLock(state), create, write);
+                java.nio.channels.FileChannel lastRun = java.nio.channels.FileChannel.open(BackupProcess.gameLock(state), create, write)) {
+            helper.lock();
+            java.nio.channels.FileLock running = lastRun.lock();
+            Thread start = new Thread(() -> BackupProcess.waitForRestoreHelper(game));
+            start.start();
+            start.join(2500L);
+            assertTrue(start.isAlive(), "the last run has not ended: waited for");
+            assertEquals(prepared, new String(Files.readAllBytes(state), StandardCharsets.UTF_8));
+            running.release();
+            start.join(10_000L);
+            assertFalse(start.isAlive(), "a helper that hangs is given up on");
+            String after = new String(Files.readAllBytes(state), StandardCharsets.UTF_8);
+            assertTrue(after.contains("\"swap_failed\"") && after.contains("swap_not_begun"), after);
+        } finally {
+            BackupProcess.helperStuckMs = stuckMs;
+        }
+    }
+
+    @Test
+    void aSwapThatHasBegunIsWaitedForHoweverLongItTakes() throws Exception {
+        Path game = Files.createDirectories(dir.resolve("server"));
+        Path state = BackupProcess.restoreStatePath(game);
+        Files.createDirectories(state.getParent());
+        long stuckMs = BackupProcess.helperStuckMs, waitMs = BackupProcess.helperWaitMs;
+        BackupProcess.helperWaitMs = 500L;
+        try (java.nio.channels.FileChannel helper = java.nio.channels.FileChannel.open(BackupProcess.helperLock(state),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            java.nio.channels.FileLock held = helper.lock();
+            // Not begun, the last run still going: given up on in the end.
+            Files.write(state, "{\"status\": \"prepared\", \"prepared_at\": \"2026-01-01T00:00:00Z\"}".getBytes(StandardCharsets.UTF_8));
+            BackupProcess.waitForRestoreHelper(game);
+            String after = new String(Files.readAllBytes(state), StandardCharsets.UTF_8);
+            assertTrue(after.contains("\"swap_failed\"") && after.contains("swap_not_begun"), after);
+
+            BackupProcess.helperStuckMs = 500L;
+            String swapping = "{\"status\": \"swapping\", \"prepared_at\": \"2026-01-01T00:00:00Z\"}";
+            Files.write(state, swapping.getBytes(StandardCharsets.UTF_8));
+            Thread start = new Thread(() -> BackupProcess.waitForRestoreHelper(game));
+            start.start();
+            start.join(3000L);
+            assertTrue(start.isAlive(), "the game started while the restore was swapped in");
+            assertEquals(swapping, new String(Files.readAllBytes(state), StandardCharsets.UTF_8));
+            Files.write(state, "{\"status\": \"swapped\"}".getBytes(StandardCharsets.UTF_8));
+            held.release();
+            start.join(10_000L);
+            assertFalse(start.isAlive(), "done, and still waited for");
+        } finally {
+            BackupProcess.helperStuckMs = stuckMs;
+            BackupProcess.helperWaitMs = waitMs;
+        }
+    }
+
+    @Test
     void aRestoreStoppedBeforeItsSwapIsCancelledAtTheNextStart() throws Exception {
         Path game = Files.createDirectories(dir.resolve("server"));
         Path state = BackupProcess.restoreStatePath(game);

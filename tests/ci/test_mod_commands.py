@@ -4,12 +4,13 @@
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 from conftest import cli
-from java_cli import java_command
+from java_cli import java_command, java_env
 
 
 def write(root, files):
@@ -210,6 +211,69 @@ def test_a_server_that_stays_for_its_swap_tells_the_helper_when(tmp_path, kind):
     assert helper.returncode == 0, out
     assert json.loads(path.read_text())['status'] == 'swapped'
     assert swapped.read_text() == 'new'
+
+
+# Holds a file locked as a game does until its process ends, then ends without unlocking it.
+HOLD_LOCK = '''
+import os, sys
+with open(sys.argv[1], 'a+b') as f:
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print('held', flush=True)
+    sys.stdin.readline()
+    os._exit(1)
+'''
+
+
+@pytest.mark.parametrize('case', ['exits', 'looking it up hangs', 'cancelled'])
+def test_a_helper_goes_by_the_lock_its_game_holds(tmp_path, case):
+    """The helper of a game folder restore waits until the game's process lets go of its lock
+    (--wait-lock), whatever looking the process up says: a launcher's sandbox may keep it from
+    seeing processes, or from getting an answer. A restore cancelled meanwhile (by a game
+    started since) is left alone."""
+    if case == 'looking it up hangs' and (os.name == 'nt' or sys.platform.startswith('linux')):
+        pytest.skip('a stand-in for ps is used on macOS only')
+    game, session = tmp_path / 'game', tmp_path / 'session'
+    write(game, {'saves/World1/level.dat': 'old', 'config/note.txt': 'old'})
+    write(session / 'game', {'saves/World1/level.dat': 'new', 'config/note.txt': 'new'})
+    state = {'status': 'prepared_external_swap', 'live_world_path': str(game / 'saves' / 'World1'),
+             'restored_world_path': str(session / 'game' / 'saves' / 'World1'), 'rollback_world_path': str(tmp_path / 'old' / 'saves' / 'World1'),
+             'live_environment_path': str(game), 'restored_environment_path': str(session / 'game'),
+             'rollback_environment_path': str(tmp_path / 'old'), 'environment_preserve_exclude_relpaths': ['saves']}
+    path, lock = tmp_path / 'state.json', tmp_path / 'state.json.game'
+    path.write_text(json.dumps(state))
+    env = java_env()
+    if case == 'looking it up hangs':
+        write(tmp_path / 'bin', {'ps': '#!/bin/sh\nexec sleep 600\n'})
+        (tmp_path / 'bin' / 'ps').chmod(0o755)
+        env = dict(env, PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    running = subprocess.Popen([sys.executable, '-c', HOLD_LOCK, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    helper = None
+    try:
+        assert running.stdout.readline().strip() == b'held'
+        gone = subprocess.Popen([sys.executable, '-c', ''])  # a process no lookup finds any more
+        gone.wait()
+        helper = subprocess.Popen([*java_command(), 'complete-restore-swap', '--state-file', str(path), '--wait-pid', str(gone.pid),
+                                   '--wait-lock', str(lock)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        time.sleep(3)
+        assert helper.poll() is None and (game / 'config' / 'note.txt').read_text() == 'old', 'swapped while the game ran'
+        if case == 'cancelled':
+            path.write_text(json.dumps(dict(state, status='swap_failed', swap_not_begun=True)))
+        running.stdin.write(b'\n')
+        running.stdin.flush()
+        out = helper.communicate(timeout=60)[0]
+    finally:
+        running.kill()
+        if helper:
+            helper.kill()
+    assert helper.returncode == 0, out
+    cancelled = case == 'cancelled'
+    assert json.loads(path.read_text())['status'] == ('swap_failed' if cancelled else 'swapped')
+    assert (game / 'config' / 'note.txt').read_text() == ('old' if cancelled else 'new')
 
 
 def _two_folder_restore(tmp_path):

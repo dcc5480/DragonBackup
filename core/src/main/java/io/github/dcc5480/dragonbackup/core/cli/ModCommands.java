@@ -1905,9 +1905,40 @@ final class ModCommands {
      * Waits for the game to exit, or, with orWhenTold, for a line on standard input: the server
      * is done with its files and stays only until the swap is (BackupProcess.letHelperSwap).
      * True if it was told.
+     *
+     * <p>gameLock is the file the game keeps locked until its process ends, however it ends
+     * (BackupProcess.holdGameLock). Looking a process up can fail or never answer in a
+     * launcher's sandbox (tasklist needs WMI, which a sandbox may refuse), so a lock seen held
+     * goes before that. It is returned locked in held[0]: a game started now sees the swap has begun.
      */
-    private static boolean waitForProcessExit(long pid, boolean orWhenTold) {
-        while (pid > 0 && processAlive(pid)) {
+    private boolean waitForGameExit(long pid, Path gameLock, boolean orWhenTold, FileChannel[] held) {
+        boolean seenHeld = false;
+        boolean free = false;
+        long freeSince = 0L;
+        while (pid > 0 || gameLock != null) {
+            if (gameLock != null && !free) {
+                try {
+                    if (held[0] == null) {
+                        held[0] = FileChannel.open(gameLock, java.nio.file.StandardOpenOption.WRITE);
+                    }
+                    free = held[0].tryLock() != null;
+                    freeSince = System.nanoTime();
+                    seenHeld |= !free;
+                } catch (IOException | RuntimeException e) {
+                    helperDiagnostic("No game lock to go by (" + e + "): waiting for the process");
+                    gameLock = null;  // deleted, or a drive without locks
+                }
+            }
+            if (free || gameLock == null) {
+                Boolean alive = pid > 0 ? processAlive(pid) : Boolean.FALSE;
+                // A lock never seen held may be on a drive where locks mean nothing: the
+                // process decides. One seen held was let go as the process ended, which then
+                // has a moment to be gone altogether.
+                if (Boolean.FALSE.equals(alive) || free && (alive == null
+                        || seenHeld && System.nanoTime() - freeSince > 10_000_000_000L)) {
+                    return false;
+                }
+            }
             try {
                 if (orWhenTold && System.in.available() > 0) {
                     return true;
@@ -1926,30 +1957,59 @@ final class ModCommands {
     }
 
     /**
-     * Whether a process exists (Java 8 compatible: /proc, else ps / tasklist). Small container
-     * images have no ps, or one that knows no -p, which must not read as "it has exited": the
-     * swap would move the files of a running server.
+     * Whether a process exists, or null if that cannot be told (/proc, else Java 9's
+     * ProcessHandle, else ps / tasklist; this runs on Java 8). Small container images have no
+     * ps, or one that knows no -p, and a sandbox may refuse either, which must not read as
+     * "it has exited": the swap would move the files of a running game.
      */
-    static boolean processAlive(long pid) {
+    static Boolean processAlive(long pid) {
         if (Files.isDirectory(Paths.get("/proc/self"))) {
             return Files.isDirectory(Paths.get("/proc", Long.toString(pid)));
         }
+        if (handleAlive(pid)) {
+            return true;
+        }
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        return windows
+                ? listed(new ProcessBuilder("tasklist", "/FI", "PID eq " + pid, "/NH", "/FO", "CSV"), "\"" + pid + "\"", 0)
+                : listed(new ProcessBuilder("ps", "-p", Long.toString(pid), "-o", "pid="), Long.toString(pid), 1);
+    }
+
+    /** Java 9 and later: whether the system shows this process (false also when it refuses to). */
+    private static boolean handleAlive(long pid) {
         try {
-            boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
-            ProcessBuilder pb = windows
-                    ? new ProcessBuilder("tasklist", "/FI", "PID eq " + pid, "/NH", "/FO", "CSV")
-                    : new ProcessBuilder("ps", "-p", Long.toString(pid), "-o", "pid=");
-            pb.redirectErrorStream(true);
-            Process p = pb.start();
-            byte[] output = readAll(p.getInputStream());
-            p.waitFor();
-            String text = new String(output, java.nio.charset.StandardCharsets.UTF_8);
-            return windows ? text.contains("\"" + pid + "\"") : text.trim().equals(Long.toString(pid));
-        } catch (IOException e) {
+            Class<?> type = Class.forName("java.lang.ProcessHandle");
+            Object handle = ((java.util.Optional<?>) type.getMethod("of", long.class).invoke(null, pid)).orElse(null);
+            return handle != null && Boolean.TRUE.equals(type.getMethod("isAlive").invoke(handle));
+        } catch (ReflectiveOperationException | RuntimeException e) {
             return false;
+        }
+    }
+
+    /**
+     * Whether a tool that lists processes names this one: null if it could not be run, gave no
+     * answer in 10 s, or ended otherwise than it does for a process that is gone.
+     */
+    static Boolean listed(ProcessBuilder tool, String name, int exitWhenGone) {
+        Process p = null;
+        try {
+            p = tool.redirectErrorStream(true).start();
+            if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                return null;
+            }
+            if (new String(readAll(p.getInputStream()), java.nio.charset.StandardCharsets.UTF_8).contains(name)) {
+                return true;
+            }
+            return p.exitValue() == exitWhenGone ? Boolean.FALSE : null;
+        } catch (IOException e) {
+            return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return null;
+        } finally {
+            if (p != null) {
+                p.destroyForcibly();
+            }
         }
     }
 
@@ -2915,7 +2975,15 @@ final class ModCommands {
                 err.println("Error: another restore helper is running for " + stateFile);
                 return 1;
             }
-            int code = completeRestoreSwapLocked(a, stateFile);
+            FileChannel[] game = new FileChannel[1];
+            int code;
+            try {
+                code = completeRestoreSwapLocked(a, stateFile, game);
+            } finally {
+                if (game[0] != null) {
+                    game[0].close();
+                }
+            }
             try {
                 Files.deleteIfExists(lockFile);
             } catch (IOException ignored) {
@@ -2928,7 +2996,13 @@ final class ModCommands {
         }
     }
 
-    private int completeRestoreSwapLocked(Main.ArgsView a, Path stateFile) {
+    /** Whether a restore's state leaves a helper something to do. */
+    private static boolean waitsForSwap(Map<String, Object> state) {
+        String status = String.valueOf(state.get("status"));
+        return status.startsWith("prepared") || status.startsWith("swapp");  // swapping: cut short; swapped: said below
+    }
+
+    private int completeRestoreSwapLocked(Main.ArgsView a, Path stateFile, FileChannel[] game) {
         Long waitPid = a.one("--wait-pid") != null ? Long.parseLong(a.one("--wait-pid")) : null;
         try {
             Map<String, Object> state = FileOps.readJsonObject(stateFile);
@@ -2943,8 +3017,14 @@ final class ModCommands {
             boolean told = false;
             if (waitPid != null) {
                 helperDiagnostic("Waiting for process exit: pid=" + waitPid);
-                told = waitForProcessExit(waitPid, a.flag("--or-when-told"));
+                told = waitForGameExit(waitPid, path(a.one("--wait-lock")), a.flag("--or-when-told"), game);
                 helperDiagnostic((told ? "The server is done with its files and waits for the swap: pid=" : "Observed process exit: pid=") + waitPid);
+                // A game started meanwhile may have cancelled the restore (BackupProcess.giveUpOnHelper).
+                state = Files.exists(stateFile) ? FileOps.readJsonObject(stateFile) : Collections.<String, Object>emptyMap();
+                if (!waitsForSwap(state)) {
+                    helperDiagnostic("Nothing to do: the restore is no longer prepared (" + state.get("status") + ")");
+                    return 0;
+                }
             }
             Object status = state.get("status");
             if ("swapped".equals(status) || "swapped_preserve_failed".equals(status)) {

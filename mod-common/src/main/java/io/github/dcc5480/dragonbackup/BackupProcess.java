@@ -2156,6 +2156,9 @@ public class BackupProcess {
             List<String> command = new ArrayList<String>(enginePrefix);
             Collections.addAll(command, "complete-restore-swap", "--state-file", stateFile.toAbsolutePath().toString(),
                 "--wait-pid", String.valueOf(pid));
+            if (holdGameLock(stateFile)) {
+                Collections.addAll(command, "--wait-lock", gameLock(stateFile).toAbsolutePath().toString());
+            }
             if (orWhenTold) {
                 command.add("--or-when-told");
             }
@@ -2270,6 +2273,44 @@ public class BackupProcess {
         return stateFile.resolveSibling(stateFile.getFileName() + ".lock");
     }
 
+    /** The lock a game with a prepared restore holds until its process ends; its helper takes it before it swaps. */
+    static Path gameLock(Path stateFile) {
+        return stateFile.resolveSibling(stateFile.getFileName() + ".game");
+    }
+
+    /** Open, and locked, until this process ends: the system lets go of it then, after a crash too. */
+    private static java.nio.channels.FileChannel gameLockChannel;
+
+    /**
+     * Takes the lock that tells a restore's helper this game is still running (the engine's
+     * ModCommands.waitForGameExit). A launcher's sandbox may keep the helper from looking
+     * processes up; what it can always see is a file in the game folder. False if it cannot be
+     * had: another process holds it, or the drive has no locks.
+     */
+    private static synchronized boolean holdGameLock(Path stateFile) {
+        if (gameLockChannel != null) {
+            return true;
+        }
+        java.nio.channels.FileChannel ch = null;
+        try {
+            ch = java.nio.channels.FileChannel.open(gameLock(stateFile), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+            if (ch.tryLock() != null) {
+                gameLockChannel = ch;
+                return true;
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.warn("Could not lock {}: {}", gameLock(stateFile), e.getMessage());
+        }
+        try {
+            if (ch != null) {
+                ch.close();
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
     /** Written just before a helper starts, so a server started meanwhile waits for it to take the lock. */
     private static void markHelperStarting(Path stateFile) {
         try {
@@ -2288,8 +2329,11 @@ public class BackupProcess {
      * folder restores, which happen after the process exits). A script that starts the
      * server again at once would otherwise open the world, or the game folder, mid-swap.
      * Waits while the helper holds its lock, or for a minute after it was started for it to
-     * take it; at most half an hour. Then a swap that was cut short (the game, the helper or
-     * the computer stopped during it) is undone or finished, still before any world opens
+     * take it. A swap that has begun is waited for however long it takes (a large world on a
+     * slow disk, or from another drive). One that has not is given up on: after a minute if the
+     * last run has ended and the helper did not notice (giveUpOnHelper), after half an hour if
+     * the last run still goes on. Then a swap that was cut short (the game, the helper or the
+     * computer stopped during it) is undone or finished, still before any world opens
      * (resumeInterruptedSwap), and a restore stopped before its swap began is cancelled
      * (cancelUnswappedRestore).
      */
@@ -2299,7 +2343,7 @@ public class BackupProcess {
         Path lock = helperLock(stateFile);
         long start = System.currentTimeMillis();
         long nextNote = start;
-        while (Files.exists(lock) && pendingSwap(stateFile) && System.currentTimeMillis() - start < HELPER_WAIT_MS) {
+        while (Files.exists(lock) && pendingSwap(stateFile)) {
             boolean held = helperHolds(lock);
             boolean starting = false;
             try {
@@ -2309,8 +2353,18 @@ public class BackupProcess {
             if (!held && !starting) {
                 break;  // finished, or died: what the state file says is handled below and at startup
             }
+            long waited = System.currentTimeMillis() - start;
+            boolean begun = "swapping".equals(swapStatus(stateFile));
+            if (!begun && waited >= helperStuckMs && giveUpOnHelper(stateFile)) {
+                break;
+            }
+            if (!begun && waited >= helperWaitMs) {
+                cancelPrepared(stateFile, "the last run of the game had not ended half an hour after the restore was ready; nothing was changed");
+                break;
+            }
             if (System.currentTimeMillis() >= nextNote) {
-                Log.info("Waiting for the restore helper to finish swapping in the restore before opening the world");
+                Log.info(begun ? "Waiting for the restore helper to finish swapping in the restore before opening the world"
+                    : "Waiting for the last run of the game to end, and the restore helper to swap in the restore, before opening the world");
                 nextNote = System.currentTimeMillis() + 30_000L;
             }
             try {
@@ -2337,6 +2391,34 @@ public class BackupProcess {
         if (status == null || !status.startsWith("prepared") || !helperGone(helperLock(stateFile))) {
             return;
         }
+        cancelPrepared(stateFile, "the game or the computer stopped before the restore was put in place; nothing was changed");
+    }
+
+    /** Tests shorten these. */
+    static long helperStuckMs = HELPER_START_MS;
+    static long helperWaitMs = HELPER_WAIT_MS;
+
+    /**
+     * At startup, a minute into waiting for a helper that has moved nothing yet: if the last run
+     * has let go of its lock (gameLock), the helper should have taken it within a second, so it
+     * hangs. This run takes the lock and cancels the restore, rather than keep the game from
+     * starting. The helper gets the lock once this run ends, and then finds nothing to do. False
+     * while the last run is still going, or once the helper has begun.
+     */
+    private static boolean giveUpOnHelper(Path stateFile) {
+        String status = swapStatus(stateFile);
+        if (status == null || !status.startsWith("prepared") || !holdGameLock(stateFile)) {
+            return false;
+        }
+        status = swapStatus(stateFile);  // the helper may have begun, and finished, just before
+        if (status != null && status.startsWith("prepared")) {
+            Log.warn("The restore helper did not notice that the last run of the game ended");
+            cancelPrepared(stateFile, "the restore helper did not notice that the game had closed; nothing was changed");
+        }
+        return true;
+    }
+
+    private static void cancelPrepared(Path stateFile, String reason) {
         try {
             JsonObject state = new JsonParser().parse(new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject();
             if (!preparedByAnEarlierRun(state)) {
@@ -2345,7 +2427,7 @@ public class BackupProcess {
             state.addProperty("status", "swap_failed");
             state.addProperty("swap_failed_at", Instant.now().toString());
             state.addProperty("swap_not_begun", true);
-            state.addProperty("swap_failure_reason", "the game or the computer stopped before the restore was put in place; nothing was changed");
+            state.addProperty("swap_failure_reason", reason);
             writeDurably(stateFile, state.toString());
             Log.warn("The last restore was stopped before it was put in place: it is cancelled, and nothing was changed");
         } catch (IOException | RuntimeException e) {
@@ -2500,7 +2582,7 @@ public class BackupProcess {
     private static void notifyDeferredRestoreFailure(ServerPlatform server, JsonObject state) {
         String reason = jsonString(state, "swap_failure_reason");
         if (state.has("swap_not_begun")) {
-            enqueueStartupNotification("The last restore was cancelled: the game or the computer stopped before it was put in place."
+            enqueueStartupNotification("The last restore was cancelled before it was put in place."
                 + " Nothing was changed. Run the restore again to restore it.");
             return;
         }
@@ -2735,6 +2817,9 @@ public class BackupProcess {
         deleteEarlierRestoreState(gameRoot);
         try {
             Files.deleteIfExists(helperLock(path));
+            if (gameLockChannel == null) {
+                Files.deleteIfExists(gameLock(path));  // else in use until this run ends
+            }
             Files.deleteIfExists(path.getParent());
         } catch (IOException e) {
             // what the restore replaced is kept in it for now (or Windows still has the lock open)
