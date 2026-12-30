@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
 
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 
 /** Command permission checks for Minecraft 26.4+ on Fabric. The game refuses to start with a command
@@ -27,7 +28,7 @@ public final class PermissionCompat {
     }
 
     /** The command's requirement. Without a source or a player to ask about, it passes: the command checks again when it runs. */
-    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse) {
+    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse, Predicate<IntPredicate> offered) {
         boolean first = check == null;
         check = canUse;
         if (first) {

@@ -108,7 +108,7 @@ def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
 
 
 def test_what_map_mods_draw_again_from_the_world_is_left_out(tmp_path):
-    """Distant terrain and web maps, made again from the chunks; what only a server had to give is kept, privately."""
+    """Distant terrain and web maps, made again from the chunks; so is the terrain kept of servers. Map mods' own maps of servers are kept, privately."""
     root = world(tmp_path / 'world')
     write(root, {
         'data/DistantHorizons.sqlite': 'drawn again', 'data/DistantHorizons.sqlite-wal': 'drawn again',
@@ -122,11 +122,12 @@ def test_what_map_mods_draw_again_from_the_world_is_left_out(tmp_path):
              'bluemap/web/maps/world/tiles/0/x0/z0.prbm.gz', 'bluemap/web/maps/world/rstate/x0/z0.dat',
              'squaremap/web/tiles/minecraft_overworld/3/0_0.png', 'plugins/squaremap/web/tiles/minecraft_overworld/3/0_0.png',
              'config/pl3xmap/web/tiles/world/0/basic/0_0.png', 'plugins/Pl3xMap/web/tiles/world/0/basic/0_0.png',
-             '.fabric/remappedJars/x/a.jar', '.fabric/processedMods/b.jar', '.mixin.out/class/C.class']
+             '.fabric/remappedJars/x/a.jar', '.fabric/processedMods/b.jar', '.mixin.out/class/C.class',
+             'Distant_Horizons_server_data/example.org/overworld/DistantHorizons.sqlite', '.voxy/saves/example.org/config.json',
+             '.bobby/example.org/0/minecraft/overworld/r.0.0.mca']
     kept = ['dynmap/markers.yml', 'dynmap/configuration.txt', 'plugins/dynmap/markers.yml', 'bluemap/web/settings.json',
             'config/bluemap/core.conf', 'squaremap/config.yml', 'config/pl3xmap/config.yml']
-    private = ['Distant_Horizons_server_data/example.org/overworld/DistantHorizons.sqlite', '.voxy/saves/example.org/config.json',
-               '.bobby/example.org/0/minecraft/overworld/r.0.0.mca']
+    private = ['xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip', 'journeymap/data/mp/example/overworld/day/0,0.png']
     write(env, {n: 'x' for n in drawn + kept + private})
     stores = tmp_path / 'dragon_backups'
     proc = cli('--store', str(stores / 'world'), 'backup', str(root), '--environment', str(env), '--environment-name', 'game')

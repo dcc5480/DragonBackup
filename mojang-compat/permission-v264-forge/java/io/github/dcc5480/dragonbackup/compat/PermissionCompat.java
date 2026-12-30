@@ -3,8 +3,8 @@ package io.github.dcc5480.dragonbackup.compat;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
-import net.minecraft.server.permissions.PermissionProviderCheck;
 
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 
 /** Command permission checks for Minecraft 26.4+ on Forge. The game refuses to start with a command
@@ -19,8 +19,8 @@ public final class PermissionCompat {
         return source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.byId(level)));
     }
 
-    /** Everyone is offered the command, and it refuses players without permission when it runs. */
-    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse) {
-        return PermissionProviderCheck.ALWAYS_PASS.cast();
+    /** By op levels alone; the command refuses players without permission when it runs. */
+    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse, Predicate<IntPredicate> offered) {
+        return OpLevelRequirement.of(offered);
     }
 }

@@ -22,7 +22,9 @@ public final class NeoForgeCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         for (String name : DragonBackupCommands.NAMES) {
             dispatcher.register(Commands.literal(name)
-                .requires(PermissionCompat.requirement(source -> DragonBackupCommands.canUse(platform(source), sender(source))))
+                .requires(PermissionCompat.requirement(source -> DragonBackupCommands.canUse(platform(source), sender(source)),
+                    hasOpLevel -> DragonBackupCommands.offered(
+                        NeoForgeServerPlatform.of(net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer()), hasOpLevel)))
                 .executes(context -> run(context.getSource(), ""))
                 .then(Commands.argument("arguments", ArgumentCompat.restOfLine())
                     .suggests(ArgumentCompat.suggestions(NeoForgeCommands::suggest))

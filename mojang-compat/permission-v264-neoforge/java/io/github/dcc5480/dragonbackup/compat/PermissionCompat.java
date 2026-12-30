@@ -1,13 +1,12 @@
 package io.github.dcc5480.dragonbackup.compat;
 
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.ServerPlayerSuggestionContext;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
-import net.minecraft.server.permissions.PermissionProviderCheck;
 import net.neoforged.neoforge.server.permission.handler.NeoPermissionProviderCheck;
 
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 
 /** Command permission checks for Minecraft 26.4+ on NeoForge. The game refuses to start with a command
@@ -22,13 +21,13 @@ public final class PermissionCompat {
         return source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.byId(level)));
     }
 
-    /** The command's requirement. Without a source or a player to ask about, it passes: the command checks again when it runs.
-     * NeoForge's builds for 26.4 itself do not have their own kind yet: there everyone is offered the command. */
-    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse) {
+    /** The command's requirement. Without a player to ask about, it passes: the command checks again when it runs.
+     * NeoForge's builds for 26.4 itself do not have their own kind yet: there it goes by op levels alone. */
+    public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse, Predicate<IntPredicate> offered) {
         try {
             return ByPlayer.requirement(canUse);
         } catch (NoClassDefFoundError e) {
-            return PermissionProviderCheck.ALWAYS_PASS.cast();
+            return OpLevelRequirement.of(offered);
         }
     }
 
@@ -36,11 +35,8 @@ public final class PermissionCompat {
     private static final class ByPlayer {
         static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse) {
             return new NeoPermissionProviderCheck<>(asked -> {
-                if (asked instanceof CommandSourceStack source) {
-                    return canUse.test(source);
-                }
-                return !(asked instanceof ServerPlayerSuggestionContext context && context.entity() instanceof ServerPlayer player)
-                    || canUse.test(player.createCommandSourceStack());
+                ServerPlayer player = asked.player();
+                return player == null || canUse.test(player.createCommandSourceStack());
             });
         }
     }

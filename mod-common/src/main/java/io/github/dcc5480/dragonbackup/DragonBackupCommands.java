@@ -59,6 +59,11 @@ public final class DragonBackupCommands {
         return DragonBackupPermissions.level(server, source) >= DragonBackupPermissions.INFO;
     }
 
+    /** The same for loaders that tell only the op level of who is asking (see {@link DragonBackupPermissions#offered}). */
+    public static boolean offered(ServerPlatform server, java.util.function.IntPredicate hasOpLevel) {
+        return DragonBackupPermissions.offered(server, hasOpLevel);
+    }
+
     /** /dragonbackup <command> help [page]: longer, "help" is the first word of a note (start help me find it). */
     private static boolean asksForHelp(String[] args) {
         return args.length >= 2 && args.length <= 3 && args[1].equalsIgnoreCase("help") && !args[0].equalsIgnoreCase("help");

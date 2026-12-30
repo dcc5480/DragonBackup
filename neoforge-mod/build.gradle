@@ -21,8 +21,9 @@ while (parts.size() < 3) { parts << 0 }
 def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
 def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216'
     : release >= 2006 ? 'singleplayer-v1206' : 'singleplayer-v1203'
-def compat = release >= 2601
-    ? ['chat-v26', release >= 2604 ? 'argument-v264' : 'argument-v113', release >= 2604 ? 'permission-v264-neoforge' : 'permission-v12111', singleplayer, 'worldroot', release >= 2604 ? 'screen-v264' : 'screen-v26', 'unforced-v117']
+def compat = release >= 2604
+    ? ['chat-v26', 'argument-v264', 'permission-v264', 'permission-v264-neoforge', singleplayer, 'worldroot', 'screen-v264', 'unforced-v117']
+    : release >= 2601 ? ['chat-v26', 'argument-v113', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26', 'unforced-v117']
     : ['chat-v121', 'argument-v113', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot', 'screen-v1202', 'unforced-v117']
 
 version = project.mod_version

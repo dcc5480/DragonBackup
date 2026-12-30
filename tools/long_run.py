@@ -108,10 +108,10 @@ def builtin_steps(args) -> list:
         # The engine's zlib port against Java's zlib on this machine (jars, and chunks where Java's is not standard).
         dict(name='zlib-speed', group='os', cmd=[py, 'tools/zlib_speed.py']),
         dict(name='upgrade-gen-12111', group='upgrades', inputs=[gen12111[-1]],
-             cmd=[py, 'tools/upgrade_series.py', gen12111[-1], '1.21.11', '26.1.2', '26.3',
+             cmd=[py, 'tools/upgrade_series.py', gen12111[-1], '1.21.11', '26.1.2', '26.3', '26.4.1',
                   '--out', '{out}/upgrade-gen-12111']),
         *[dict(name='upgrade-own-12111', group='upgrades', inputs=[world],
-               cmd=[py, 'tools/upgrade_series.py', world, '1.21.11', '26.1.2', '26.3', '--out', '{out}/upgrade-own-12111'])
+               cmd=[py, 'tools/upgrade_series.py', world, '1.21.11', '26.1.2', '26.3', '26.4.1', '--out', '{out}/upgrade-own-12111'])
           for world, _ in own_medium],
         dict(name='upgrade-gen-1710', group='upgrades', inputs=[GENERATED / '1.7.10' / 'series' / 'gen-7'],
              cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.7.10' / 'series' / 'gen-7', '1.7.10', '1.8.9', '1.12.2',

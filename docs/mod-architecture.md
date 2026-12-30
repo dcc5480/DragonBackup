@@ -348,9 +348,10 @@ From 26.4 the game stops while starting if a command's requirement is a plain pr
 now also asks for the requirement without a command source, for the commands it offers a
 player and while it reads data pack functions. `PermissionCompat.requirement` wraps
 `DragonBackupCommands.canUse` in what each loader accepts (`permission-v264-fabric`,
-`-neoforge` and `-forge`). Forge's kind is not told which player it is about, and
-NeoForge's own is missing from its builds for 26.4 itself, so there everyone is offered
-`/dragonbackup`. On every loader `execute` checks the level again. The
+`-neoforge` and `-forge`). Forge's kind is told only the permissions of whoever is asking,
+not who it is, and NeoForge's own is missing from its builds for 26.4 itself. There
+`OpLevelRequirement` offers `/dragonbackup` by op level, and to everyone once
+`dragonbackup-ops.json` gives anyone a level (`DragonBackupPermissions.offered`). On every loader `execute` checks the level again. The
 command's argument and its completions must also be the game's own kinds from 26.4
 (`ArgumentCompat`), not Brigadier's.
 

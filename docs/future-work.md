@@ -2,6 +2,15 @@
 
 Planned or considered, not yet done.
 
+## First after the release
+
+**Restoring from the world list.** A world that crashes the game as it opens cannot be
+restored with a command in game; the [command line](command-line.md) does it
+([steps](troubleshooting.md)). A button on the singleplayer world list could open a list of
+the selected world's backups, with the choice to restore the game folder as well. The
+restore itself is the one that runs now once a world is left; the work is one more screen
+for each group of versions whose screens differ.
+
 ## Platforms
 
 - **Folia** (Paper's multithreaded fork, about 0.7% of Bukkit-family servers): the plugin
@@ -124,7 +133,8 @@ shared [dictionary](java-engine.md#diff-dictionary)) and is often 100-300 bytes,
 of one backup have in common is stored in each. Compressed together in groups of 16-64 KiB with
 the same dictionary, they took 81-83% of their size in a world in active play, hour by hour, 75-97%
 in small test worlds, and 16-24% where most changed chunks had only been saved again (measured
-2026-12-29). Jar entries are kept in groups this way already. To settle: a restore of a few chunks
+2026-12-29). Diffs are only part of a backup, beside new chunks, files and the snapshot's list: the
+whole backups would have been about 8%, 5-8% and 69% smaller. Jar entries are kept in groups this way already. To settle: a restore of a few chunks
 and the check of a chain would read whole groups, deleting a snapshot would write the groups it
 shares again, and it is a new store format.
 
@@ -134,13 +144,6 @@ more is stored in 8 MiB parts and only the parts that changed are stored again, 
 changes are spread over the file, so a few small ones can touch most parts. Parts the size of the
 database's own pages (SQLite's are 4 KiB by default), or a diff of each changed part, would keep
 little more than what changed.
-
-**Restoring from the world list.** A world that crashes the game as it opens cannot be
-restored with a command in game; the [command line](command-line.md) does it
-([steps](troubleshooting.md)). A button on the singleplayer world list could open a list of
-the selected world's backups, with the choice to restore the game folder as well. The
-restore itself is the one that runs now once a world is left; the work is one more screen
-for each group of versions whose screens differ.
 
 **Chunk formats of mods that store chunks their own way.** Cubic Chunks (Minecraft
 1.10-1.12.2) keeps worlds in `region2d/*.2dr` (32x32 columns) and `region3d/*.3dr`

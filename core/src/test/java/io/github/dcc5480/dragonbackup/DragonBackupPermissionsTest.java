@@ -99,6 +99,24 @@ class DragonBackupPermissionsTest {
     }
 
     @Test
+    void whoIsOfferedTheCommandByOpLevelAlone() throws Exception {
+        assertFalse(DragonBackupPermissions.offered(server, level -> level <= 0), "a player");
+        assertFalse(DragonBackupPermissions.offered(server, level -> level <= 1));
+        assertTrue(DragonBackupPermissions.offered(server, level -> level <= 2), "level 0 needs op level 2");
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {-1, -1, -1, -1, -1};
+        assertFalse(DragonBackupPermissions.offered(server, level -> level <= 3));
+        assertTrue(DragonBackupPermissions.offered(server, level -> true), "the console, whatever the settings");
+        Files.createDirectories(DragonBackupPermissions.opsFile(server).getParent());
+        Files.write(DragonBackupPermissions.opsFile(server), "[{\"name\": \"Op\", \"level\": -1}]".getBytes(StandardCharsets.UTF_8));
+        assertFalse(DragonBackupPermissions.offered(server, level -> false), "a level taken away gives nobody one");
+        Files.write(DragonBackupPermissions.opsFile(server), "[{\"name\": \"Alex\", \"level\": 0}]".getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(DragonBackupPermissions.opsFile(server), java.nio.file.attribute.FileTime.fromMillis(1000L));
+        assertTrue(DragonBackupPermissions.offered(server, level -> false), "someone has a level of their own");
+        server.singleplayer = true;
+        assertTrue(DragonBackupPermissions.offered(server, level -> false), "a host needs no op level");
+    }
+
+    @Test
     void commandsNeedTheirLevel() {
         FakeSender helper = FakeSender.player("Helper", 3);  // level 2
         assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"restore", "5"}));

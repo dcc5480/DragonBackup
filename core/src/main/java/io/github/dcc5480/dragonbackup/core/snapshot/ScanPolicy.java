@@ -60,8 +60,7 @@ public final class ScanPolicy {
         // the instance's ID) and the folders
         // links may lead to (allowed_symlinks.txt, which Prism writes too); map
         // mods' waypoints and maps of servers (in folders named by address; VoxelMap's
-        // explored map, all of it, as its cache folder mixes servers and worlds), and the terrain
-        // Distant Horizons, Voxy and Bobby keep of servers (which no world here can make again); two plugins'
+        // explored map, all of it, as its cache folder mixes servers and worlds); two plugins'
         // player data (Essentials: addresses; AuthMe: password hashes); and Dragon Backup's own
         // settings, which can name folders by full path (a store elsewhere, where the backups
         // are now) and which restores keep as they are anyway.
@@ -76,7 +75,6 @@ public final class ScanPolicy {
                 "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
                 "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
                 "?/mods/VoxelMods/voxelMap/cache/", "?/voxelmap/cache/",
-                "?/Distant_Horizons_server_data/", "?/.voxy/", "?/.bobby/",
                 "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/", "?/config/dragonbackup/", "?/plugins/DragonBackup/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
@@ -94,7 +92,9 @@ public final class ScanPolicy {
         // other folders named cache are backed up, as some hold what cannot be rebuilt, such
         // as map mods' explored maps. Next the pictures web map plugins draw of the worlds (their
         // settings and markers are kept; BlueMap's folder with its record of what is drawn, or it
-        // would not draw the rest again) and the mods Fabric Loader unpacks and remaps at start.
+        // would not draw the rest again), the distant terrain mods keep of servers (each in a folder of its own,
+        // apart from what they keep in worlds: up to gigabytes, rewritten as play goes on there, and received
+        // again from the server) and the mods Fabric Loader unpacks and remaps at start.
         // Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
         // which it recreates; launcher/ is the program itself, which updates itself; webcache*/ is
@@ -109,6 +109,7 @@ public final class ScanPolicy {
                 "/dynmap/web/tiles/", "/plugins/dynmap/web/tiles/", "/bluemap/web/maps/",
                 "/squaremap/web/tiles/", "/plugins/squaremap/web/tiles/",
                 "/config/pl3xmap/web/tiles/", "/plugins/Pl3xMap/web/tiles/",
+                "/Distant_Horizons_server_data/", "/.voxy/", "/.bobby/",
                 "/.fabric/processedMods/", "/.fabric/remappedJars/", "/.mixin.out/", "/launcher_*",
                 "/launcher/", "/webcache/", "/webcache2/", "/clientId.txt", "/clientId_v2.txt",
                 "/treatment_tags.json", "/assets/objects/",

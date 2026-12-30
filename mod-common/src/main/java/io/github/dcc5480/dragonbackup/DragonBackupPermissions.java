@@ -15,6 +15,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.IntPredicate;
 
 /**
  * Who may use which /dragonbackup commands. Dragon Backup has its own permission levels:
@@ -99,6 +100,24 @@ public final class DragonBackupPermissions {
                 ? Math.max(NONE, Math.min(RESTORE, DragonBackupConfig.load().lanGuestLevel)) : NONE;
         }
         return fromOpLevel(sender.permissionLevel());
+    }
+
+    /**
+     * Whether to offer /dragonbackup to someone of whom only the op level is known (Forge from
+     * Minecraft 26.4): those whose op level gives level 0, and everyone once dragonbackup-ops.json
+     * gives any player a level, or in singleplayer, whose host needs no op level. Whoever runs it
+     * is asked for as usual.
+     */
+    static boolean offered(ServerPlatform server, IntPredicate hasOpLevel) {
+        if (server == null || server.isSingleplayer()) {
+            return true;
+        }
+        for (Entry e : entries(server)) {
+            if (e.level >= INFO) {
+                return true;
+            }
+        }
+        return hasOpLevel.test(Math.min(4, opLevels()[INFO]));  // 4 when no op level reaches it: the console has that
     }
 
     /** The highest Dragon Backup level the Minecraft op level reaches through the config, or NONE. */

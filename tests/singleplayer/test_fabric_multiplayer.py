@@ -7,9 +7,13 @@ import time
 import pytest
 
 from harness.client import TestClient, built_autopilot_jar
-from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, held_lock
+from harness.server import (TestServer, built_fabric_mod_jar, built_forge_modern_mod_jar, built_neoforge_mod_jar,
+                            fabric_api_jar_for, held_lock)
 
 VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3', '26.4.1']  # 1.21.2-1.21.10: the operator check's calls differ
+# The server's loader: from 26.4 each has its own kind of requirement (a Fabric client joins them all).
+# Not NeoForge 26.4 itself: its builds sometimes drop a client without NeoForge as it joins ("Duplicate handler name").
+SERVERS = [('fabric', v) for v in VERSIONS] + [('forge', '26.4.1'), ('neoforge', '26.4.1')]
 
 
 def chat_lines(client, mark):
@@ -17,10 +21,12 @@ def chat_lines(client, mark):
         return [line for line in client.lines[mark:] if '[CHAT]' in line]
 
 
-@pytest.mark.parametrize('mc_version', VERSIONS)
-def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
+@pytest.mark.parametrize('loader,mc_version', SERVERS)
+def test_non_operators_cannot_use_dragonbackup(tmp_path, loader, mc_version):
     mod, api = built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)
-    server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api], dragonbackup_config=TestServer.engine_config())
+    mods = {'fabric': lambda: [mod, api], 'forge': lambda: [built_forge_modern_mod_jar(mc_version)],
+            'neoforge': lambda: [built_neoforge_mod_jar(mc_version)]}[loader]()
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=mods, dragonbackup_config=TestServer.engine_config())
     client = TestClient(tmp_path / 'client', mc_version, [mod, api, built_autopilot_jar(mc_version)])
     client.prepare()
     with server:
@@ -31,7 +37,7 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
             time.sleep(3)
             denied = chat_lines(client, mark)
             # A non-operator must not get /dragonbackup at all (brigadier hides it: "Unknown command").
-            assert any('Unknown' in l or 'permission' in l.lower() for l in denied), denied
+            assert any('Unknown' in l for l in denied), denied
             assert not any('[DragonBackup]' in l for l in denied), denied
 
             server.command(f'op {client.username}')
@@ -40,6 +46,15 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
             time.sleep(3)
             allowed = chat_lines(client, mark)
             assert any('backup' in l.lower() for l in allowed), allowed
+
+            # A level of their own, without being an operator.
+            server.command(f'deop {client.username}')
+            server.command(f'dragonbackup op {client.username} 0')
+            time.sleep(3)
+            mark = client.command('dragonbackup status')
+            time.sleep(3)
+            allowed = chat_lines(client, mark)
+            assert any('permission level: 0' in l for l in allowed), allowed
         finally:
             client.quit()
 

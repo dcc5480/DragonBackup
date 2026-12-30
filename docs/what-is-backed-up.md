@@ -53,6 +53,10 @@ Environment backups also leave out what has a backup of its own or is rebuilt:
   `web/tiles/`, and BlueMap's `bluemap/web/maps/`. Their settings and markers are kept. If the
   server folder was lost, BlueMap draws its maps again on its own, and the others when told to
   (`/dynmap fullrender`, for example);
+- the terrain that Distant Horizons, Voxy and Bobby keep of servers you play on
+  (`Distant_Horizons_server_data/`, `.voxy/` and `.bobby/`): it can take gigabytes, and the mods
+  collect it again as you play there. If the server is gone, it cannot be replaced; to back it up,
+  add `!/.bobby/`, for example, to `environment-backup.txt` ([below](#leaving-more-out));
 - the mods Fabric Loader unpacks at start (`.fabric/processedMods/`, `.fabric/remappedJars/`),
   and `.mixin.out/`.
 
@@ -174,8 +178,7 @@ players, holds their addresses or describes this computer:
 - in a world: each player's file, advancements and statistics;
 - in the game folder: the lists of players who joined, operators, the whitelist and bans;
   the client's server list, command history and screenshots; map mods' maps and waypoints of
-  servers, and the terrain Distant Horizons, Voxy and Bobby keep of servers (which only visiting
-  the server again could replace); Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
+  servers; Essentials' and AuthMe's player data; Dragon Backup's own settings (which can name
   folders by full path); what some launchers record there about the instance, which can name
   an account, folders by full path and the instance's ID (`instance.json` from ATLauncher and
   the FTB App, `minecraftinstance.json` and `.curseclient` from the CurseForge app);
