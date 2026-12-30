@@ -254,7 +254,13 @@ A restore never replaces files the running game has open:
    by that lock (`ModCommands.waitForGameExit`): in a launcher's sandbox, looking a process up
    may be refused or never answered. Without the lock (a drive that has none) it goes by the
    process alone. After the wait it reads the state again, and does nothing if the restore is
-   no longer prepared. The state lists what
+   no longer prepared. For an environment restore it also lists the game folder's entries
+   before the wait, and every 0.5 s after it until they have stayed the same for 2 s (10 s at
+   most). What was there while the game ran and is missing twice in a row is taken for a
+   launcher's, set up for each start. The state records those names (`removed_on_close`), and
+   the swap does not put them back, or leaves them alone if they are there again
+   (`ModCommands.removedOnClose`). The helper's log names them, and the next start tells the
+   player, with where the backup's copies are. Dawn's Auto Sync works so. The state lists what
    environment backups left out (`environment_preserve_exclude_relpaths`: the world
    folders the server reports, the stores), which the swap keeps as it is, and for a world
    restored with the environment the folders its restore wrote (`restored_world_relpaths`,

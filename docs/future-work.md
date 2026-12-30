@@ -187,6 +187,18 @@ in the survey of other backup mods, so their worlds back up well.
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN
   journal, which should record such writes, to be checked, but needs administrator rights).
 
+- **Leaving more out of the first copy after a restore.** The copy before a backup leaves out
+  what is as the newest backup recorded it (`CopyIndex`). A restore sets each file's recorded
+  time, so files that are the same in the restored snapshot and the newest backup stay out
+  already. Copied once more, by the first backup after the restore only: files that differ
+  between the two, and region files that had gaps between their chunks, which a restore
+  writes without them, so their size is no longer the recorded one (about a third of the
+  region files in two small generated worlds, holding most of the bytes). Their chunks are not stored again. To leave them out
+  too, a restore would write the size, time, sample and hash of each file it wrote, with the
+  snapshot it came from, and the next backup would take those files' entries from that
+  snapshot instead of the newest. It would save one copy per restore, which runs beside the
+  game, so other work comes first.
+
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's

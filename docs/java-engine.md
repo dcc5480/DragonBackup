@@ -1060,7 +1060,9 @@ moves every folder before carrying any over (`swap_order`: `moves_first`).
   folder a program works in), and an entry may exist on one side only
   (`swap_entry_sides`: `both`, `live`, `restored`); what stays in place is
   `swap_kept_in_place`. A state recorded without these two fields is a swap of the whole
-  folder, and resumes as one.
+  folder, and resumes as one. Entries a launcher removed as the game closed
+  (`removed_on_close`, [mod-interface.md](mod-interface.md)) are not put back; the snapshot's
+  copies stay in the restore's session folder until that is deleted.
   Names that differ only in case (`Mods` and `mods`) are one entry on a disk that ignores
   case, so the current one is moved aside and not written over. A link among the entries that
   leads to a folder is matched by the rules as a folder is, so a linked `saves` stays.

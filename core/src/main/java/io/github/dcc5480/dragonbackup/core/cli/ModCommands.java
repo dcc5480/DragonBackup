@@ -1956,6 +1956,66 @@ final class ModCommands {
         return false;
     }
 
+    /** The names directly in the game folder a restore replaces; null for a world's restore, or if they cannot be listed. */
+    private static Set<String> gameFolderEntries(Map<String, Object> state) {
+        Object env = state.get("live_environment_path");
+        if (!(env instanceof String) || ((String) env).isEmpty()) {
+            return null;
+        }
+        try {
+            Set<String> names = new java.util.TreeSet<>();
+            for (Path child : FileOps.children(Paths.get((String) env))) {
+                names.add(child.getFileName().toString());
+            }
+            return names;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * What was in the game folder while the game ran and went as it closed: a launcher's, set
+     * up for each start and removed after it. Dawn's Auto Sync does so with a profile's mods/,
+     * resourcepacks/, shaderpacks/, options.txt and optionsshaders.txt, and starts no game
+     * while a restored one is in their place. Waits until the folder has stayed the same for
+     * 2 s (10 s at most), as the launcher may still be at it. Never the entry that holds the
+     * world restored; nothing if the folder cannot be listed, or is empty (a drive gone).
+     */
+    private static List<String> removedOnClose(Map<String, Object> state, Set<String> whileRunning) {
+        List<String> removed = new ArrayList<>();
+        if (whileRunning == null) {
+            return removed;
+        }
+        // Gone at two looks in a row counts, even if there again after (a launcher that starts the
+        // game again meanwhile puts its own back); once may be a program replacing its file.
+        Set<String> gone = new java.util.TreeSet<>();
+        Set<String> now = null;
+        for (int same = 0, tries = 0; same < 4 && tries <= 20; tries++) {
+            if (tries > 0) {
+                sleep(500);
+            }
+            Set<String> next = gameFolderEntries(state);
+            if (next == null || next.isEmpty()) {
+                return removed;
+            }
+            for (String name : whileRunning) {
+                if (now != null && !now.contains(name) && !next.contains(name)) {
+                    gone.add(name);
+                }
+            }
+            same = next.equals(now) ? same + 1 : 0;
+            now = next;
+        }
+        Path world = state.get("live_world_path") instanceof String ? Paths.get((String) state.get("live_world_path")) : null;
+        Path env = Paths.get((String) state.get("live_environment_path"));
+        for (String name : gone) {
+            if (world == null || !world.startsWith(env.resolve(name))) {
+                removed.add(name);
+            }
+        }
+        return removed;
+    }
+
     /**
      * Whether a process exists, or null if that cannot be told (/proc, else Java 9's
      * ProcessHandle, else ps / tasklist; this runs on Java 8). Small container images have no
@@ -2896,6 +2956,14 @@ final class ModCommands {
             if (Files.exists(liveEnv.resolve(SIDE_SESSIONS), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 inPlace.add(SIDE_SESSIONS);
             }
+            // A launcher's own files for a running game stay as it has them now (removedOnClose).
+            List<String> launchers = state.get("removed_on_close") == null ? Collections.<String>emptyList() : stringList(state.get("removed_on_close"));
+            for (String name : launchers) {
+                String[] sidesOf = names.remove(byCase ? name : PortableNames.folded(name));
+                if (sidesOf != null && sidesOf[0] != null) {
+                    inPlace.add(sidesOf[0]);
+                }
+            }
             for (String[] name : names.values()) {
                 boolean inLive = name[0] != null;
                 boolean inRestored = name[1] != null;
@@ -3017,6 +3085,7 @@ final class ModCommands {
             boolean told = false;
             if (waitPid != null) {
                 helperDiagnostic("Waiting for process exit: pid=" + waitPid);
+                Set<String> whileRunning = gameFolderEntries(state);
                 told = waitForGameExit(waitPid, path(a.one("--wait-lock")), a.flag("--or-when-told"), game);
                 helperDiagnostic((told ? "The server is done with its files and waits for the swap: pid=" : "Observed process exit: pid=") + waitPid);
                 // A game started meanwhile may have cancelled the restore (BackupProcess.giveUpOnHelper).
@@ -3024,6 +3093,14 @@ final class ModCommands {
                 if (!waitsForSwap(state)) {
                     helperDiagnostic("Nothing to do: the restore is no longer prepared (" + state.get("status") + ")");
                     return 0;
+                }
+                if (!told && String.valueOf(state.get("status")).startsWith("prepared")) {
+                    List<String> removed = removedOnClose(state, whileRunning);
+                    if (!removed.isEmpty()) {
+                        state.put("removed_on_close", new ArrayList<Object>(removed));
+                        writeState(stateFile, state);  // also for a start that has to do the swap instead
+                        helperDiagnostic("Removed as the game closed, so not put back by the restore: " + String.join(", ", removed));
+                    }
                 }
             }
             Object status = state.get("status");

@@ -242,8 +242,12 @@ it holds little until you add rules:
   itself. The backup then holds an empty `mods/` folder, no warning appears, and no rule can
   add them. On macOS and Linux they are links while the game runs, so you can add the rules
   `>/mods`, `>/resourcepacks` and `>/shaderpacks` to `environment-backup.txt`. To have a
-  profile's mods in its backups on any system, turn Auto Sync off for it. Turn it off before
-  you restore the game folder too: such a restore has not been tested with Auto Sync on.
+  profile's mods in its backups on any system, turn Auto Sync off for it. Dawn also removes
+  `mods/`, `resourcepacks/`, `shaderpacks/`, `options.txt` and `optionsshaders.txt` from the
+  shared folder each time the game closes, and keeps the profile's own. A restore of the game
+  folder made in the game leaves these alone, as Dawn may refuse to start the game (saying
+  that another Auto Sync profile is already open) while they are in the shared folder. If
+  that happens, close the game and move them out of the shared folder.
 - **The Modrinth app** copies mods into each instance (some earlier versions used hard
   links), so it needs nothing.
 

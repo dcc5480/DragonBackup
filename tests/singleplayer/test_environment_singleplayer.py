@@ -53,6 +53,7 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
     root = client.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
     (root / 'mods' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
+    (root / 'launcher-set.txt').write_text('set up for this start\n')
 
     client.start()
     try:
@@ -79,6 +80,7 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
         client.command('dragonbackup restore env 0')
         client.command('dragonbackup restore confirm')
         client.wait_exit(timeout=900)  # the mod closes the whole game
+        (root / 'launcher-set.txt').unlink()  # as a launcher removes what it set up for the start
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
     finally:
@@ -86,6 +88,7 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
 
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert not (root / 'config' / 'marker_b.txt').exists()
+    assert not (root / 'launcher-set.txt').exists() and state['removed_on_close'] == ['launcher-set.txt']
     assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
     # Worlds and backups are not part of the environment and must survive the swap.
     assert block_at(client.saves / WORLD, X, Y, Z) == 'minecraft:gold_block'
@@ -101,6 +104,8 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
     client.start()
     try:
         client.open_world(WORLD)
+        told = client.wait_log(r'The restore did not put these back.*launcher-set\.txt\. The backup.s copies are in', timeout=60)
+        assert 'mods' not in told.split('copies are in')[0], told
         time.sleep(1)
         client.leave_world()
     finally:

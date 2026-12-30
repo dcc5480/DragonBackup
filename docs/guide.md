@@ -367,6 +367,11 @@ second backup after that (the first says so; with `autoPruneTempCopies` off, it 
 replaced. What backups leave out on purpose, such as a mod's own `backups/` folder, is
 carried over from it; see [what restores keep](what-is-backed-up.md#what-restores-keep).
 
+A restore of the game folder does not put back files or folders that were at the top of the
+game folder while the game ran and were removed as it closed, since some launchers set files
+up for each start and remove them after it. If there were any in the backup, chat names them
+at the next start, with the folder that holds the backup's copies.
+
 ### If a restore is interrupted
 
 The restore is written to a new folder and saved to the disk for good before it is swapped

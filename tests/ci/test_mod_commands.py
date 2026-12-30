@@ -3,6 +3,7 @@
 (advance-tempcopy-queue, prune orphaned)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -274,6 +275,60 @@ def test_a_helper_goes_by_the_lock_its_game_holds(tmp_path, case):
     cancelled = case == 'cancelled'
     assert json.loads(path.read_text())['status'] == ('swap_failed' if cancelled else 'swapped')
     assert (game / 'config' / 'note.txt').read_text() == ('old' if cancelled else 'new')
+
+
+@pytest.mark.parametrize('case', ['helper', 'next start'])
+def test_what_a_launcher_removes_as_the_game_closes_is_not_put_back(tmp_path, case):
+    """A launcher may set files up in the game folder for each start and remove them after it
+    (Dawn's Auto Sync: mods/, options.txt and others, and it starts no game while they are
+    there). A backup made in the game holds them; a game folder restore does not put them
+    back once they went as the game closed, and says so in the helper's log. A swap done at
+    the next start instead leaves the ones set up for that start alone."""
+    game, session, old = tmp_path / 'game', tmp_path / 'session', tmp_path / 'old'
+    write(game, {'saves/World1/level.dat': 'old', 'config/note.txt': 'old', 'options.txt': 'live', 'mods/a.jar': 'live',
+                 'removed-since.txt': 'live'})
+    write(session / 'game', {'saves/World1/level.dat': 'new', 'config/note.txt': 'new', 'options.txt': 'backup', 'mods/a.jar': 'backup',
+                             'gone-before.txt': 'backup'})
+    state = {'status': 'prepared_external_swap', 'live_world_path': str(game / 'saves' / 'World1'),
+             'restored_world_path': str(session / 'game' / 'saves' / 'World1'), 'rollback_world_path': str(old / 'saves' / 'World1'),
+             'live_environment_path': str(game), 'restored_environment_path': str(session / 'game'),
+             'rollback_environment_path': str(old), 'environment_preserve_exclude_relpaths': ['saves']}
+    path, lock = tmp_path / 'state.json', tmp_path / 'state.json.game'
+    if case == 'next start':
+        path.write_text(json.dumps(dict(state, removed_on_close=['mods', 'options.txt'])))
+        proc = cli('complete-restore-swap', '--state-file', str(path))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (game / 'mods' / 'a.jar').read_text() == 'live' and (game / 'options.txt').read_text() == 'live'
+        assert not (old / 'mods').exists() and not (old / 'options.txt').exists()
+    else:
+        path.write_text(json.dumps(state))
+        running = subprocess.Popen([sys.executable, '-c', HOLD_LOCK, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        helper = None
+        try:
+            assert running.stdout.readline().strip() == b'held'
+            helper = subprocess.Popen([*java_command(), 'complete-restore-swap', '--state-file', str(path), '--wait-pid', str(running.pid),
+                                       '--wait-lock', str(lock)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            time.sleep(3)
+            running.stdin.write(b'\n')
+            running.stdin.flush()
+            running.wait()
+            shutil.rmtree(game / 'mods')  # the launcher, once it sees the process gone, one thing after the other
+            time.sleep(1.2)
+            (game / 'options.txt').unlink()
+            out = helper.communicate(timeout=60)[0].decode()
+        finally:
+            running.kill()
+            if helper:
+                helper.kill()
+        assert helper.returncode == 0, out
+        assert 'not put back by the restore: mods, options.txt' in out
+        assert not (game / 'mods').exists() and not (game / 'options.txt').exists()
+        assert json.loads(path.read_text())['removed_on_close'] == ['mods', 'options.txt']
+        assert (session / 'game' / 'mods' / 'a.jar').read_text() == 'backup'  # kept with the restore's files, for a while
+    assert json.loads(path.read_text())['status'] == 'swapped'
+    assert (game / 'config' / 'note.txt').read_text() == 'new' and (old / 'config' / 'note.txt').read_text() == 'old'
+    assert (game / 'gone-before.txt').read_text() == 'backup'  # gone before the restore, not as the game closed: put back
+    assert not (game / 'removed-since.txt').exists() and (old / 'removed-since.txt').exists()
 
 
 def _two_folder_restore(tmp_path):

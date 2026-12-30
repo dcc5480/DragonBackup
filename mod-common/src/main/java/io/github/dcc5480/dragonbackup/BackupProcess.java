@@ -2035,11 +2035,38 @@ public class BackupProcess {
                     ? "until the second backup from now, in case something went wrong. Move it elsewhere to keep it."
                     : "in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it."));
         }
+        String notPutBack = removedOnCloseMessage(state);
+        if (notPutBack != null) {
+            Log.info(notPutBack);
+            enqueueStartupNotification(notPutBack);
+        }
         cleanupRestoreSessionDirectories(server);
         cleanupLegacyRestoreDirectoriesInSaves(liveWorldRoot.getParent());
 
         deleteRestoreState(server);
         Log.info("Deferred restore cleanup completed for {}", liveWorldRoot);
+    }
+
+    /**
+     * What of the backup the helper did not put back, as it was removed while the game closed
+     * (removed_on_close, ModCommands.removedOnClose), and where the backup's copies are; null
+     * if nothing.
+     */
+    private static String removedOnCloseMessage(JsonObject state) {
+        Path restored = pathFromJson(state, "restored_environment_path");
+        if (restored == null || !state.has("removed_on_close") || !state.get("removed_on_close").isJsonArray()) {
+            return null;
+        }
+        StringBuilder names = new StringBuilder();
+        for (com.google.gson.JsonElement name : state.getAsJsonArray("removed_on_close")) {
+            if (Files.exists(restored.resolve(name.getAsString()))) {
+                names.append(names.length() == 0 ? "" : ", ").append(name.getAsString());
+            }
+        }
+        return names.length() == 0 ? null : "The restore did not put these back, as they were removed while the game closed"
+            + " (usually by a launcher, which sets them up again itself): " + names + ". The backup's copies are in "
+            + restored.toAbsolutePath() + " " + (DragonBackupConfig.load().autoPruneTempCopies ? "until the second backup from now."
+                : "until you delete them, or run /dragonbackup prune orphaned all.");
     }
 
     /** Swaps a prepared world restore into place; true if it did. */
