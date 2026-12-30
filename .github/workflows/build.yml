@@ -27,6 +27,9 @@ concurrency:
 # version-specific calls in fabric-mod/src/compat (see fabric-mod/build.gradle).
 # ─────────────────────────────────────────────────────────────────
 
+# The mod and plugin builds run Gradle through tools/ci_gradle.py, which tries again when a
+# download failed.
+
 jobs:
   # ─── What this push needs ────────────────────────────────────────
   # Each job group below runs only when files it builds or tests changed since the last
@@ -139,7 +142,7 @@ jobs:
           java-version: "21"
       - name: Build
         working-directory: bukkit-plugin
-        run: ./gradlew --no-daemon build
+        run: python3 ../tools/ci_gradle.py build --no-daemon
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -225,7 +228,7 @@ jobs:
       - name: Build NeoForge ${{ matrix.mc_version }}
         working-directory: neoforge-mod
         run: |
-          ./gradlew build --no-daemon \
+          python3 ../tools/ci_gradle.py build --no-daemon \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pneo_version=${{ matrix.neo_version }} \
             -Pjava_release=${{ matrix.java_release }} \
@@ -370,7 +373,7 @@ jobs:
       - name: Build Forge ${{ matrix.mc_version }}
         working-directory: ${{ matrix.project || 'forge-modern' }}
         run: |
-          ./gradlew build --no-daemon \
+          python3 ../tools/ci_gradle.py build --no-daemon \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pforge_version=${{ matrix.forge_version }} \
             -Pjava_release=${{ matrix.java_release }} \
@@ -599,7 +602,7 @@ jobs:
       - name: Build Fabric ${{ matrix.mc_version }}
         working-directory: fabric-mod
         run: |
-          ./gradlew build --no-daemon --stacktrace \
+          python3 ../tools/ci_gradle.py build --no-daemon --stacktrace \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pyarn_mappings="${{ matrix.yarn_mappings }}" \
             -Pfabric_loader_version=${{ matrix.fabric_loader_version }} \
@@ -703,7 +706,7 @@ jobs:
       - name: Build Forge ${{ matrix.mc_version }}
         if: ${{ matrix.implemented }}
         working-directory: ${{ matrix.project_dir }}
-        run: ./gradlew build --no-daemon -Porg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64 ${{ matrix.gradle_args }}
+        run: python3 ../tools/ci_gradle.py build --no-daemon -Porg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64 ${{ matrix.gradle_args }}
 
       - name: Upload artifact
         if: always()
