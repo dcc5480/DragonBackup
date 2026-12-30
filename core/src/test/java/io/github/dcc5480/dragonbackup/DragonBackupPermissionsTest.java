@@ -281,7 +281,8 @@ class DragonBackupPermissionsTest {
         boolean host;
         int refreshes;
         Position position = new Position(0, 64, 0, "minecraft:overworld");
-        final List<String> messages = new ArrayList<String>();
+        // Told by the command's own thread too, while a test reads it.
+        final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<String>();
 
         private FakeSender(String name, String uuid, int opLevel, boolean console) {
             this.name = name;
