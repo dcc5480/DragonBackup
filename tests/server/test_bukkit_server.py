@@ -3,7 +3,8 @@
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
 
 Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (<level-name>,
-<level-name>_nether, <level-name>_the_end); from 26.1 all of them are inside <level-name>.
+<level-name>_nether, <level-name>_the_end); from 26.1 Paper has all of them inside
+<level-name>, while Spigot keeps the three folders, each laid out as Minecraft's own.
 The plugin takes every folder from the server, backs them up as one snapshot and restores
 them together; a custom level-name makes sure no folder name is assumed.
 """
@@ -37,21 +38,20 @@ def set_blocks(server, block):
 
 
 def nether(world_folder):
-    if (world_folder / 'dimensions').is_dir():
-        return dimension(world_folder, 'the_nether')
-    return world_folder.parent / f'{world_folder.name}_nether' / 'DIM-1'
+    own = world_folder.parent / f'{world_folder.name}_nether'
+    return dimension(own if own.is_dir() else world_folder, 'the_nether')
 
 
-def save_folders(mc_version):
-    if release(mc_version) >= (2601, 0):
+def save_folders(mc_version, loader='paper'):
+    if release(mc_version) >= (2601, 0) and loader != 'spigot':
         return [LEVEL]
     return [LEVEL, f'{LEVEL}_nether', f'{LEVEL}_the_end']
 
 
-def restored_world(restored, mc_version):
+def restored_world(restored, mc_version, loader='paper'):
     """A snapshot of one save folder restores to the output folder itself; several are
     restored into subfolders by name."""
-    return restored if len(save_folders(mc_version)) == 1 else restored / LEVEL
+    return restored if len(save_folders(mc_version, loader)) == 1 else restored / LEVEL
 
 
 def unforced_save(loader, mc_version):
@@ -65,8 +65,8 @@ def unforced_save(loader, mc_version):
 
 @pytest.mark.parametrize('loader,mc_version', [
     ('paper', '1.16.5'), ('paper', '1.17.1'), ('paper', '1.18.2'), ('paper', '1.19.4'), ('paper', '1.20.6'), ('paper', '1.21.1'),
-    ('paper', '26.3'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.16.5'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'),
-    ('spigot', '1.21.1')])
+    ('paper', '26.3'), ('paper', '26.4.1'), ('purpur', '26.4.1'), ('spigot', '1.16.5'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'),
+    ('spigot', '1.21.1'), ('spigot', '26.4.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
@@ -84,6 +84,9 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         server.command('save-all')
         set_blocks(server, 'minecraft:gold_block')
         server.command('time set 1234')
+        # A chunk far away, just generated and changed, that the server unloads as the backup starts.
+        for command in ('forceload add 4000 4000', 'setblock 4000 100 4000 minecraft:gold_block', 'forceload remove 4000 4000'):
+            server.command(f'execute in minecraft:overworld run {command}')
         # No save-all since: the plugin must save every world before copying it.
         mark = server.line_count()
         server.command('dragonbackup start')
@@ -102,11 +105,12 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         restored = tmp_path / 'restored'
         proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        world = restored_world(restored, mc_version)
+        world = restored_world(restored, mc_version, loader)
         if world != restored:
-            assert sorted(p.name for p in restored.iterdir()) == save_folders(mc_version)
+            assert sorted(p.name for p in restored.iterdir()) == save_folders(mc_version, loader)
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block'
         assert block_at(nether(world), X, Y, Z) == 'minecraft:gold_block'
+        assert block_at(world, 4000, 100, 4000) == 'minecraft:gold_block'
         assert 1234 <= day_time(world) < 1234 + 20 * 120
 
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
@@ -114,7 +118,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env / 'plugins' / 'DragonBackup' / 'dragonbackup.json').exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups', 'bluemap'):
+        for folder in (*save_folders(mc_version, loader), 'lobby', 'dragon_backups', 'bluemap'):
             assert not (env / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         # Change both dimensions, then restore snapshot 0 in game: the server stops and a
@@ -166,7 +170,7 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.21.1'), ('spigot', '26.4.1')])
 def test_world_and_environment_restore(tmp_path, loader, mc_version):
     """Restoring the world with its environment: every folder of the world (split ones
     before 26.1) is the restored one, the environment comes back, the plugin's settings and
@@ -201,7 +205,7 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:gold_block'
-    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
+    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version, loader)
     assert (root / 'lobby' / 'level.dat').read_bytes() == b'\x1f\x8b current'
     assert (root / 'plugins' / 'DragonBackup' / 'note.txt').read_text() == 'current\n'
 
@@ -255,7 +259,7 @@ def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_pa
         server.stop()
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '26.3'), ('spigot', '1.21.1')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '26.4.1'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the
     server exits, and leaves every world folder (split ones before 26.1) alone, and what the
@@ -291,7 +295,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups', 'bluemap'):
+        for folder in (*save_folders(mc_version, loader), 'lobby', 'dragon_backups', 'bluemap'):
             assert not (contents / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
@@ -315,7 +319,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
     assert (root / 'bluemap' / 'tile.txt').read_text() == 'v2\n', 'what the rules leave out was not kept'
     assert block_at(server.world, X, Y, Z) == 'minecraft:diamond_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:diamond_block'
-    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
+    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version, loader)
     assert (root / 'lobby' / 'level.dat').exists(), 'a world the server did not load was lost'
     for store in (root / 'dragon_backups' / LEVEL, env_store):
         proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')

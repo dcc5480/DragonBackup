@@ -31,10 +31,9 @@ def dragonbackup_cli(*args):
 
 def dimension_folder(server, loader, name):
     world = server.world
-    if name == 'overworld' or (world / 'dimensions').is_dir():
-        return dimension(world, name)
-    if loader == 'paper':  # Bukkit before 26.1: <level>_nether/DIM-1
-        return world.parent / f'{world.name}_nether' / 'DIM-1'
+    if loader == 'spigot' or loader == 'paper' and not (world / 'dimensions').is_dir():  # Paper from 26.1: one folder
+        suffix = {'overworld': '', 'the_nether': '_nether', 'the_end': '_the_end'}[name]
+        return dimension(world.parent / f'{world.name}{suffix}', name)
     return dimension(world, name)
 
 
@@ -67,6 +66,7 @@ def confirm_when_checked(server, timeout=300):
     ('fabric', '26.4.1', 'the_nether'),
     ('paper', '1.21.1', 'the_nether'),
     ('paper', '26.4.1', 'overworld'),
+    ('spigot', '26.4.1', 'the_nether'),
     ('neoforge', '1.21.1', 'the_nether'),
     ('forge', '1.20.1', 'overworld'),
 ])

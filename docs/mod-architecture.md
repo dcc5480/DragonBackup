@@ -273,9 +273,15 @@ the disk flush").
 | Fabric 1.17.0 | `save-v117`: the chunks' full save, then the entity loads its flush cannot finish completed by hand (a 1.17.0 bug) | the writes | yes (1.17.0's only wait forces) |
 | Fabric 1.17.1+, Forge 1.17+, NeoForge | full save; a mixin turns `IOWorker.synchronize(true)` into `synchronize(false)`, waited for off the thread (`unforced-v117`) | queued chunks only | left out |
 | Spigot 1.16-1.17 | `save-all flush`; open region files' channels wrapped to skip `force()` and write without `DSYNC` (`UnforcedRegionFiles`) | the writes, not the disk | left out (files first opened by the save excepted) |
-| Spigot 1.18+ | save cooldowns cleared, `save-all`, each `IOWorker`'s `synchronize(false)` waited for off the thread (`VanillaStorage`) | queued chunks only | not asked |
+| Spigot 1.18+ | chunks being worked on waited for and unloading ones saved (`VanillaStorage.settle`), save cooldowns cleared, `save-all`, each `IOWorker`'s `synchronize(false)` waited for off the thread (`VanillaStorage`) | queued chunks only | not asked |
 | Paper 1.16.5-1.19.3 | `save-all flush` | the writes | no, unless Paper's `flush-regions-on-save` |
 | Paper 1.19.4+, Purpur | `save-all`, Paper's storage thread waited for off the thread (`paperStorageWait`) | queued chunks only | not asked |
+
+Without `flush`, the game's save skips two kinds of changed chunks: those it is still working on
+(in recent versions, every chunk near one being generated, as when a player explores) and those it is
+unloading. A full save waits for both, running the game's own tasks meanwhile. On Spigot 1.18+
+`VanillaStorage.settle` does the same before `save-all`, with everything found by type; if a part
+is not found, or the wait takes more than 60 s, the save is `save-all flush`.
 
 Dedicated servers open region files for synchronous writes (`sync-chunk-writes`, on by
 default), so where the server thread waits for the writes, each write already waits for
@@ -316,8 +322,9 @@ container can be moved with `--world-container`).
 
 Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (`<level-name>`,
 `<level-name>_nether`, `<level-name>_the_end`), and plugins such as Multiverse add more.
-From 26.1 every dimension is inside its save folder (`<save>/dimensions/minecraft/<name>`),
-and Bukkit reports that dimension folder as the world's folder. The Bukkit adapter takes
+From 26.1 every dimension is in `<save>/dimensions/minecraft/<name>`, and Bukkit reports that
+dimension folder as the world's folder. Paper has all of them in one save folder; Spigot still
+gives each its own (`<level-name>_nether/dimensions/minecraft/the_nether`). The Bukkit adapter takes
 each world from `Bukkit.getWorlds()` and uses the save folder holding it (the nearest
 folder with a `level.dat`): the first world's is `worldRoot`, every other distinct one is
 an `additionalWorldRoots` entry. When there is more than one, the mod:
@@ -348,10 +355,15 @@ From 26.4 the game stops while starting if a command's requirement is a plain pr
 now also asks for the requirement without a command source, for the commands it offers a
 player and while it reads data pack functions. `PermissionCompat.requirement` wraps
 `DragonBackupCommands.canUse` in what each loader accepts (`permission-v264-fabric`,
-`-neoforge` and `-forge`). Forge's kind is told only the permissions of whoever is asking,
-not who it is, and NeoForge's own is missing from its builds for 26.4 itself. There
-`OpLevelRequirement` offers `/dragonbackup` by op level, and to everyone once
-`dragonbackup-ops.json` gives anyone a level (`DragonBackupPermissions.offered`). On every loader `execute` checks the level again. The
+`-neoforge` and `-forge`). Forge has only the game's own kind, which is told the permissions of whoever is asking,
+not who it is, and NeoForge's own kind is missing from its builds for 26.4 itself. There
+`OpLevelRequirement` is that kind, and a mixin (`PermissionProviderCheckMixin`) has it asked about
+the player first, where the game knows them: when it lists the commands to offer a player. Where it
+does not know them (when it parses a command someone ran), and if the mixin cannot be applied or
+its code fails, `/dragonbackup` goes by op level, and is open to everyone once
+`dragonbackup-ops.json` gives anyone a level (`DragonBackupPermissions.offered`). On every loader
+`execute` checks the level again, so nobody can use the command without a level either way. If Forge
+adds a kind that says who is asking, use it, and keep this for its earlier builds. The
 command's argument and its completions must also be the game's own kinds from 26.4
 (`ArgumentCompat`), not Brigadier's.
 

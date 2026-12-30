@@ -207,7 +207,7 @@ final class BukkitServerPlatform implements ServerPlatform {
                 throw new IllegalStateException("The server did not run save-all");
             }
             UnforcedSave.defer(() -> CompletableFuture.runAsync(storageWait));
-        } else if (vanilla != null) {
+        } else if (vanilla != null && vanilla.settle()) {
             // Minecraft's own chunk storage (Spigot, older Paper): see VanillaStorage.
             vanilla.clearSaveCooldowns();
             if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all")) {
