@@ -42,6 +42,13 @@ def ms(path):
     return path.stat().st_mtime_ns // 1_000_000
 
 
+def epoch(utc):
+    """A manifest's time in seconds. Java leaves out a fraction's last zeros (46.79Z), which
+    Python 3.10's fromisoformat does not read."""
+    seconds, _, fraction = utc.rstrip('Z').partition('.')
+    return datetime.fromisoformat(seconds + '+00:00').timestamp() + float(f'0.{fraction or 0}')
+
+
 def whole_seconds():
     """Java 8 on macOS reads file times to the second (later versions and other systems, to
     the millisecond or finer); older Minecraft runs on it."""
@@ -283,7 +290,7 @@ def test_files_modified_just_before_a_backup_are_read_again(tmp_path):
     (source / 'recent.txt').write_text('recent')
     backup(store, source)
     # Modified a second before that backup read them (within the margin): read again.
-    read_at = datetime.fromisoformat(manifest(store, 0)['read_at'].replace('Z', '+00:00')).timestamp()  # Python 3.10
+    read_at = epoch(manifest(store, 0)['read_at'])
     for p in source.iterdir():
         os.utime(p, (read_at - 1, read_at - 1))
     backup(store, source)
