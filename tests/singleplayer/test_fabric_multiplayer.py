@@ -2,10 +2,13 @@
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_fabric_multiplayer.py -v -s
 """
+import json
 import time
+import uuid
 
 import pytest
 
+from harness import fetch
 from harness.client import TestClient, built_autopilot_jar
 from harness.server import (TestServer, built_fabric_mod_jar, built_forge_modern_mod_jar, built_neoforge_mod_jar,
                             fabric_api_jar_for, held_lock)
@@ -47,14 +50,23 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, loader, mc_version):
             allowed = chat_lines(client, mark)
             assert any('backup' in l.lower() for l in allowed), allowed
 
-            # A level of their own, without being an operator.
+            # Someone else given a level: the client is still not offered the command.
+            someone = {'uuid': str(uuid.uuid4()), 'name': 'SomeoneElse', 'level': 0}
+            (server.root / 'config' / 'dragonbackup' / 'dragonbackup-ops.json').write_text(json.dumps([someone]))
             server.command(f'deop {client.username}')
+            time.sleep(3)
+            if fetch.release(mc_version) >= (2600, 0):  # the autopilot can tell since 26.x
+                assert client.request('offered', 'dragonbackup').endswith('false')
+
+            # A level of their own, without being an operator.
             server.command(f'dragonbackup op {client.username} 0')
             time.sleep(3)
             mark = client.command('dragonbackup status')
             time.sleep(3)
             allowed = chat_lines(client, mark)
             assert any('permission level: 0' in l for l in allowed), allowed
+            if fetch.release(mc_version) >= (2600, 0):
+                assert client.request('offered', 'dragonbackup').endswith('true')
         finally:
             client.quit()
 

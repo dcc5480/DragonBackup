@@ -22,12 +22,12 @@ public final class PermissionCompat {
     }
 
     /** The command's requirement. Without a player to ask about, it passes: the command checks again when it runs.
-     * NeoForge's builds for 26.4 itself do not have their own kind yet: there it goes by op levels alone. */
+     * NeoForge's builds for 26.4 itself do not have their own kind yet: there it is as on Forge (OpLevelRequirement). */
     public static Predicate<CommandSourceStack> requirement(Predicate<CommandSourceStack> canUse, Predicate<IntPredicate> offered) {
         try {
             return ByPlayer.requirement(canUse);
         } catch (NoClassDefFoundError e) {
-            return OpLevelRequirement.of(offered);
+            return OpLevelRequirement.of(canUse, offered);
         }
     }
 

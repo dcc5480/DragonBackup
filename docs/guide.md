@@ -88,9 +88,7 @@ The op levels are the setting `minecraftOpLevels` ([settings](settings.md#who-ca
   after a moment (`list`, `info`, `note`, restore checks) first replies that it is working;
   its answer does not reach RCON, so use the console or the
   [command line](command-line.md) for these. Players who may not use Dragon Backup are not
-  offered `/dragonbackup` while typing. On Forge for Minecraft 26.4 and later (and NeoForge for
-  26.4 itself), once you give any player a level with `/dragonbackup op`, everyone is offered it;
-  those without a level are still refused when they run it.
+  offered `/dragonbackup` while typing.
 - **Singleplayer:** you can use everything, without cheats. Players who join a world you
   open to LAN get level 0 (status and backup messages) if you open it with cheats allowed,
   and none without (setting `lanGuestLevel`). `/dragonbackup op` gives one player another

@@ -15,7 +15,7 @@ Backs up worlds and the game folder while you play, storing only what changed, a
 # The save before a backup without the disk flush (mojang-compat/unforced-v117).
 [[mixins]]
 config = "dragonbackup-unforced.mixins.json"
-
+${permission_mixin}
 [[dependencies.dragonbackup]]
 modId = "neoforge"
 type = "required"

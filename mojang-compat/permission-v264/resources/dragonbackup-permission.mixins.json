@@ -1,0 +1,8 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "io.github.dcc5480.dragonbackup.mixin.permission",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": ["PermissionProviderCheckMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

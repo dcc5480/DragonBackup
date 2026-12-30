@@ -67,6 +67,9 @@ public final class Autopilot {
                 case "command":
                     client.player.connection.sendCommand(argument.startsWith("/") ? argument.substring(1) : argument);
                     break;
+                case "offered":  // whether the server offers a command while typing
+                    log("ack " + id + " ok offered " + (offeredCommands(client.player.connection).getRoot().getChild(argument) != null));
+                    return;
                 case "leave_world":
                     SingleplayerCompat.leaveToTitle(client);
                     break;
@@ -113,6 +116,23 @@ public final class Autopilot {
         } catch (Throwable t) {
             log("ack " + id + " error " + t);
         }
+    }
+
+    /** The commands the server offers: kept by the connection, inside a box of the game's own from 26.4. */
+    private static com.mojang.brigadier.CommandDispatcher<?> offeredCommands(Object holder) throws IllegalAccessException {
+        for (Class<?> type = holder.getClass(); type != null; type = type.getSuperclass()) {
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                boolean box = field.getType().getSimpleName().equals("SuggestionBox") && field.getType() != type;
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                    || !box && field.getType() != com.mojang.brigadier.CommandDispatcher.class) {
+                    continue;
+                }
+                field.setAccessible(true);
+                Object value = field.get(holder);
+                return box ? offeredCommands(value) : (com.mojang.brigadier.CommandDispatcher<?>) value;
+            }
+        }
+        throw new IllegalStateException("no commands in " + holder.getClass().getName());
     }
 
     /** Presses the screen's active button labelled {@code label} (as Enter would); false if it has none. */

@@ -38,6 +38,11 @@ java {
 
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
 sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
+// 26.4+: a mixin has the command's requirement asked about the player on NeoForge's first builds (permission-v264).
+def permissionMixin = release >= 2604
+if (permissionMixin) {
+    sourceSets.main.resources.srcDir '../mojang-compat/permission-v264/resources'
+}
 // Tick events: one event with a phase before NeoForge 20.5, one event per phase since.
 sourceSets.main.java.srcDir(release >= 2005 ? 'src/ticks-v205/java' : 'src/ticks-v202/java')
 // NeoForge 20.3-20.4's earliest builds warn about a mod jar without pack.mcmeta (later builds
@@ -80,7 +85,8 @@ processResources {
     from(coreCliJar) {
         into 'dragonbackup'
     }
-    def props = [version: project.mod_version, minecraft_range: mcRange, loader_min: loaderMin]
+    def props = [version: project.mod_version, minecraft_range: mcRange, loader_min: loaderMin,
+                 permission_mixin: permissionMixin ? '[[mixins]]\nconfig = "dragonbackup-permission.mixins.json"\n' : '']
     inputs.properties props
     filesMatching('META-INF/neoforge.mods.toml') {
         expand props
