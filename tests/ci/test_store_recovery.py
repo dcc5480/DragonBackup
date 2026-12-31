@@ -37,7 +37,7 @@ def backed_up(tmp_path, steps=2):
     (world / 'region').mkdir(parents=True)
     for step in range(steps):
         write_world(world, step)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     return store
 
@@ -140,7 +140,7 @@ def test_a_damaged_page_of_chunks_loses_only_its_rows(tmp_path):
     # Backups go on in the rebuilt store.
     world = tmp_path / 'world'
     write_world(world, 2)
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert restored(store, tmp_path, 2) == bytes_tree(world)
 

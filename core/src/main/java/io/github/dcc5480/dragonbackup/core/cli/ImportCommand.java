@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.util.Json;
@@ -35,7 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * {@code import SOURCE... [--environments ENV...]}: turns existing world copies
+ * {@code import SOURCE... [--game-folders SRC...]}: turns existing world copies
  * (directories, archives, or URLs of archives) and the game folders around them into
  * snapshots, oldest first. Each snapshot is validated against its source before the next
  * one starts, and the import stops at the first failure. Sources given as files or
@@ -61,7 +62,7 @@ final class ImportCommand {
     /** The last snapshot of a whole world, for ChangedFilesOnly.byContent: its number and manifest. */
     private int wholeVersion = -1;
     private Map<String, Object> whole;
-    /** The environment store (opened with the first environment), its path and name. */
+    /** The game folder store (opened with the first game folder), its path and name. */
     private BackupStore envStore;
     private Path envStorePath;
     private String envName;
@@ -92,7 +93,7 @@ final class ImportCommand {
         }
     }
 
-    /** A world source, an environment source, or both (the environment linked to the world). */
+    /** A world source, a game folder source, or both (the game folder linked to the world). */
     private static final class Item {
         final Source world;
         final Source env;
@@ -218,8 +219,8 @@ final class ImportCommand {
     int run(Main.ArgsView a, Path storePath) throws IOException {
         List<String> worldTexts = withGaps(a.positional());
         worldTexts.addAll(fileLines(a.all("--sources-file")));
-        List<String> envTexts = withGaps(a.all("--environments"));
-        envTexts.addAll(fileLines(a.all("--environment-sources-file")));
+        List<String> envTexts = withGaps(a.all("--game-folders"));
+        envTexts.addAll(fileLines(a.all("--game-folder-sources-file")));
         List<Source> worlds = sources(worldTexts);
         List<Source> envs = sources(envTexts);
         List<Item> items = new ArrayList<>();
@@ -230,21 +231,21 @@ final class ImportCommand {
                 items.add(new Item(w, e));
             }
         }
-        for (Source e : sources(withGaps(a.all("--environment")))) {
+        for (Source e : sources(withGaps(a.all("--game-folder")))) {
             if (e != null) {
                 items.add(new Item(null, e));
             }
         }
         this.items = items;
         if (items.isEmpty()) {
-            throw new Main.UsageException("import needs sources (folders, archives or URLs), --sources-file or --environments");
+            throw new Main.UsageException("import needs sources (folders, archives or URLs), --sources-file or --game-folders");
         }
         for (Item it : items) {
             if (it.world != null && it.env != null && !it.world.isUrl() && !it.env.isUrl()) {
                 Path w = Paths.get(it.world.key).toRealPath();
                 if (ImportSources.levelDat(w) != null && Paths.get(it.env.key).toRealPath().startsWith(w)) {
-                    throw new Main.UsageException("the environment " + it.env.text + " is the world folder " + it.world.text
-                            + " or inside it; an environment is the folder around a world, such as a server folder");
+                    throw new Main.UsageException("the game folder " + it.env.text + " is the world folder " + it.world.text
+                            + " or inside it; a game folder is the folder around a world, such as a server folder");
                 }
             }
         }
@@ -368,20 +369,20 @@ final class ImportCommand {
             for (Item it : items) {
                 anyEnv |= it.env != null;
             }
-            if (anyEnv && a.one("--environment-store") == null && linkedEnvStore != null && Files.isDirectory(Paths.get(linkedEnvStore))) {
-                openEnvStore(Paths.get(linkedEnvStore), a.one("--environment-name") != null ? a.one("--environment-name")
+            if (anyEnv && a.one("--game-folder-store") == null && linkedEnvStore != null && Files.isDirectory(Paths.get(linkedEnvStore))) {
+                openEnvStore(Paths.get(linkedEnvStore), a.one("--game-folder-name") != null ? a.one("--game-folder-name")
                         : Paths.get(linkedEnvStore).getFileName().toString(), store);
-            } else if (anyEnv && a.one("--environment-store") != null) {
-                Path p = Paths.get(a.one("--environment-store")).toAbsolutePath().normalize();
-                openEnvStore(p, a.one("--environment-name") != null ? a.one("--environment-name") : p.getFileName().toString(), store);
+            } else if (anyEnv && a.one("--game-folder-store") != null) {
+                Path p = Paths.get(a.one("--game-folder-store")).toAbsolutePath().normalize();
+                openEnvStore(p, a.one("--game-folder-name") != null ? a.one("--game-folder-name") : p.getFileName().toString(), store);
             } else if (anyEnv) {  // the default store of an earlier run, if its name is known before extracting
-                String name = a.one("--environment-name");
+                String name = a.one("--game-folder-name");
                 for (Item it : items) {
                     if (name == null && it.env != null && !it.env.isUrl() && Files.isDirectory(Paths.get(it.env.key))) {
                         name = Paths.get(it.env.key).getFileName().toString();
                     }
                 }
-                Path p = name == null ? null : store.getParent().resolve("_environments").resolve(Main.sanitizeStoreName(name));
+                Path p = name == null ? null : PrivateData.gameFolders(store.getParent()).resolve(Main.sanitizeStoreName(name));
                 if (p != null && Files.isDirectory(p)) {
                     openEnvStore(p, name, store);
                 }
@@ -465,14 +466,14 @@ final class ImportCommand {
                         continue;
                     }
                     if (envDir != null && world != null && (envDir.equals(world) || envDir.startsWith(world))) {
-                        throw new Main.UsageException(prefix + ": the environment " + it.env.text + " is the world folder or inside it");
+                        throw new Main.UsageException(prefix + ": the game folder " + it.env.text + " is the world folder or inside it");
                     }
 
                     long savedAt = world != null ? ImportSources.savedAt(world) : SourceTimes.read(envDir.toString(), false, null, false).newestFile;
                     Env env = envDir == null ? null : environment(a, it, prefix, world, envDir, store, temp, savedAt, restoreCheck);
                     if (world == null) {
                         imported++;
-                        say(String.format("%s  environment  saved %s  %s%s%s  backup %.1f s  %s  validate %.1f s%s  OK", prefix,
+                        say(String.format("%s  game folder  saved %s  %s%s%s  backup %.1f s  %s  validate %.1f s%s  OK", prefix,
                                 SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)), Main.human(size(envDir)),
                                 it.env.isUrl() ? String.format("  download %.1f s", fetchSeconds) : "",
                                 cleanup.isEmpty() ? "" : String.format("  extract %.1f s", extractSeconds),
@@ -612,7 +613,7 @@ final class ImportCommand {
                     }
                     Main.updateMetadata(backupStore, s.version, mark);
                     if (env != null) {
-                        // The world's too: it may have been imported before its environment was given.
+                        // The world's too: it may have been imported before its game folder was given.
                         Map<String, Object> links = new LinkedHashMap<>();
                         links.put("linked_environment_snapshot_version", (long) env.version);
                         links.put("linked_environment_store", envStorePath.toString());
@@ -636,7 +637,7 @@ final class ImportCommand {
                             cleanup.isEmpty() ? "" : String.format("  extract %.1f s", extractSeconds),
                             backupSeconds, unchanged ? "unchanged" : "+" + Main.human(added), validateSeconds,
                             restoreCheck ? String.format("  restore check %.1f s", restoreSeconds) : "")
-                            + (env == null ? "" : String.format("  environment %s", env.unchanged ? "unchanged" : "+" + Main.human(env.added))));
+                            + (env == null ? "" : String.format("  game folder %s", env.unchanged ? "unchanged" : "+" + Main.human(env.added))));
                     Map<String, Object> rec = new LinkedHashMap<>();
                     rec.put("snapshot", (long) s.version);
                     rec.put("minecraft_version", manifest.get("minecraft_version"));
@@ -670,7 +671,7 @@ final class ImportCommand {
             long t4 = System.nanoTime();
             List<String> problems = verifyAll(backupStore, "snapshot ");
             if (envStore != null) {
-                problems.addAll(verifyAll(envStore, "environment snapshot "));
+                problems.addAll(verifyAll(envStore, "game folder snapshot "));
             }
             if (!problems.isEmpty()) {
                 throw failure("verify all --deep", "the store does not verify", problems, null, temp);
@@ -701,7 +702,7 @@ final class ImportCommand {
     }
 
     /**
-     * The environment folder of an environment source: a folder as given (when the world
+     * The folder of a game folder source: a folder as given (when the world
      * comes from the same folder, the world inside it is left out); for an archive, its
      * single top-level folder if it has one, else everything extracted.
      */
@@ -721,8 +722,8 @@ final class ImportCommand {
      * imported (rest, null if nothing), and adds a report line for it.
      */
     private void skip(Path report, String prefix, Source s, boolean world, String problem, Item rest) throws IOException {
-        warn(prefix + ": skipped the " + (world ? "world" : "environment") + ", which cannot be read: " + problem
-                + (rest == null ? "" : world ? "; its environment is imported on its own" : "; its world is imported without it"), null);
+        warn(prefix + ": skipped the " + (world ? "world" : "game folder") + ", which cannot be read: " + problem
+                + (rest == null ? "" : world ? "; its game folder is imported on its own" : "; its world is imported without it"), null);
         if (report == null) {
             return;
         }
@@ -765,10 +766,10 @@ final class ImportCommand {
         }
     }
 
-    /** Opens the environment store and marks the environment sources it already holds (resuming). */
+    /** Opens the game folder store and marks the game folder sources it already holds (resuming). */
     private void openEnvStore(Path path, String name, Path store) throws IOException {
         if (path.equals(store)) {
-            throw new Main.UsageException("the environment store must be separate from the world store");
+            throw new Main.UsageException("the game folder store must be separate from the world store");
         }
         envStorePath = path;
         envName = name;
@@ -776,7 +777,7 @@ final class ImportCommand {
         findEnvironments(items);
     }
 
-    /** Marks environment sources the environment store already holds (resuming). */
+    /** Marks game folder sources the game folder store already holds (resuming). */
     private void findEnvironments(List<Item> items) throws IOException {
         for (int v : envStore.snapshotVersions()) {
             Object meta = Manifests.loadMain(envStore, v).get("metadata");
@@ -813,7 +814,7 @@ final class ImportCommand {
         return problems;
     }
 
-    /** One source's environment snapshot. */
+    /** One source's game folder snapshot. */
     private static final class Env {
         int version;
         long added;
@@ -825,7 +826,7 @@ final class ImportCommand {
     }
 
     /**
-     * The environment snapshot of an item (found again when resuming, else created; linked
+     * The game folder snapshot of an item (found again when resuming, else created; linked
      * to the item's world when it has one), validated against envDir and, with
      * --restore-check, restored in memory and compared.
      */
@@ -833,18 +834,18 @@ final class ImportCommand {
                             long savedAt, boolean restoreCheck) throws IOException {
         Source s = it.env;
         if (envStore == null) {
-            String name = a.one("--environment-name") != null ? a.one("--environment-name")
+            String name = a.one("--game-folder-name") != null ? a.one("--game-folder-name")
                     : temp.equals(envDir.getParent()) ? s.label  // an archive with several top-level entries
                     : envDir.getFileName().toString();
-            openEnvStore(store.getParent().resolve("_environments").resolve(Main.sanitizeStoreName(name)), name, store);
+            openEnvStore(PrivateData.gameFolders(store.getParent()).resolve(Main.sanitizeStoreName(name)), name, store);
         }
         List<Path> excludes = new ArrayList<>(java.util.Arrays.asList(store, temp, envStorePath));
         if (world != null) {
             excludes.add(world);
         }
         ScanPolicy policy = ScanPolicy.build(envDir, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, envStorePath,
-                a.all("--environment-exclude"), a.all("--environment-include"), a.all("--environment-private"),
-                a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
+                a.all("--game-folder-exclude"), a.all("--game-folder-include"), a.all("--game-folder-private"),
+                a.one("--game-folder-policy-file") == null ? null : Paths.get(a.one("--game-folder-policy-file")), excludes);
         Env env = new Env();
         for (String p : ImportSources.ignored(envDir, policy.compile(envDir))) {
             if (!excludes.contains(envDir.resolve(p).normalize())) {
@@ -852,7 +853,7 @@ final class ImportCommand {
             }
         }
         if (!env.ignored.isEmpty()) {
-            warn(prefix + ": environment: " + env.ignored.size() + " path(s) left out by the ignore rules: " + preview(env.ignored), env.ignored);
+            warn(prefix + ": game folder: " + env.ignored.size() + " path(s) left out by the ignore rules: " + preview(env.ignored), env.ignored);
         }
         long t0 = System.nanoTime();
         SnapshotCreator backup = null;
@@ -877,15 +878,15 @@ final class ImportCommand {
             }
             meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
             opt.metadata = meta;
-            partial(s, envDir, world, opt, meta, prefix + ": environment");
+            partial(s, envDir, world, opt, meta, prefix + ": game folder");
             SnapshotCreator creator = new SnapshotCreator(envStore, opt);
             backup = creator;
             s.version = creator.create(envDir);
             writePartialList(envStore, s.version);
             env.unchanged = creator.unchanged;
             for (String warning : creator.warnings) {
-                warnings.add(prefix + ": environment: " + warning);
-                err.println("Warning: " + prefix + ": environment: " + warning);
+                warnings.add(prefix + ": game folder: " + warning);
+                err.println("Warning: " + prefix + ": game folder: " + warning);
             }
         }
         int version = s.version;
@@ -903,7 +904,7 @@ final class ImportCommand {
             List<String> errors = new ArrayList<>(r.regionErrors);
             errors.addAll(r.chunkErrors);
             errors.addAll(r.fileErrors);
-            throw failure(prefix, "environment snapshot " + version + " does not match its source", errors, it, temp);
+            throw failure(prefix, "game folder snapshot " + version + " does not match its source", errors, it, temp);
         }
         Map<String, Object> mark = new LinkedHashMap<>();
         mark.put("import_validated", Boolean.TRUE);
@@ -913,7 +914,7 @@ final class ImportCommand {
                     envDir, policy, 20);
             env.restoreSeconds = seconds(t2);
             if (!problems.isEmpty()) {
-                throw failure(prefix, "environment snapshot " + version + " does not restore exactly", problems, it, temp);
+                throw failure(prefix, "game folder snapshot " + version + " does not restore exactly", problems, it, temp);
             }
             mark.put("import_restore_checked", Boolean.TRUE);
         }
@@ -936,7 +937,7 @@ final class ImportCommand {
     }
 
     /**
-     * Orders items by save time: a world's LastPlayed, or an environment's newest file time.
+     * Orders items by save time: a world's LastPlayed, or a game folder's newest file time.
      * Worlds saved at the same time are ordered by their newest chunk save time, then by
      * their newest file time, then as given; tieBreak records which decided. Sources that
      * cannot be read are added to unreadable and taken out of their items (an item with
@@ -1091,7 +1092,7 @@ final class ImportCommand {
     }
 
     /**
-     * A snapshot of root (a world, or an environment leaving out world) whose source zip was
+     * A snapshot of root (a world, or a game folder leaving out world) whose source zip was
      * cut off (ImportSources.Partial; --no-partial: never): marks it partial
      * (Manifests.PARTIAL_KEY, and its name says so), so what the zip lost is listed as in the
      * snapshot before; moves what was read of the member cut, unless a region file (whose whole

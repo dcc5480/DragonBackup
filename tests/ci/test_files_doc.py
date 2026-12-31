@@ -36,7 +36,7 @@ def test_a_game_folder_is_checked_against_the_page(tmp_path):
           store + 'store.db', store + 'write.lock', store + 'snapshots/2026-01-01T00-00-00Z_0.json',
           store + 'snapshots/payloads/2026-01-01T00-00-00Z_0.payload.json.gz', store + 'private/copy-index.json',
           store + 'private/store/store.db', store + 'private/logs/notify/dragonbackup_progress_1.json',
-          store + 'private/logs/notify/other.json', store + 'stray.txt', 'dragon_backups/_environments/server/store.db',
+          store + 'private/logs/notify/other.json', store + 'stray.txt', 'dragon_backups/_gamefolders/server/store.db',
           'dragon_backups/.temp-copies/restore-sessions/dragonbackup_restore_1/survival/level.dat',
           'dragon_backups/.temp-copies/restore-sessions/dragonbackup_restore_1/other/level.dat',
           'dragon_backups/.temp-copies/dragonbackup_1_2/carried.json', 'dragon_backups/other/store.db',
@@ -56,16 +56,16 @@ def test_a_game_folder_is_checked_against_the_page(tmp_path):
 def test_a_store_outside_the_game_folder_is_checked_against_the_page(tmp_path):
     game, outside = tmp_path / 'server', tmp_path / 'elsewhere' / 'server'
     write(game, 'config/dragonbackup/dragonbackup.json', 'survival/level.dat')
-    write(outside, 'survival/store.db', '_environments/server/store.db', '_environments/server/private/logs/x.txt',
+    write(outside, 'survival/store.db', '_gamefolders/server/store.db', '_gamefolders/server/private/logs/x.txt',
           'dragonbackup-game-folder.txt', 'orphaned-data.json')
     missing = files_doc.undocumented(game, 'server', worlds=[game / 'survival'], backup_root=outside)
-    assert missing == ['_environments/server/private/logs/x.txt']
+    assert missing == ['_gamefolders/server/private/logs/x.txt']
 
 
 def test_mirrors_outside_the_game_folder_are_checked_against_the_page(tmp_path):
     game, mirror = tmp_path / 'game', tmp_path / 'mirrors' / 'game'
     write(game, 'saves/World/level.dat')
-    write(mirror, 'World/store.db', 'World/private/store/store.db', '_environments/game/snapshots/payloads/',
+    write(mirror, 'World/store.db', 'World/private/store/store.db', '_gamefolders/game/snapshots/payloads/',
           'dragonbackup-game-folder.txt', 'World/.temp-copies/x')
     missing = files_doc.undocumented(game, 'singleplayer', worlds=[game / 'saves' / 'World'], mirror_root=mirror)
     assert missing == ['World/.temp-copies/', 'World/.temp-copies/x']

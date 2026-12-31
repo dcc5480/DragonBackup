@@ -11,7 +11,7 @@ Usage: PROG [--store FOLDER] [-q] [--threads N] [--priority P] COMMAND [ARGUMENT
 
 A store is the folder holding one world's backups (store.db and snapshots/). The mods
 and the plugin keep one per world in dragon_backups/<world>, and each world's
-environment backups (mods, configs, server files) in dragon_backups/_environments/<name>.
+game folder backups (mods, configs, server files) in dragon_backups/_gamefolders/<name>.
 
 Look at a store:
   list             List the snapshots in a store
@@ -68,7 +68,7 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld list
   PROG --store dragon_backups/MyWorld list --snapshots 100-120
-  PROG --store dragon_backups/_environments/server list
+  PROG --store dragon_backups/_gamefolders/server list
 
 @@ find
 Usage: PROG --store STORE find TEXT_OR_UUID [--ignore-case] [--regex] [--json]
@@ -92,8 +92,8 @@ Options:
 
 Examples:
   PROG --store dragon_backups/MyWorld find 0f3b9c2e-1111-2222-3333-444455556666
-  PROG --store dragon_backups/_environments/server find --ignore-case password
-  PROG --store dragon_backups/_environments/server find --regex '/(home|Users)/[^/]+/'
+  PROG --store dragon_backups/_gamefolders/server find --ignore-case password
+  PROG --store dragon_backups/_gamefolders/server find --regex '/(home|Users)/[^/]+/'
 
 @@ remove
 Usage: PROG --store STORE remove --path PATTERN [--path PATTERN ...]
@@ -148,7 +148,7 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld remove --path 'playerdata/0f3b9c2e-*.dat'
   PROG --store dragon_backups/MyWorld remove --path DIM-1/ --snapshots 0-20 --dry-run
-  PROG --store dragon_backups/_environments/server remove --path config/secrets.toml
+  PROG --store dragon_backups/_gamefolders/server remove --path config/secrets.toml
 
 @@ move-private
 Usage: PROG --store STORE move-private --path PATTERN [--path PATTERN ...] [--leave-copies]
@@ -208,7 +208,7 @@ Options:
   --json           Print the result as JSON
 
 Examples:
-  PROG --store dragon_backups/_environments/server move-private --path config/chatbridge.toml
+  PROG --store dragon_backups/_gamefolders/server move-private --path config/chatbridge.toml
   PROG --store dragon_backups/MyWorld move-private --path 'data/somemod_players/' --dry-run
   PROG --store dragon_backups/MyWorld move-main --path 'stats/'
 
@@ -249,7 +249,7 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld apply-private-rules --last-backup-rules --dry-run
   PROG --store dragon_backups/MyWorld apply-private-rules --last-backup-rules --private 'data/somemod/'
-  PROG --store dragon_backups/_environments/server apply-private-rules --rules config/dragonbackup/rules/environment-backup.txt
+  PROG --store dragon_backups/_gamefolders/server apply-private-rules --rules config/dragonbackup/rules/gamefolder-backup.txt
 
 @@ rewrite
 Usage: PROG --store STORE rewrite OLD (NEW | --random) [--regex] [--ignore-case]
@@ -285,8 +285,8 @@ Options:
 
 Examples:
   PROG --store dragon_backups/MyWorld rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
-  PROG --store dragon_backups/_environments/server rewrite Alex --random --ignore-case
-  PROG --store dragon_backups/_environments/server rewrite --regex '(/home/)[^/]+/' '$1someone/'
+  PROG --store dragon_backups/_gamefolders/server rewrite Alex --random --ignore-case
+  PROG --store dragon_backups/_gamefolders/server rewrite --regex '(/home/)[^/]+/' '$1someone/'
 
 @@ delete
 Usage: PROG --store STORE delete SNAPSHOTS [--force] [--dry-run] [--no-compact] [--json]
@@ -297,11 +297,11 @@ stays as an empty placeholder and what was built on it is computed again, so eve
 remaining snapshot restores exactly. Deleted data is overwritten, and the store is then
 compacted if its disk has room. Snapshot numbers are not used again.
 
-Deleting an environment snapshot that a world snapshot links to is refused, deleting
+Deleting a game folder snapshot that a world snapshot links to is refused, deleting
 nothing, unless --force: delete the world snapshot first.
 
 Options:
-  --force          Delete environment snapshots that world snapshots link to
+  --force          Delete game folder snapshots that world snapshots link to
   --dry-run        Only show what would be deleted
   --no-compact     Do not rebuild the database afterwards (see remove)
   --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
@@ -336,16 +336,16 @@ Options:
   --json           Print what it did as JSON
 
 Examples:
-  PROG --store dragon_backups/_environments/server recompress-jars
-  PROG --store dragon_backups/_environments/server recompress-jars --seconds 60
-  PROG --store dragon_backups/_environments/server recompress-jars --undo
+  PROG --store dragon_backups/_gamefolders/server recompress-jars
+  PROG --store dragon_backups/_gamefolders/server recompress-jars --seconds 60
+  PROG --store dragon_backups/_gamefolders/server recompress-jars --undo
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT
 
 Prints everything recorded about one snapshot as JSON: when and from where it was made,
 the Minecraft and mod versions, statistics, the ignore rules used and the linked
-environment snapshot. SNAPSHOT is a snapshot number or "latest".
+game folder snapshot. SNAPSHOT is a snapshot number or "latest".
 
 Example:
   PROG --store dragon_backups/MyWorld info latest
@@ -429,13 +429,13 @@ world folder with OUTPUT. In-game restores (/dragonbackup restore) do this for y
 back up the current world first.
 
 Options:
-  --restore-environment    Also restore the linked environment snapshot
-  --confirm                Needed to restore an environment snapshot (with
-                           --restore-environment, or from an environment store): mods
+  --restore-game-folder    Also restore the linked game folder snapshot
+  --confirm                Needed to restore a game folder snapshot (with
+                           --restore-game-folder, or from a game folder store): mods
                            and scripts run when the game starts, so without it the
                            restore stops with a warning before writing anything
-  --environment-output DIR Where to restore it (default: a folder next to OUTPUT named
-                           after the environment)
+  --game-folder-output DIR Where to restore it (default: a folder next to OUTPUT named
+                           after the game folder)
   --outside-links MODE     Symbolic links that point outside OUTPUT: off (the default)
                            refuses the restore, naming them; ignore restores without
                            them; on makes them again too (only for your own backups: a
@@ -453,7 +453,7 @@ Options:
 
 Examples:
   PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld
-  PROG --store dragon_backups/MyWorld restore latest restored/MyWorld --restore-environment --confirm
+  PROG --store dragon_backups/MyWorld restore latest restored/MyWorld --restore-game-folder --confirm
 
 @@ restore-files
 Usage: PROG --store STORE restore-files SNAPSHOT OUTPUT --path PATTERN [--path PATTERN]...
@@ -472,8 +472,8 @@ everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot nu
   --keep-free SIZE As for restore: space to keep free on OUTPUT's disk besides what is
                    restored (default auto; 0: none)
 
-Use the world's store for world files, and the environment store
-(dragon_backups/_environments/<name>) for mods, configs and other game files.
+Use the world's store for world files, and the game folder store
+(dragon_backups/_gamefolders/<name>) for mods, configs and other game files.
 
 A partial snapshot (imported from a zip cut off before its end) keeps what was read of the
 file the zip was cut in as .dragonbackup-partial/<its path>, restored only by a pattern
@@ -481,7 +481,7 @@ that names that folder (--path /.dragonbackup-partial/), never in the file's pla
 
 Examples:
   PROG --store dragon_backups/MyWorld restore-files 12 out --path /level.dat
-  PROG --store dragon_backups/_environments/server restore-files latest out --path config/
+  PROG --store dragon_backups/_gamefolders/server restore-files latest out --path config/
 
 @@ restore-chunks
 Usage: PROG --store STORE restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [options]
@@ -517,28 +517,28 @@ Examples:
       --from -100,250 --to 40,400 --dimension the_nether --dry-run
 
 @@ backup
-Usage: PROG --store STORE backup WORLD (--environment DIR | --no-environment) [options]
+Usage: PROG --store STORE backup WORLD (--game-folder DIR | --no-game-folder) [options]
 
 Backs up the world folder WORLD as a new snapshot. Only chunks and files that changed
 since the store's previous snapshot are stored, mostly as small diffs. Back up a world
 that nothing is writing to: a closed world, a stopped server, or a copy. (The mods pause
 saving and copy the world before backing it up.)
 
-With --environment, the game folder around the world (mods, configs, scripts, server
-files) is backed up too, as a snapshot in a separate environment store, linked to the
+With --game-folder, the game folder around the world (mods, configs, scripts, server
+files) is backed up too, as a snapshot in a separate game folder store, linked to the
 world snapshot. Its default rules leave out world folders, backups and a launcher's cache.
 
 Options:
-  --environment DIR        Also back up this game folder (the one holding mods/, config/)
-  --no-environment         Back up only the world
-  --environment-store DIR  The environment store (default: _environments/<name> next to
+  --game-folder DIR        Also back up this game folder (the one holding mods/, config/)
+  --no-game-folder         Back up only the world
+  --game-folder-store DIR  The game folder store (default: _gamefolders/<name> next to
                            the world store)
-  --environment-name N     The environment's name (default: the folder's name)
+  --game-folder-name N     The game folder's name (default: the folder's name)
   -n, --name N             A name for the snapshot, shown by list
   --note TEXT              A note about the snapshot (see the note command)
   --from X,Z --to X,Z      Back up only the chunks between these corners (a chunk range
                            backup: the rest of the world is listed as the previous
-                           snapshot has it, and restores as such); no environment
+                           snapshot has it, and restores as such); no game folder
   --blocks                 --from and --to are block coordinates; every chunk the area
                            touches is backed up whole
   --dimension D            The dimension of --from and --to (as for restore-chunks)
@@ -549,9 +549,9 @@ Options:
                            without private/ restores without them
   --policy-file F          More rules from file F; the world's own rules,
                            WORLD/dragonbackup/rules/backup.txt, come after them
-  --environment-exclude P, --environment-include P, --environment-private P,
-  --environment-policy-file F
-                           The same for the environment (DIR/dragonbackup/rules/backup.txt)
+  --game-folder-exclude P, --game-folder-include P, --game-folder-private P,
+  --game-folder-policy-file F
+                           The same for the game folder (DIR/dragonbackup/rules/backup.txt)
   --disable-diffs          Store changed chunks and files whole instead of as diffs
   --diff-threshold F       Keep a diff only if it is smaller than F times the whole
                            chunk or file (default 0.5)
@@ -569,8 +569,8 @@ Options:
                            refused, and one that would leave less stops before it does,
                            making no snapshot
   --mirror DIR             After the backup, bring a mirror of the store up to date in
-                           DIR (DIR/<store folder name>; the environment store's in
-                           DIR/_environments/<name>), making it if missing: a second,
+                           DIR (DIR/<store folder name>; the game folder store's in
+                           DIR/_gamefolders/<name>), making it if missing: a second,
                            complete store, restorable as the store is. Only what the
                            backup added is copied, unless the store was edited since.
                            A mirror that fails is a warning; the backup still succeeds.
@@ -582,9 +582,9 @@ Rule order: when several rules match a path, the last one decides. In order: the
 options over the files). A leading "?" or ">" is refused in these options.
 
 Examples:
-  PROG --store backups/survival backup /srv/survival/world --environment /srv/survival
-  PROG --store backups/MyWorld backup saves/MyWorld --no-environment -n "before the update"
-  PROG --store backups/MyWorld backup saves/MyWorld --no-environment --mirror /mnt/nas/backups
+  PROG --store backups/survival backup /srv/survival/world --game-folder /srv/survival
+  PROG --store backups/MyWorld backup saves/MyWorld --no-game-folder -n "before the update"
+  PROG --store backups/MyWorld backup saves/MyWorld --no-game-folder --mirror /mnt/nas/backups
 
 @@ import
 Usage: PROG --store STORE import SOURCE... [options]
@@ -605,14 +605,14 @@ Sources and order:
   --sort saved|given       saved (default): by the time each world was last saved;
                            given: in the order given (needed for .7z, .rar and links
                            whose servers cannot send parts of a file)
-Environments (the game folder around a world):
-  --environments ENV...    Environment sources, paired with the worlds by position (the
+Game folders (the folder around a world):
+  --game-folders SRC...    Game folder sources, paired with the worlds by position (the
                            first with the first world, and so on); give it after the
-                           worlds. "-" stands for no environment at that position.
-  --environment-sources-file F
+                           worlds. "-" stands for no game folder at that position.
+  --game-folder-sources-file F
                            The same, one per line ("-" or an empty line for a gap)
-  --environment ENV        An environment imported on its own (repeatable)
-  --environment-store DIR, --environment-name N
+  --game-folder SRC        A game folder imported on its own (repeatable)
+  --game-folder-store DIR, --game-folder-name N
                            As for backup
 Checks and output:
   --restore-check          Also restore each snapshot in memory and compare every file
@@ -652,13 +652,13 @@ Checks and output:
   --temp-base DIR          Where downloads and extracted copies go (default: a folder
                            next to the store)
 Ignore rules:
-  --exclude P, --include P, --private P, --policy-file F, --environment-exclude P,
-  --environment-include P, --environment-private P, --environment-policy-file F
+  --exclude P, --include P, --private P, --policy-file F, --game-folder-exclude P,
+  --game-folder-include P, --game-folder-private P, --game-folder-policy-file F
                            As for backup, in the same order
 
 Examples:
   PROG --store imported/survival import /backups/*/world
-  PROG --store imported/survival import /backups/*/server/world --environments /backups/*/server
+  PROG --store imported/survival import /backups/*/server/world --game-folders /backups/*/server
   PROG --store imported/survival import --sources-file links.txt --restore-check --report import.jsonl
 
 @@ validate
@@ -679,7 +679,7 @@ Example:
 @@ mod-commands
 Usage: PROG COMMAND [ARGUMENTS]
 
-mod-backup, mod-backup-environment, mod-mirror, snapshot-counts,
+mod-backup, mod-backup-game-folder, mod-mirror, snapshot-counts,
 restore-preserve-ignored, complete-restore-swap, prune, advance-tempcopy-queue and
 estimate-size are run by the mods and the plugin, which pass their arguments and read
 their output and progress files. They are described in docs/mod-interface.md. Use the commands listed by

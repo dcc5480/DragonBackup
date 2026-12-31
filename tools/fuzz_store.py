@@ -391,7 +391,7 @@ def main():
         for i in range(VERSIONS):
             make_world(world, i)
             originals.append(tree_hashes(world))
-            p = subprocess.run([*java, '-q', '--store', str(base), 'backup', str(world), '--no-environment'],
+            p = subprocess.run([*java, '-q', '--store', str(base), 'backup', str(world), '--no-game-folder'],
                                capture_output=True, text=True, env=java_env())
             if p.returncode:
                 raise SystemExit(f'backup {i} failed: {p.stderr}')

@@ -214,11 +214,11 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
         # The store on it: two backups, verify, the second restored to the main disk.
         started = time.monotonic()
         store = mount / 'store'
-        code, text = run_cli('--store', store, 'backup', world, '--no-environment', '--keep-free', '0')
+        code, text = run_cli('--store', store, 'backup', world, '--no-game-folder', '--keep-free', '0')
         (world / 'data' / 'notes.txt').write_text('notes, changed')
         (world / 'data' / 'new.txt').write_text('new')
         if code == 0:
-            code, text = run_cli('--store', store, 'backup', world, '--no-environment', '--keep-free', '0')
+            code, text = run_cli('--store', store, 'backup', world, '--no-game-folder', '--keep-free', '0')
         if code == 0:
             code, text = run_cli('--store', store, 'verify', 'all', '--deep')
         out = base / f'{name}-restored'
@@ -235,7 +235,7 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
         copy_world(world, there)
         lost = [] if links else ['no link (the filesystem holds none)']
         local = base / f'{name}-store'
-        code, text = run_cli('--store', local, 'backup', there, '--no-environment')
+        code, text = run_cli('--store', local, 'backup', there, '--no-game-folder')
         back = mount / 'restored'
         if code == 0:
             code, text = run_cli('--store', local, 'restore', '0', back, '--keep-free', '0')
@@ -271,7 +271,7 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
             with open(bigworld / 'huge.dat', 'wb') as f:
                 f.truncate((4 << 30) + (64 << 20))  # 4.06 GiB of zeros
             bigstore = base / 'big' / 'store'
-            code, text = run_cli('--store', bigstore, 'backup', bigworld, '--no-environment')
+            code, text = run_cli('--store', bigstore, 'backup', bigworld, '--no-game-folder')
             if code == 0:
                 code, text = run_cli('--store', bigstore, 'restore', '0', mount / 'big', '--keep-free', '0')
             ok = code != 0 and 'huge.dat' in text
@@ -308,7 +308,7 @@ def check_bind(world: Path, base: Path, checks: Checks):
         checks.add('bind', 'mounted inside the world', False, f'nothing is mounted inside {world}', started)
         return
     store, out = base / 'bind-store', base / 'bind-restored'
-    code, text = run_cli('--store', store, 'backup', world, '--no-environment')
+    code, text = run_cli('--store', store, 'backup', world, '--no-game-folder')
     if code == 0:
         code, text = run_cli('--store', store, 'restore', '0', out)
     problems = compare(world, out, exact=True)[0] if code == 0 else [text.strip()[-300:]]

@@ -1,7 +1,7 @@
 """Store format 9: manifests hold no absolute paths. The folders a snapshot came from, the
 stores it links to, the rule files it used, who asked for it and where an import came from
 are in <store>/private/ with the logs, so a store can be shared or moved without it and
-still restores, linked environment included."""
+still restores, linked game folder included."""
 import json
 import shutil
 
@@ -23,8 +23,8 @@ def game(tmp_path):
 def mod_backup(root, backups):
     """A backup as the mods make it: the world and its game folder, asked for by a player."""
     proc = cli('mod-backup', '--world-path', str(root / 'saves' / 'World'), '--store-path', str(backups / 'World'),
-               '--environment-path', str(root), '--environment-store-path', str(backups / '_environments' / 'game'),
-               '--environment-name', 'game', '--note=before the raid', '--initiated-by=player', '--initiated-by-name=Alex',
+               '--game-folder-path', str(root), '--game-folder-store-path', str(backups / '_gamefolders' / 'game'),
+               '--game-folder-name', 'game', '--note=before the raid', '--initiated-by=player', '--initiated-by-name=Alex',
                f'--initiated-by-uuid={UUID}')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -45,7 +45,7 @@ def test_manifests_hold_no_absolute_paths_or_initiator(tmp_path):
     root = game(tmp_path)
     backups = tmp_path / 'dragon_backups'
     mod_backup(root, backups)
-    for store in (backups / 'World', backups / '_environments' / 'game'):
+    for store in (backups / 'World', backups / '_gamefolders' / 'game'):
         text = shared_text(store)
         escaped = json.dumps(str(tmp_path))[1:-1]  # as JSON writes it (Windows' backslashes doubled)
         assert escaped not in text and 'Alex' not in text and UUID not in text, store
@@ -54,7 +54,7 @@ def test_manifests_hold_no_absolute_paths_or_initiator(tmp_path):
         assert not (store / 'logs').exists()
     assert (backups / 'World' / 'private' / 'logs').is_dir()
     world_metadata = json.loads(next((backups / 'World' / 'snapshots').glob('*_0.json')).read_text())['metadata']
-    assert world_metadata['linked_environment_store'] == '_environments/game'
+    assert world_metadata['linked_environment_store'] == '_gamefolders/game'
     assert world_metadata['note'] == 'before the raid'
     entry = listing(backups / 'World')[0]
     assert entry['initiated_by'] == {'kind': 'player', 'name': 'Alex', 'uuid': UUID}, 'shown to the owner'
@@ -68,7 +68,7 @@ def test_a_store_without_its_private_folder_restores_with_its_environment(tmp_pa
     shutil.copytree(backups, shared, ignore=shutil.ignore_patterns('private'))
     shutil.rmtree(backups)  # the recorded paths lead nowhere now
     out = tmp_path / 'out' / 'World'
-    proc = cli('--store', str(shared / 'World'), 'restore', '0', str(out), '--restore-environment', '--confirm')
+    proc = cli('--store', str(shared / 'World'), 'restore', '0', str(out), '--restore-game-folder', '--confirm')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (out.parent / 'game' / 'config' / 'mod.cfg').read_text() == 'a=1\n'
     entry = listing(shared / 'World')[0]
@@ -83,13 +83,13 @@ def test_a_moved_store_follows_its_links(tmp_path):
     moved = tmp_path / 'moved' / 'dragon_backups'
     shutil.move(str(backups), str(moved))
     out = tmp_path / 'out' / 'World'
-    proc = cli('--store', str(moved / 'World'), 'restore', '0', str(out), '--restore-environment', '--confirm')
+    proc = cli('--store', str(moved / 'World'), 'restore', '0', str(out), '--restore-game-folder', '--confirm')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (out.parent / 'game' / 'config' / 'mod.cfg').exists()
-    # Writing the manifest again (a note) records where the environment store is now.
+    # Writing the manifest again (a note) records where the game folder store is now.
     assert cli('--store', str(moved / 'World'), 'note', '0', 'moved').returncode == 0
     private = json.loads(next((moved / 'World' / 'private' / 'snapshots').glob('*_0.json')).read_text())
-    assert private['linked_environment_store'] == str(moved / '_environments' / 'game')
+    assert private['linked_environment_store'] == str(moved / '_gamefolders' / 'game')
 
 
 def test_validation_leaves_out_what_edits_changed(tmp_path):
@@ -101,7 +101,7 @@ def test_validation_leaves_out_what_edits_changed(tmp_path):
     write_world(world, corpus_versions()[0], 'a')
     (world / 'playerdata').mkdir()
     (world / 'playerdata' / f'{UUID}.dat').write_bytes(gzip.compress(b'\x0a\x00\x00\x00'))
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     # The world now differs from the snapshot in one file and one chunk, as if the snapshot
     # had been edited (the player's file removed, a chunk rewritten).
     (world / 'playerdata' / f'{UUID}.dat').write_bytes(b'other')

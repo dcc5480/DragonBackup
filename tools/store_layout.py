@@ -1,5 +1,5 @@
 """Writes docs/store-layout.md, for developers: the store database's tables (a Mermaid diagram),
-the store format history, what each kind of store keeps (world, environment, private section,
+the store format history, what each kind of store keeps (world, game folder, private section,
 mirror), the snapshot files' keys, the forms their values and the rows take, and the backup
 folder's layout.
 
@@ -146,7 +146,7 @@ PATHS = {
     'dragon_backups/<world>/private/copy-index.json': 'what the last backup read or restore left, to skip unchanged files',
     'dragon_backups/<world>/private/store-check.json': 'how far the rolling check of the store is (StoreCheck)',
     'dragon_backups/<world>/private/logs/': '',
-    'dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log': "each command run for this store (a world backup logs its environment store's run here too)",
+    'dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log': "each command run for this store (a world backup logs its game folder store's run here too)",
     'dragon_backups/<world>/private/snapshots/': '',
     'dragon_backups/<world>/private/snapshots/<time>_<number>.json': "full paths, rules, who asked",
     'dragon_backups/<world>/private/store/': 'the private section: a store of its own',
@@ -156,12 +156,12 @@ PATHS = {
     'dragon_backups/<world>/private/store/snapshots/<time>_<number>.json': '',
     'dragon_backups/<world>/private/store/snapshots/payloads/': '',
     'dragon_backups/<world>/private/store/snapshots/payloads/<time>_<number>.payload.json.gz': '',
-    'dragon_backups/_environments/': '',
-    'dragon_backups/_environments/<game folder>/': 'the environment store: the same (logs/ once a command runs for it alone)',
+    'dragon_backups/_gamefolders/': '',
+    'dragon_backups/_gamefolders/<game folder>/': 'the game folder store: the same (logs/ once a command runs for it alone)',
     '<mirror>/': 'a mirror (setting mirrors)',
     '<mirror>/<world>/': "each the same, but of logs/notify/ only failed runs' status files",
-    '<mirror>/_environments/': '',
-    '<mirror>/_environments/<game folder>/': '',
+    '<mirror>/_gamefolders/': '',
+    '<mirror>/_gamefolders/<game folder>/': '',
     # Only in the edge cases.
     'dragon_backups/<world>/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz':
         'the payload of a snapshot an edit changed (remove, rewrite), written beside the one it replaces',
@@ -217,13 +217,13 @@ NOTES = {
     'summary|edits[].files': 'the files rewritten, which validating the snapshot against its world leaves out',
     'summary|edits[].chunks': 'the chunks rewritten, by region file',
     'summary|metadata.note': 'its note (backup --note, the note command)',
-    'summary|metadata.linked_environment_snapshot_version': "a world snapshot's: the environment snapshot taken with it",
-    'summary|metadata.linked_environment_name': "the environment's name",
-    'summary|metadata.linked_environment_store': "a world snapshot's: the environment store, relative to the backup folder when inside it (in full in the private data)",
-    'summary|metadata.linked_world_name': "an environment snapshot's: the world's name",
-    'summary|metadata.linked_world_snapshot_version': "an environment snapshot's: the world snapshot taken with it",
-    'summary|metadata.linked_world_store': "an environment snapshot's: the world store, as linked_environment_store",
-    'summary|metadata.environment_store': "an environment snapshot's: its own store, as linked_environment_store",
+    'summary|metadata.linked_environment_snapshot_version': "a world snapshot's: the game folder snapshot taken with it",
+    'summary|metadata.linked_environment_name': "the game folder's name",
+    'summary|metadata.linked_environment_store': "a world snapshot's: the game folder store, relative to the backup folder when inside it (in full in the private data)",
+    'summary|metadata.linked_world_name': "a game folder snapshot's: the world's name",
+    'summary|metadata.linked_world_snapshot_version': "a game folder snapshot's: the world snapshot taken with it",
+    'summary|metadata.linked_world_store': "a game folder snapshot's: the world store, as linked_environment_store",
+    'summary|metadata.environment_store': "a game folder snapshot's: its own store, as linked_environment_store",
     'summary|metadata.policy_patterns': 'the rules given on the command line (--exclude and the others)',
     'summary|metadata.world_root_names': "the world folders' names (a Bukkit server's several)",
     'summary|metadata.primary_world_root_name': "the main world folder's name",
@@ -263,13 +263,13 @@ NOTES = {
     'payload|other_files.<path>._error': 'why it could not be read: listed, not stored, not restored',
     # Private data
     'private|world_root': "a world snapshot's: the world folder, in full",
-    'private|environment_root': "an environment snapshot's: the game folder, in full",
-    'private|linked_world_root': "an environment snapshot's: the world folder, in full",
-    'private|linked_world_roots': "an environment snapshot's: each world folder, in full",
+    'private|environment_root': "a game folder snapshot's: the game folder, in full",
+    'private|linked_world_root': "a game folder snapshot's: the world folder, in full",
+    'private|linked_world_roots': "a game folder snapshot's: each world folder, in full",
     'private|linked_environment_root': "a world snapshot's: the game folder, in full",
-    'private|linked_environment_store': "a world snapshot's: the environment store, in full",
-    'private|environment_store': "an environment snapshot's: its own store, in full",
-    'private|linked_world_store': "an environment snapshot's: the world store, in full",
+    'private|linked_environment_store': "a world snapshot's: the game folder store, in full",
+    'private|environment_store': "a game folder snapshot's: its own store, in full",
+    'private|linked_world_store': "a game folder snapshot's: the world store, in full",
     'private|policy_files': 'the rules files read, in full',
     'private|policy_rules.<folder>': 'the rules for one folder ("": the whole folder), in order',
     'private|symlinks.<path>': "a link's target",
@@ -354,8 +354,8 @@ CASES = {
     'cut-off backup kept': 'a backup cut off before its snapshot was written, kept by the next with --keep-cut-off',
     'paths removed': 'remove --path of a file from every snapshot',
     'text rewritten': 'rewrite of a text in every version',
-    'jar entries recompressed': 'recompress-jars on the environment store',
-    'jar removed': 'remove of a jar from every environment snapshot',
+    'jar entries recompressed': 'recompress-jars on the game folder store',
+    'jar removed': 'remove of a jar from every game folder snapshot',
     'recover': 'recover --force',
     'mirror': 'mod-mirror of both stores',
     'import of a cut-off zip': 'import of a zip of the world and of a copy of it cut off',
@@ -416,7 +416,7 @@ def mirror_skips(store, path):
 def make_stores(work: Path) -> dict:
     """The ordinary sample: a server game folder with a split world (world, world_nether), a
     mod jar, a config and a log, backed up three times as the mods do (mod-backup from a
-    copy, with the environment, then mod-mirror), with a note, a deleted snapshot and a
+    copy, with the game folder, then mod-mirror), with a note, a deleted snapshot and a
     mirror check between."""
     game, mirror = work / 'server', work / 'mirror'
     backups = game / 'dragon_backups'
@@ -435,13 +435,13 @@ def make_stores(work: Path) -> dict:
         shutil.copytree(world, copy / 'world')
         shutil.copytree(nether, copy / 'world_nether')
         run('mod-backup', '--world-path', world, '--additional-world-path', nether, '--store-path', backups / 'world',
-            '--restore-path', copy, '--world-name', 'world', '--environment-path', game, '--environment-name', 'server',
+            '--restore-path', copy, '--world-name', 'world', '--game-folder-path', game, '--game-folder-name', 'server',
             '--exclude-path', world, '--exclude-path', nether, '--exclude-path', backups,
             '--mod-loader', 'fabric', '--mod-version', '1.0.0', '--mod-minecraft-version', '1.21.11',
             *(['--initiated-by', 'schedule'] if step < 2 else
               ['--initiated-by', 'player', '--initiated-by-name', 'Player', '--initiated-by-uuid', '0e8b1e9c-1f2a-4c3b-9d4e-5f6a7b8c9d0e']))
-        mirror_args = ['mod-mirror', '--store-path', backups / 'world', '--environment-store-path',
-                       backups / '_environments' / 'server', '--mirror', mirror]
+        mirror_args = ['mod-mirror', '--store-path', backups / 'world', '--game-folder-store-path',
+                       backups / '_gamefolders' / 'server', '--mirror', mirror]
         if step == 1:
             run('--store', backups / 'world', 'note', '1', 'A note')
             run('--store', backups / 'world', 'delete', '1')
@@ -451,9 +451,9 @@ def make_stores(work: Path) -> dict:
         mirror_args += ['--check-store-every', '24']
         run(*mirror_args)
     shutil.rmtree(work / 'copy')
-    world_store, env_store = backups / 'world', backups / '_environments' / 'server'
+    world_store, env_store = backups / 'world', backups / '_gamefolders' / 'server'
     # PATHS says each mirror is its store but for some status files: so it must be.
-    for store, copy in ((world_store, mirror / 'world'), (env_store, mirror / '_environments' / 'server')):
+    for store, copy in ((world_store, mirror / 'world'), (env_store, mirror / '_gamefolders' / 'server')):
         mine = {p for p in tree_paths(store, '', {}) if not mirror_skips(store, p)}
         theirs = set(tree_paths(copy, '', {}))
         if mine != theirs:
@@ -462,7 +462,7 @@ def make_stores(work: Path) -> dict:
     return {
         'stores': [('world', world_store), ('private section', world_store / 'private' / 'store'),
                    ('environment', env_store), ('private section', env_store / 'private' / 'store'),
-                   ('mirror', mirror / 'world'), ('mirror', mirror / '_environments' / 'server')],
+                   ('mirror', mirror / 'world'), ('mirror', mirror / '_gamefolders' / 'server')],
         'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
         'names': {'world': '<world>', 'server': '<game folder>'},
     }
@@ -493,12 +493,12 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     game = work / 'game'
     world = game / 'saves' / 'edge'
     backups = game / 'dragon_backups'
-    store, env, imported, mirror = backups / 'edge', backups / '_environments' / 'game', backups / 'imported', work / 'mirror'
+    store, env, imported, mirror = backups / 'edge', backups / '_gamefolders' / 'game', backups / 'imported', work / 'mirror'
     sample = {
         'stores': [('world', store), ('private section', store / 'private' / 'store'),
                    ('environment', env), ('private section', env / 'private' / 'store'),
                    ('world', imported), ('private section', imported / 'private' / 'store'),
-                   ('mirror', mirror / 'edge'), ('mirror', mirror / '_environments' / 'game')],
+                   ('mirror', mirror / 'edge'), ('mirror', mirror / '_gamefolders' / 'game')],
         'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
         'names': {'edge': '<world>', 'imported': '<world>', 'game': '<game folder>'},
     }
@@ -525,7 +525,7 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     def backup(label, *extra, environment=True):
         settle()
         run('--store', store, 'backup', world,
-            *(['--environment', game] if environment else ['--no-environment']), *extra, jvm=EDGE_JVM)
+            *(['--game-folder', game] if environment else ['--no-game-folder']), *extra, jvm=EDGE_JVM)
         observe(label)
 
     write_world(world, 0)
@@ -589,7 +589,7 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     # A backup cut off before its snapshot was written: its rows stay, its files do not.
     put(world / 'level.dat', (CORPUS / 'files' / '0_level.dat').read_bytes())
     settle()
-    run('--store', store, 'backup', world, '--no-environment', jvm=EDGE_JVM)
+    run('--store', store, 'backup', world, '--no-game-folder', jvm=EDGE_JVM)
     summary = sorted((store / 'snapshots').glob('*.json'))[-1]
     (store / 'snapshots' / json.loads(summary.read_text(encoding='utf-8'))['payload_file']).unlink()
     summary.unlink()
@@ -606,7 +606,7 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     observe('jar removed')
     run('--store', store, 'recover', '--force', jvm=EDGE_JVM)
     observe('recover')
-    run('mod-mirror', '--store-path', store, '--environment-store-path', env, '--mirror', mirror, jvm=EDGE_JVM)
+    run('mod-mirror', '--store-path', store, '--game-folder-store-path', env, '--mirror', mirror, jvm=EDGE_JVM)
     observe('mirror')
     sources = work / 'sources'
     sources.mkdir()
@@ -728,8 +728,8 @@ def tree_paths(root: Path, prefix: str, names: dict) -> list:
 
 
 def shown_once(path: str) -> bool:
-    """A mirror's and the environment store's files repeat the world store's: shown once."""
-    return not re.match(r'(dragon_backups/_environments/[^/]+|<mirror>/<world>|<mirror>/_environments/[^/]+)/.', path)
+    """A mirror's and the game folder store's files repeat the world store's: shown once."""
+    return not re.match(r'(dragon_backups/_gamefolders/[^/]+|<mirror>/<world>|<mirror>/_gamefolders/[^/]+)/.', path)
 
 
 def render_tree(paths: list) -> list:
@@ -1053,11 +1053,11 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('')
     w('## Kinds of store')
     w('')
-    w('A **world** store (`dragon_backups/<world>`) and an **environment** store')
-    w('(`dragon_backups/_environments/<game folder>`) each have a **private section**')
+    w('A **world** store (`dragon_backups/<world>`) and a **game folder** store')
+    w('(`dragon_backups/_gamefolders/<game folder>`) each have a **private section**')
     w('(`private/store`, a store of its own under the same snapshot numbers) for files the rules')
     w('keep private. A **mirror** is a whole copy of a store and its private section, kept by the')
-    w('sync. The world and environment stores of one backup name each other in their snapshots.')
+    w('sync. The world and game folder stores of one backup name each other in their snapshots.')
     w('')
     w('### store_meta keys')
     w('')
@@ -1116,7 +1116,7 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('')
     w('## Folders')
     w('')
-    w('The backup folder after backups by a mod, and a mirror folder. The environment store and')
+    w('The backup folder after backups by a mod, and a mirror folder. The game folder store and')
     w("the mirrors have the world store's layout, with the differences noted. The mods' own")
     w('files, temporary copies and what restores keep are in')
     w('[files and folders](files.md).')
@@ -1136,7 +1136,7 @@ def render(main: dict, seen: Seen, samples: list) -> str:
     w('## The edge cases')
     w('')
     w('Steps on the second sample store, in this order: a world in a game folder, backed up')
-    w('with the command-line tool with its environment, then edited, recovered, mirrored, and')
+    w('with the command-line tool with its game folder, then edited, recovered, mirrored, and')
     w('a second world store imported. Its backups run without the rolling read (java-engine.md),')
     w('which would mark most of its small files to be read again at every backup, so that its')
     w('payloads change only where the files do (and are deltas).')

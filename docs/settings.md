@@ -30,7 +30,7 @@ every file Dragon Backup makes.
 | Setting | Default | What it does |
 |---|---|---|
 | `backupEnabled` | `true` | `false` turns every backup off, scheduled or asked for. |
-| `backupEnvironment` | `true` | Whether each backup of the world also backs up the game folder (mods, configs, scripts). `false`: only the world is backed up, and the game folder only when someone runs `/dragonbackup start environment` or `start all`, or restores it. A game folder that did not change adds a few kilobytes to a backup. |
+| `backupGameFolder` | `true` | Whether each backup of the world also backs up the game folder (mods, configs, scripts). `false`: only the world is backed up, and the game folder only when someone runs `/dragonbackup start gamefolder` or `start all`, or restores it. A game folder that did not change adds a few kilobytes to a backup. |
 | `schedulerEnabled` | `true` | Whether worlds back up on a schedule. `false`: no scheduled backups, except in worlds given a schedule of their own with `/dragonbackup schedule`, which always takes precedence over this setting. |
 | `schedulerIntervalHours` | `1` | Hours of play between scheduled backups, for worlds without a schedule of their own. |
 | `skipIfNobodyPlayed` | `true` | On a server, skip a scheduled backup when nobody has been online since the last one ([scheduled backups](guide.md#scheduled-backups)). `false`: back up on schedule whether or not anyone plays. |
@@ -71,7 +71,7 @@ See [who can use it](guide.md#who-can-use-it) for what each level allows.
 | Setting | Default | What it does |
 |---|---|---|
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a restore. `false`: stay on the title screen. |
-| `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before the game folder is restored, in case the older mods change them. |
+| `backupAllWorldsBeforeGameFolderRestore` | `true` | Back up every world in `saves/` before the game folder is restored, in case the older mods change them. |
 | `restoreOutsideLinks` | `"off"` | What to do when a backup holds symbolic links that lead outside the folder being restored. `"off"`: refuse the restore, and name the links. `"ignore"`: restore everything but those links. `"on"`: restore the links too. Use `"on"` only for backups you made yourself: a link in a backup from someone else could lead the game to any file on your computer, which it would then write into ([links](what-is-backed-up.md#symbolic-links)). |
 | `linkedWorlds` | `"off"` | What to do with a world folder that is itself a link to a folder elsewhere. `"off"`: neither back it up nor restore it. `"backup"`: back it up through the link. `"on"`: also restore it, into the folder the link leads to. Use `"backup"` or `"on"` only for links you made yourself ([links](what-is-backed-up.md#symbolic-links)). |
 | `restoreThroughLinks` | `false` | How to restore a link that a [rule](what-is-backed-up.md#symbolic-links) told backups to follow (a rule starting with `>`). `false`: replace the link with an ordinary folder holding what was backed up. `true`: restore into the folder the link leads to, and keep the link. |

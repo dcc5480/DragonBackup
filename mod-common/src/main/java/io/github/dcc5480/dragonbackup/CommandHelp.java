@@ -19,8 +19,8 @@ final class CommandHelp {
     static {
         topic("start",
             "/dragonbackup start [note]: backs up this world and the game folder around it (mods, configs; only the world if the "
-                + "setting backupEnvironment is false). Needs level 2.",
-            "/dragonbackup start environment [note]: only the game folder.",
+                + "setting backupGameFolder is false). Needs level 2.",
+            "/dragonbackup start gamefolder [note]: only the game folder.",
             "/dragonbackup start all [note]: every world in saves/, one after another; run it twice to confirm.",
             DragonBackupCommands.CHUNK_BACKUP_USAGE + ": only the chunks between two corners (block coordinates, as on the F3 "
                 + "screen, in any order). Every chunk the area touches is included whole. Needs level 1.",
@@ -28,11 +28,11 @@ final class CommandHelp {
             "Words at the end are a note kept with the backup. Saving pauses only while the world is copied; /dragonbackup cancel "
                 + "stops a backup.",
             "Backups keep 1 GB (or a tenth of the world) free on the disks they write to, so the game can still save. "
-                + "/dragonbackup start [environment|all] force (or force after a chunk range's corners and dimension) backs up "
+                + "/dragonbackup start [gamefolder|all] force (or force after a chunk range's corners and dimension) backs up "
                 + "anyway: the game may then fail to save if the disk fills.",
             "Backups keep what players leave behind (names, inventories, logs with chat and addresses) until removed, and "
-                + "environment backups keep mods' configs, which can hold passwords: share a store only without its private "
-                + "folder, and never an environment store.");
+                + "game folder backups keep mods' configs, which can hold passwords: share a store only without its private "
+                + "folder, and never a game folder store.");
         topic("status",
             "/dragonbackup status: what is running, how far along it is and the time left; the last backup; the schedule; your "
                 + "level.");
@@ -48,7 +48,7 @@ final class CommandHelp {
                 + "alone and is kept.");
         topic("list",
             "/dragonbackup list [page]: this world's backups, newest first: number, date and kind.",
-            "/dragonbackup list environment [page]: the environment backups (the game folder).",
+            "/dragonbackup list gamefolder [page]: the backups of the game folder.",
             "The numbers are what info, note and restore take; info also shows a backup's note.");
         topic("info",
             DragonBackupCommands.INFO_USAGE + ": one backup's date, size, note and who made it.");

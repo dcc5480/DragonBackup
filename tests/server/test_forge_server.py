@@ -101,20 +101,20 @@ def test_environment_restore(tmp_path, mc_version):
         x, y, z = spawn_marker(server)
         server.command(f'setblock {x} {y} {z} minecraft:gold_block')
         mark = server.line_count()
-        server.command('dragonbackup start env')
-        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        server.command('dragonbackup start gamefolder')
+        result = server.wait_for_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         contents = tmp_path / 'env-snapshot-0'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
-        assert not (contents / 'survival').exists(), 'the world folder leaked into the environment snapshot'
+        assert not (contents / 'survival').exists(), 'the world folder leaked into the game folder snapshot'
 
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'mods' / 'extra-notes.txt').unlink()
-        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore gamefolder 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
@@ -133,6 +133,6 @@ def test_environment_restore(tmp_path, mc_version):
                            properties=dict(server.properties))
     restarted.start()
     try:
-        assert 'nknown' not in restarted.command('dragonbackup list environment')
+        assert 'nknown' not in restarted.command('dragonbackup list gamefolder')
     finally:
         restarted.stop()

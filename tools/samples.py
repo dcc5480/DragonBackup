@@ -18,7 +18,7 @@ the file travels with the worlds when you copy the folder to another machine. Pa
         "medium-1.21.11": "Sample Worlds/Tests/..."           (a 1.21.11 world of about 90 MB: full_disk.py,
       },                                                       kill_loop.py, tools/long_run.py's upgrade-own-12111)
       "environment_series": {"store": "...", "snapshots": [43, 87]},
-                                                              (tools/bench.py's env-series: an environment store's
+                                                              (tools/bench.py's env-series: a game folder store's
                                                                snapshots 43 to 87, replayed in order)
       "corpus": {"1.21.11": ["Sample Worlds/Tests/...", ...]} (tools/build_test_corpus.py: throwaway worlds only)
     }
@@ -79,7 +79,7 @@ def generate_command(role: str) -> list:
 
 
 def worlds(role: str) -> list:
-    """[(world, environment or None)] the file names for a role, in its order, then the generated
+    """[(world, game folder or None)] the file names for a role, in its order, then the generated
     world the role falls back to."""
     entries = _load().get('worlds', {}).get(role, [])
     found = []
@@ -93,14 +93,14 @@ def worlds(role: str) -> list:
 
 
 def first(role: str):
-    """The first (world, environment or None) of a role that is on this machine, else its generated
+    """The first (world, game folder or None) of a role that is on this machine, else its generated
     world even if not made yet (for a run that makes it first), else (None, None)."""
     found = worlds(role)
     return next(((w, e) for w, e in found if w.is_dir()), found[-1] if found else (None, None))
 
 
 def world(role: str):
-    """The first (world, environment or None) of a role that is on this machine, else (None, None)."""
+    """The first (world, game folder or None) of a role that is on this machine, else (None, None)."""
     return next(((w, e) for w, e in worlds(role) if w.is_dir()), (None, None))
 
 

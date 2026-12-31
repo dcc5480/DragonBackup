@@ -30,7 +30,7 @@ public final class DragonBackupCommands {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "problems", "progress", "list", "info", "note", "restore",
         "schedule", "quiet", "cancel", "mark", "prune", "op", "deop", "help");
-    private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
+    private static final List<String> GAME_FOLDER_WORDS = Arrays.asList("gamefolder", "gf");
 
     private DragonBackupCommands() {
     }
@@ -151,7 +151,7 @@ public final class DragonBackupCommands {
                         }
                         return startChunkBackup(server, source, args, level);
                     }
-                    boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
+                    boolean environment = args.length > 1 && isGameFolderWord(args[1]);
                     boolean all = args.length > 1 && args[1].equalsIgnoreCase("all");
                     int next = environment || all ? 2 : 1;
                     boolean force = args.length > next && args[next].equalsIgnoreCase("force");
@@ -180,16 +180,16 @@ public final class DragonBackupCommands {
                     }
                     return quietSchedule(source, args.length == 2 ? args[1] : null);
                 case "list": {
-                    boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
+                    boolean environment = args.length > 1 && isGameFolderWord(args[1]);
                     int pageIndex = environment ? 2 : 1;
                     if (args.length > pageIndex + 1) {
-                        return usage(source, "/dragonbackup list [environment] [page]");
+                        return usage(source, "/dragonbackup list [gamefolder] [page]");
                     }
                     int page = args.length > pageIndex ? integer(args[pageIndex], 1, Integer.MAX_VALUE) : 1;
                     return listSnapshots(server, source, environment, page);
                 }
                 case "info": {
-                    boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
+                    boolean environment = args.length > 1 && isGameFolderWord(args[1]);
                     int index = environment ? 2 : 1;
                     if (args.length != index + 1) {
                         return usage(source, INFO_USAGE);
@@ -197,7 +197,7 @@ public final class DragonBackupCommands {
                     return showInfo(server, source, environment, snapshotWord(args[index]));
                 }
                 case "note": {
-                    boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
+                    boolean environment = args.length > 1 && isGameFolderWord(args[1]);
                     int index = environment ? 2 : 1;
                     if (args.length <= index) {
                         return usage(source, NOTE_USAGE);
@@ -237,24 +237,24 @@ public final class DragonBackupCommands {
                     if (args.length >= 2 && args[1].equalsIgnoreCase("chunks")) {
                         return prepareChunkRestore(server, source, args, level);
                     }
-                    if (args.length >= 3 && isEnvironmentWord(args[1])) {
+                    if (args.length >= 3 && isGameFolderWord(args[1])) {
                         boolean force = isForce(args, 3);
                         return prepareRestoreRequest(server, source, null, Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)), force,
                             note(args, force ? 4 : 3));
                     }
-                    if (args.length >= 2 && !isEnvironmentWord(args[1])) {
-                        // A number after the snapshot is the environment snapshot, with or without the word
-                        // environment before it (restore 42 17, restore 42 env 17); then force; other words are a note.
+                    if (args.length >= 2 && !isGameFolderWord(args[1])) {
+                        // A number after the snapshot is the game folder snapshot, with or without the word
+                        // gamefolder before it (restore 42 17, restore 42 gamefolder 17); then force; other words are a note.
                         int envAt = args.length >= 3 && isInteger(args[2]) ? 2
-                            : args.length >= 4 && isEnvironmentWord(args[2]) && isInteger(args[3]) ? 3 : -1;
+                            : args.length >= 4 && isGameFolderWord(args[2]) && isInteger(args[3]) ? 3 : -1;
                         int at = envAt < 0 ? 2 : envAt + 1;
                         boolean force = isForce(args, at);
                         return prepareRestoreRequest(server, source, Integer.valueOf(integer(args[1], 0, Integer.MAX_VALUE)),
                             envAt < 0 ? null : Integer.valueOf(integer(args[envAt], 0, Integer.MAX_VALUE)), force,
                             note(args, force ? at + 1 : at));
                     }
-                    return usage(source, "/dragonbackup restore help [page] | <world snapshot> [environment snapshot] [note] | "
-                        + "environment <snapshot> [note] | " + CHUNKS_USAGE + " | confirm | cancel");
+                    return usage(source, "/dragonbackup restore help [page] | <world snapshot> [game folder snapshot] [note] | "
+                        + "gamefolder <snapshot> [note] | " + CHUNKS_USAGE + " | confirm | cancel");
                 case "schedule":
                     if (args.length == 1) {
                         return showSchedule(server, source);
@@ -322,8 +322,8 @@ public final class DragonBackupCommands {
         } else {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (args.length == 2 && sub.equals("start")) {
-                options = Arrays.asList("environment", "all", "chunks", "force");
-            } else if (args.length == 3 && sub.equals("start") && (isEnvironmentWord(args[1]) || args[1].equalsIgnoreCase("all"))) {
+                options = Arrays.asList("gamefolder", "all", "chunks", "force");
+            } else if (args.length == 3 && sub.equals("start") && (isGameFolderWord(args[1]) || args[1].equalsIgnoreCase("all"))) {
                 options = Collections.singletonList("force");
             } else if (args.length == 3 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
                 options = Collections.singletonList("mark");
@@ -336,9 +336,9 @@ public final class DragonBackupCommands {
             } else if (args.length == 8 && sub.equals("start") && args[1].equalsIgnoreCase("chunks") && isDimensionWord(args[6])) {
                 options = Collections.singletonList("force");
             } else if (args.length == 2 && (sub.equals("list") || sub.equals("info") || sub.equals("note"))) {
-                options = Collections.singletonList("environment");
+                options = Collections.singletonList("gamefolder");
             } else if (args.length == 2 && sub.equals("restore")) {
-                options = Arrays.asList("help", "confirm", "cancel", "environment", "chunks");
+                options = Arrays.asList("help", "confirm", "cancel", "gamefolder", "chunks");
             } else if (sub.equals("restore") && args.length >= 3 && !args[1].equalsIgnoreCase("chunks") && isRestoreForceSpot(args)) {
                 options = Collections.singletonList("force");
             } else if (args.length >= 8 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
@@ -369,8 +369,8 @@ public final class DragonBackupCommands {
         return matches;
     }
 
-    private static boolean isEnvironmentWord(String word) {
-        return ENVIRONMENT_WORDS.contains(word.toLowerCase(Locale.ROOT));
+    private static boolean isGameFolderWord(String word) {
+        return GAME_FOLDER_WORDS.contains(word.toLowerCase(Locale.ROOT));
     }
 
     private static boolean isInteger(String word) {
@@ -385,7 +385,7 @@ public final class DragonBackupCommands {
     /** Whether the word being typed (the last) is where restore's force goes. */
     private static boolean isRestoreForceSpot(String[] args) {
         int last = args.length - 1;
-        if (isEnvironmentWord(args[1])) {
+        if (isGameFolderWord(args[1])) {
             return last == 3 && isInteger(args[2]);
         }
         return isInteger(args[1]) && (last == 2 || (last == 3 && isInteger(args[2])));
@@ -450,10 +450,10 @@ public final class DragonBackupCommands {
         lines.add("/dragonbackup status");
         lines.add("/dragonbackup problems [page]");
         lines.add(PROGRESS_USAGE);
-        lines.add("/dragonbackup list [environment] [page]");
+        lines.add("/dragonbackup list [gamefolder] [page]");
         lines.add(INFO_USAGE);
         if (level >= DragonBackupPermissions.BACKUP) {
-            lines.add("/dragonbackup start [environment|all] [note]");
+            lines.add("/dragonbackup start [gamefolder|all] [note]");
             lines.add(NOTE_USAGE);
         }
         if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
@@ -679,8 +679,8 @@ public final class DragonBackupCommands {
             return 0;
         }
 
-        if (!BackupProcess.startEnvironmentBackup(server, "Manual environment backup", request)) {
-            source.sendMessage("§eCould not start the environment backup: another backup or restore was started just before.");
+        if (!BackupProcess.startEnvironmentBackup(server, "Manual game folder backup", request)) {
+            source.sendMessage("§eCould not start the game folder backup: another backup or restore was started just before.");
             return 0;
         }
         return 1;
@@ -758,8 +758,8 @@ public final class DragonBackupCommands {
             return 0;
         }
 
-        String title = (environment ? "Environment backups" : "Backups") + " (UTC)";
-        String pageCommand = "/dragonbackup list" + (environment ? " environment" : "");
+        String title = (environment ? "Game folder backups" : "Backups") + " (UTC)";
+        String pageCommand = "/dragonbackup list" + (environment ? " gamefolder" : "");
         acknowledge(source, "Reading the backups...");
         Thread worker = new Thread(() -> {
             List<String> lines = new ArrayList<String>();
@@ -813,7 +813,7 @@ public final class DragonBackupCommands {
     }
 
     static String noBackupsYet(boolean environment) {
-        return environment ? "§eNo environment backups have been made yet; /dragonbackup start makes one."
+        return environment ? "§eNo game folder backups have been made yet; /dragonbackup start makes one."
             : "§eNo backups of this world have been made yet; /dragonbackup start makes one.";
     }
 
@@ -823,11 +823,11 @@ public final class DragonBackupCommands {
             return noBackupsYet(environment);
         }
         return versions.contains(version) ? null
-            : "§cThere is no " + (environment ? "environment" : "world") + " snapshot #" + version + "; /dragonbackup list"
-                + (environment ? " environment" : "") + " shows them.";
+            : "§cThere is no " + (environment ? "game folder" : "world") + " snapshot #" + version + "; /dragonbackup list"
+                + (environment ? " gamefolder" : "") + " shows them.";
     }
 
-    /** A snapshot of the world's (or its environment's), or null if it is not there. */
+    /** A snapshot of the world's (or its game folder's), or null if it is not there. */
     private static BackupProcess.SnapshotListEntry readSnapshot(ServerPlatform server, boolean environment, int version)
         throws IOException, InterruptedException {
         List<BackupProcess.SnapshotListEntry> found =
@@ -905,7 +905,7 @@ public final class DragonBackupCommands {
     }
 
     static void describeSnapshot(BackupProcess.SnapshotListEntry entry, boolean environment, List<String> lines) {
-        lines.add("§6[DragonBackup] " + (environment ? "Environment" : "World") + " snapshot #" + entry.version + ": "
+        lines.add("§6[DragonBackup] " + (environment ? "Game folder" : "World") + " snapshot #" + entry.version + ": "
             + displaySnapshotName(entry.name));
         String[] time = splitTimestamp(entry.createdAt);
         String by = describeInitiator(entry.object("initiated_by"));
@@ -916,7 +916,7 @@ public final class DragonBackupCommands {
         }
         Long linked = entry.number(environment ? "linked_world_snapshot_version" : "linked_environment_snapshot_version");
         if (linked != null) {
-            lines.add("§a" + (environment ? "World" : "Environment") + " snapshot: #" + linked);
+            lines.add("§a" + (environment ? "World" : "Game folder") + " snapshot: #" + linked);
         }
         com.google.gson.JsonObject range = entry.object("chunk_range");
         if (range != null) {
@@ -985,9 +985,9 @@ public final class DragonBackupCommands {
                 }
                 BackupProcess.setNote(server, environment, version, note);
                 Log.info("{} {} the note of {} snapshot {}", source.name(), note == null ? "removed" : "set",
-                    environment ? "environment" : "world", version);
+                    environment ? "game folder" : "world", version);
                 message = "§a[DragonBackup] " + (note == null ? "Removed the note of " : "Set the note of ")
-                    + (environment ? "environment" : "world") + " snapshot #" + version + ".";
+                    + (environment ? "game folder" : "world") + " snapshot #" + version + ".";
             } catch (Exception e) {
                 message = "§cCould not change the note: " + e.getMessage();
             }
@@ -1081,10 +1081,10 @@ public final class DragonBackupCommands {
         if (snapshotVersion != null) {
             source.sendMessage("§6[DragonBackup] You asked to restore world snapshot #" + snapshotVersion + ".");
             if (environmentSnapshotVersion != null) {
-                source.sendMessage("§6[DragonBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
+                source.sendMessage("§6[DragonBackup] Game folder snapshot #" + environmentSnapshotVersion + " will also be restored.");
             }
         } else {
-            source.sendMessage("§6[DragonBackup] You asked to restore environment snapshot #" + environmentSnapshotVersion + ".");
+            source.sendMessage("§6[DragonBackup] You asked to restore game folder snapshot #" + environmentSnapshotVersion + ".");
         }
         if (environmentSnapshotVersion != null) {
             source.sendMessage(ENVIRONMENT_TRUST_WARNING);
@@ -1098,18 +1098,18 @@ public final class DragonBackupCommands {
     }
 
     /** Mods and scripts are code: a store from elsewhere deserves the trust a modpack download does. */
-    static final String ENVIRONMENT_TRUST_WARNING = "§e[DragonBackup] An environment snapshot brings back mods and scripts, "
+    static final String ENVIRONMENT_TRUST_WARNING = "§e[DragonBackup] A game folder snapshot brings back mods and scripts, "
         + "which run when the game starts: restore one only from your own backups, or from a source you would trust "
         + "with a modpack.";
 
-    static final String RESTORE_USAGE = "/dragonbackup restore <world snapshot> [environment snapshot] [force] [note]";
-    static final String ENVIRONMENT_RESTORE_USAGE = "/dragonbackup restore environment <snapshot> [force] [note]";
+    static final String RESTORE_USAGE = "/dragonbackup restore <world snapshot> [game folder snapshot] [force] [note]";
+    static final String ENVIRONMENT_RESTORE_USAGE = "/dragonbackup restore gamefolder <snapshot> [force] [note]";
     static final String CHUNKS_USAGE = "/dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]";
     static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [force] [note]";
     static final String MARK_BACKUP_USAGE = "/dragonbackup start chunks mark [force] [note]";
     static final String MARK_RESTORE_USAGE = "/dragonbackup restore chunks <snapshot> mark [force] [note]";
-    static final String INFO_USAGE = "/dragonbackup info [environment] <snapshot|latest>";
-    static final String NOTE_USAGE = "/dragonbackup note [environment] <snapshot> [note (none: remove it)]";
+    static final String INFO_USAGE = "/dragonbackup info [gamefolder] <snapshot|latest>";
+    static final String NOTE_USAGE = "/dragonbackup note [gamefolder] <snapshot> [note (none: remove it)]";
     static final String PROGRESS_USAGE = "/dragonbackup progress [on|off]";
     static final String QUIET_USAGE = "/dragonbackup quiet [on|off]";
 
@@ -1384,9 +1384,9 @@ public final class DragonBackupCommands {
         source.sendMessage(
             request.snapshotVersion != null
                 ? (request.environmentSnapshotVersion != null
-                    ? "§a[DragonBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
+                    ? "§a[DragonBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and game folder snapshot #" + request.environmentSnapshotVersion + "..."
                     : "§a[DragonBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...")
-                : "§a[DragonBackup] Starting restore of environment snapshot #" + request.environmentSnapshotVersion + "..."
+                : "§a[DragonBackup] Starting restore of game folder snapshot #" + request.environmentSnapshotVersion + "..."
         );
         return 1;
     }
@@ -1525,9 +1525,9 @@ public final class DragonBackupCommands {
         lines.add("Singleplayer: the world closes and opens again, restored. Server: it stops once the restore is ready; start "
             + "it again.");
         lines.add("What a restore replaced is kept until the second backup after it; chat says where.");
-        lines.add("Before an environment restore, every world in saves/ is backed up too ("
-            + (cfg.backupAllWorldsBeforeEnvironmentRestore ? "on" : "off") + ": setting backupAllWorldsBeforeEnvironmentRestore).");
-        lines.add(RESTORE_USAGE + ": the whole world, and the game folder too if you name an environment snapshot.");
+        lines.add("Before a game folder restore, every world in saves/ is backed up too ("
+            + (cfg.backupAllWorldsBeforeGameFolderRestore ? "on" : "off") + ": setting backupAllWorldsBeforeGameFolderRestore).");
+        lines.add(RESTORE_USAGE + ": the whole world, and the game folder too if you name a game folder snapshot.");
         lines.add(ENVIRONMENT_RESTORE_USAGE + ": only the game folder (mods, configs); the game or server closes to finish it.");
         lines.add(CHUNKS_USAGE + ": only the chunks between two corners (block coordinates); the rest of the world stays as it "
             + "is. Without corners: the chunks a chunk backup holds. Corners can be marked too: /dragonbackup help mark.");

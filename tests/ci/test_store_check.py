@@ -52,7 +52,7 @@ def check(tmp_path, store, every=1):
 
 
 def backup(store, world):
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return proc.stdout + proc.stderr
 

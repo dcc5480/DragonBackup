@@ -11,9 +11,9 @@ builds of the command-line tool to compare before/after a change:
 
 The generated series are built in; series of your own come from Sample Worlds/samples.json
 (tools/samples.py). The series env-series is a game folder (mods, configs, logs) rather than
-worlds: each step is restored from an existing environment store (--env-source, or the one
-samples.json names) and backed up with `backup --environment` next to an empty world; the sizes
-are the environment store's.
+worlds: each step is restored from an existing game folder store (--env-source, or the one
+samples.json names) and backed up with `backup --game-folder` next to an empty world; the sizes
+are the game folder store's.
 """
 import argparse
 import json
@@ -41,7 +41,7 @@ SERIES['gen-long-1.21.11'] = [GENERATED / '1.21.11' / 'long' / f'gen-{i}' for i 
 _own = samples.series()
 DEFAULT_SERIES = [n for n, e in _own.items() if e['bench']] + list(SERIES)[:6]
 SERIES.update((n, e['worlds']) for n, e in _own.items())
-# An environment series: snapshots of an environment store, replayed in order (samples.json's
+# A game folder series: snapshots of a game folder store, replayed in order (samples.json's
 # environment_series: say, a modded server's game folder over months of growing and rotating
 # logs, config edits and mod updates).
 _env = samples.environment_series()
@@ -84,7 +84,7 @@ def bench_env_series(name: str, work: Path, log, source: Path):
         shutil.rmtree(env, ignore_errors=True)
         run(['-q', '--store', str(clone), 'restore', str(version), str(env)], log)
         result['backup_s'].append(run(['-q', '--store', str(world_store), 'backup', str(world),
-                                            '--environment', str(env), '--environment-store', str(store)], log))
+                                            '--game-folder', str(env), '--game-folder-store', str(store)], log))
         result['store_bytes'].append(dir_size(store))
     last = len(ENV_SERIES[name]) - 1
     result['validate_s'] = run(['-q', '--store', str(store), 'validate', str(last), str(env)], log)
@@ -105,7 +105,7 @@ def bench_series(name: str, work: Path, log):
             shutil.rmtree(world)
         world.parent.mkdir(parents=True, exist_ok=True)
         sensitive.copy_tree(snapshot_dir, world)
-        result['backup_s'].append(run(['-q', '--store', str(store), 'backup', str(world), '--no-environment'], log))
+        result['backup_s'].append(run(['-q', '--store', str(store), 'backup', str(world), '--no-game-folder'], log))
         result['store_bytes'].append(dir_size(store))
     last = len(SERIES[name]) - 1
     result['validate_s'] = run(['-q', '--store', str(store), 'validate', str(last), str(world)], log)
@@ -142,7 +142,7 @@ def main():
     parser.add_argument('--series', nargs='*', default=DEFAULT_SERIES, choices=sorted(SERIES) + sorted(ENV_SERIES))
     parser.add_argument('--cli-jar', default=str(REPO / 'core' / 'build' / 'libs' / 'dragonbackup-cli.jar'),
                         help='the command-line tool to run (default: this checkout\'s build)')
-    parser.add_argument('--env-source', default=ENV_SOURCE and str(ENV_SOURCE), help='environment store env-series replays')
+    parser.add_argument('--env-source', default=ENV_SOURCE and str(ENV_SOURCE), help='game folder store env-series replays')
     parser.add_argument('--out', help='Write results JSON here')
     parser.add_argument('--compare', nargs=2, metavar=('OLD', 'NEW'))
     args = parser.parse_args()

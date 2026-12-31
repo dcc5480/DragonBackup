@@ -8,7 +8,7 @@ keep a second copy on another drive, and what happens when a disk is nearly full
 
 By default backups are in `dragon_backups/` in the game folder (singleplayer) or the server
 folder: one folder per world, `dragon_backups/<world>/`, and the game folder's own backups
-in `dragon_backups/_environments/<game folder>/`. Each of these folders is a **store**: a
+in `dragon_backups/_gamefolders/<game folder>/`. Each of these folders is a **store**: a
 database of every backup of that world, and a `private/` folder next to it
 ([the private section](what-is-backed-up.md#the-private-section)).
 
@@ -143,7 +143,7 @@ while to upload.
 
 List the folders in `mirrorFolders` in the [settings](settings.md),
 or give `backup --mirror <folder>` on the command line. Each folder holds the mirrors laid
-out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`, in a
+out as the backup folder is: `<folder>/<world>` and `<folder>/_gamefolders/<name>`, in a
 folder per game folder (`<folder>/<pack name>/<world>`) when the folder is outside the game
 folder, as for `backupStore`. A mirror
 holds the private sections and the logs too, so keep it where only you can read it, as the
@@ -246,7 +246,7 @@ tenth of the world's size, whichever is larger.
   temporary copy is deleted at once.
 
 `force` backs up anyway: `/dragonbackup start force` (also `start all force`,
-`start environment force`, or `force` after a chunk backup's corners). If the disk then
+`start gamefolder force`, or `force` after a chunk backup's corners). If the disk then
 fills up, the backup stops the same way and the store stays whole. The risk is to the
 game: the world may be saving to the same disk, and a save that fails for want of space can
 lose recent changes or damage the world's files. Free some space, or move the backups

@@ -57,7 +57,7 @@ def test_duplicate_palette_entries_diff_and_restore_exactly(tmp_path):
         _write_world(world, _chunk_blob(name, parse_nbt(serialize_nbt(name, root, compress=False), compressed=False)[1],
                                         stamp, pattern))
         worlds.append(world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--name', 'w')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--name', 'w')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     for index in (1, 2):
         manifest = json.loads(next((store / 'snapshots').glob(f'*_{index}.json')).read_text())

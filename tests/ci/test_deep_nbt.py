@@ -32,7 +32,7 @@ def test_nbt_deeper_than_the_engine_reads_is_kept_whole(tmp_path):
     expected = []
     for value in (1, 2):
         _write(world, value)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         expected.append({p: (world / p).read_bytes() for p in ('region/r.0.0.mca', 'data/deep.dat')})
     for index, files in enumerate(expected):

@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.util.DiskFull;
@@ -39,7 +40,7 @@ import java.util.TreeMap;
 
 /**
  * Commands the mods and the plugin run as a subprocess (Help.MOD_COMMANDS: mod-backup,
- * mod-backup-environment, mod-mirror, snapshot-counts, restore-preserve-ignored,
+ * mod-backup-game-folder, mod-mirror, snapshot-counts, restore-preserve-ignored,
  * complete-restore-swap, prune, advance-tempcopy-queue, estimate-size), and restore and
  * restore-files, which people run too. Their arguments, exit codes and JSON outputs are
  * what the mods rely on (mod-interface.md).
@@ -348,15 +349,15 @@ final class ModCommands {
         Path worldPath = path(require(a, "--world-path"));
         Path storePath = path(require(a, "--store-path"));
         Path restorePath = path(a.one("--restore-path"));
-        Path environmentPath = path(a.one("--environment-path"));
-        Path environmentStoreArg = path(a.one("--environment-store-path"));
+        Path environmentPath = path(a.one("--game-folder-path"));
+        Path environmentStoreArg = path(a.one("--game-folder-store-path"));
         Path progressFile = path(a.one("--progress-file"));
         Path notifyPath = path(a.one("--notify-failure-path"));
         Path policyFile = path(a.one("--policy-file"));
-        Path environmentPolicyFile = path(a.one("--environment-policy-file"));
+        Path environmentPolicyFile = path(a.one("--game-folder-policy-file"));
         String worldName = a.one("--world-name");
         String name = a.one("--name");
-        String environmentName = a.one("--environment-name");
+        String environmentName = a.one("--game-folder-name");
         double diffThreshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
         Files.createDirectories(storePath);
         storePath = real(storePath);
@@ -383,7 +384,7 @@ final class ModCommands {
         // range's region files at their store paths, and nothing else is backed up.
         boolean chunkRange = a.one("--from") != null;
         if (chunkRange && (restorePath == null || environmentPath != null)) {
-            String message = "A chunk range backup needs --restore-path (the copied chunks) and no environment.";
+            String message = "A chunk range backup needs --restore-path (the copied chunks) and no game folder.";
             Log.error(message);
             verbose(verbose, "[mod-backup] ERROR: " + message);
             return 1;
@@ -477,10 +478,10 @@ final class ModCommands {
         try (BackupStore store = BackupStore.open(storePath)) {
             if (environmentPath != null) {
                 environmentStorePath = environmentStoreArg != null ? environmentStoreArg
-                        : storePath.getParent().resolve("_environments").resolve(FileOps.sanitizeStoreName(
+                        : PrivateData.gameFolders(storePath.getParent()).resolve(FileOps.sanitizeStoreName(
                         environmentName != null ? environmentName : environmentPath.getFileName().toString()));
                 if (environmentStorePath.equals(storePath)) {
-                    Log.error("Environment store must be separate from world store");
+                    Log.error("Game folder store must be separate from world store");
                     return 1;
                 }
                 List<Path> excludes = new ArrayList<>(environmentWorldRoots);
@@ -491,6 +492,7 @@ final class ModCommands {
                 environmentPolicy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, environmentStorePath,
                         null, null, environmentPolicyFile, excludes);
                 environmentBackupSource = environmentPath;
+                Integer environmentRestoredFrom = restoredFrom(environmentStorePath);  // before its index is deleted
                 if (orphanManifest != null) {
                     Set<Path> active = new HashSet<>();
                     if (tempCopyRoot != null) {
@@ -507,7 +509,7 @@ final class ModCommands {
                     if (Files.exists(staged)) {
                         FileOps.deleteWithRetries(staged);
                     }
-                    verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
+                    verbose(verbose, "[mod-backup] Creating filtered game folder copy: " + environmentPath + " -> " + staged);
                     // What the last backup recorded and is still so stays out of the copy (CopyIndex).
                     CopyIndex.Skips skips = readAll ? null : CopyIndex.open(environmentStorePath, environmentPolicy.compile(environmentPath));
                     CopyIndex.delete(environmentStorePath);  // written again once this backup is validated
@@ -522,7 +524,7 @@ final class ModCommands {
                                 displayName, notifyPath, verbose);
                     }
                     environmentCarried = skips == null ? null : skips.carried();
-                    Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
+                    Log.info("Prepared game folder copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
                             + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
                     environmentBackupSource = staged;
                     Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath,
@@ -568,6 +570,7 @@ final class ModCommands {
                     env.scan = environmentScan;
                     env.unreadable = environmentUnreadable;
                     env.carried = environmentCarried;
+                    env.restoredFrom = environmentRestoredFrom;
                     if (progress != null) {
                         env.onRegionProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, true, bytes);
                         env.onFileProcessed = bytes -> progress.advance(ENVIRONMENT_BACKUP, false, bytes);
@@ -577,13 +580,13 @@ final class ModCommands {
                     environmentVersion = envCreator.create(environmentBackupSource);
                     // Also in the log; the mod shows these to operators after the backup.
                     for (String warning : envCreator.alerts) {
-                        err.println("Warning: environment: " + warning);
+                        err.println("Warning: game folder: " + warning);
                     }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
                     if (progress != null && validate) {
                         addCheckTotals(progress, ENVIRONMENT_VALIDATION, environmentScan, environmentCarried);
                     }
-                    verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
+                    verbose(verbose, "[mod-backup] Game folder snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
                     return environmentFailed(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath,
                             displayName, notifyPath, verbose);
@@ -625,10 +628,7 @@ final class ModCommands {
                 opt.scan = worldScan;
                 opt.minecraftInfoPath = worldPath;
                 opt.range = Main.chunkRangeArgs(a, store, backupSource);
-                if (indexBefore != null && indexBefore.version != indexBefore.newest) {
-                    opt.restoredFrom = indexBefore.version;
-                    Log.info("The world was restored from snapshot " + indexBefore.version + ": this backup goes on from it");
-                }
+                opt.restoredFrom = restoredFrom(indexBefore, "world");
                 if (worldCarried != null) {
                     opt.carried = worldCarried;
                     Log.info(worldCarried.files.size() + " unchanged file(s) left out of the world copy, taken from snapshot "
@@ -701,14 +701,14 @@ final class ModCommands {
                         }
                         envResult = validator(environmentStore, fullValidate, progress, ENVIRONMENT_VALIDATION, environmentCreator)
                                 .validate(environmentVersion, environmentBackupSource, 100);
-                        logValidation("Environment", envResult);
+                        logValidation("Game folder", envResult);
                         if (!envResult.valid.get()) {
-                            errors.add("environment validation failed");
+                            errors.add("game folder validation failed");
                             readAllNext(environmentStore);
                         }
                     } catch (IOException | RuntimeException e) {
-                        errors.add("environment validation error: " + e.getMessage());
-                        Log.exception("Environment validation error: " + e.getMessage(), e);
+                        errors.add("game folder validation error: " + e.getMessage());
+                        Log.exception("Game folder validation error: " + e.getMessage(), e);
                     }
                 }
                 try {
@@ -848,6 +848,20 @@ final class ModCommands {
     }
 
     /** The length of the files a copy left out as unchanged (they count toward what is backed up). */
+    /** The snapshot a folder was restored from since its store's newest one, which its next backup goes on from; else null. */
+    private static Integer restoredFrom(CopyIndex.Index index, String what) {
+        if (index == null || index.version == index.newest) {
+            return null;
+        }
+        Log.info("The " + what + " was restored from snapshot " + index.version + ": this backup goes on from it");
+        return index.version;
+    }
+
+    /** As above for a game folder, before its index is deleted. */
+    private static Integer restoredFrom(Path gameFolderStore) {
+        return restoredFrom(CopyIndex.read(gameFolderStore), "game folder");
+    }
+
     private static long carriedBytes(CopyIndex.Carried carried) {
         long total = 0;
         if (carried != null) {
@@ -891,7 +905,7 @@ final class ModCommands {
         return v;
     }
 
-    /** The progress file's phases (ProgressReporter): the world's, and the game folder's (environment) apart, as their speeds differ. */
+    /** The progress file's phases (ProgressReporter): the world's, and the game folder's apart, as their speeds differ. */
     static final String BACKUP = "backup";
     static final String VALIDATION = "validation";
     static final String ENVIRONMENT_BACKUP = "environment_backup";
@@ -978,8 +992,8 @@ final class ModCommands {
     // ------------------------------------------------------------------------------
 
     /**
-     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N] [--check-store-every N] [--keep-free SIZE]
-     * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or an environment
+     * mod-mirror --store-path STORE [--game-folder-store-path STORE] --mirror DIR... [--check-every N] [--check-store-every N] [--keep-free SIZE]
+     * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or a game folder
      * store's alone, without --store-path) up to date, after a backup and apart from it (the
      * mods run it in the background, at low priority), then checks an Nth of each (MirrorCheck:
      * all of it once every N syncs). With --check-store-every N, an Nth of each store's own
@@ -991,11 +1005,11 @@ final class ModCommands {
      */
     int modMirror(Main.ArgsView a) throws IOException {
         Path store = path(a.one("--store-path"));
-        Path environmentStore = path(a.one("--environment-store-path"));
+        Path environmentStore = path(a.one("--game-folder-store-path"));
         Path notifyPath = path(a.one("--notify-failure-path"));
         Path logStore = store != null ? store : environmentStore;
         if (logStore == null) {
-            throw new Main.UsageException("mod-mirror needs --store-path or --environment-store-path");
+            throw new Main.UsageException("mod-mirror needs --store-path or --game-folder-store-path");
         }
         Log.setup(logStore, "mod-mirror");
         int checkEvery = a.one("--check-every") != null ? Integer.parseInt(a.one("--check-every")) : 0;
@@ -1030,23 +1044,23 @@ final class ModCommands {
     /** What mod-backup does once the game folder's copy or backup failed, before the world's began: returns the exit status. */
     private int environmentFailed(Exception e, Path orphanManifest, Path tempCopyRoot, Path environmentCleanupRoot, Path environmentStorePath,
                                   Path storePath, String displayName, Path notifyPath, boolean verbose) throws IOException {
-        Log.exception("Environment backup failed: " + e.getMessage(), e);
+        Log.exception("Game folder backup failed: " + e.getMessage(), e);
         boolean freed = freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath);
         if (!freed) {
-            Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
+            Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "game folder backup failed: " + e.getMessage(),
                     displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
         }
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "backup_failed");
         n.put("timestamp", Orphans.now());
-        n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath)
+        n.put("reason", "game folder backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath)
                 + (freed ? TEMP_COPIES_FREED : ""));
         n.put("store_path", storePath.toString());
         n.put("environment_store_path", environmentStorePath.toString());
         n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
         n.put("temp_environment_copy_path", environmentCleanupRoot != null ? environmentCleanupRoot.toString() : null);
         writeNotification(notifyPath, n);
-        verbose(verbose, "[mod-backup] ERROR: Environment backup failed: " + e.getMessage());
+        verbose(verbose, "[mod-backup] ERROR: Game folder backup failed: " + e.getMessage());
         return 1;
     }
 
@@ -1065,17 +1079,17 @@ final class ModCommands {
     }
 
     // ------------------------------------------------------------------------------
-    // mod-backup-environment
+    // mod-backup-game-folder
     // ------------------------------------------------------------------------------
 
     int modBackupEnvironment(Main.ArgsView a) throws IOException {
         boolean verbose = a.flag("-v") || a.flag("--verbose");
         boolean validate = !a.flag("--no-validate");
-        Path environmentPath = path(require(a, "--environment-path"));
+        Path environmentPath = path(require(a, "--game-folder-path"));
         Path storePath = path(require(a, "--store-path"));
         Path notifyPath = path(a.one("--notify-failure-path"));
-        Path policyFile = path(a.one("--environment-policy-file"));
-        String environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environmentPath.getFileName().toString();
+        Path policyFile = path(a.one("--game-folder-policy-file"));
+        String environmentName = a.one("--game-folder-name") != null ? a.one("--game-folder-name") : environmentPath.getFileName().toString();
         double threshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
         Path progressFile = path(a.one("--progress-file"));
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
@@ -1084,12 +1098,12 @@ final class ModCommands {
         Path source = environmentPath;
         Path cleanupRoot = null;
         CopyIndex.Carried carried = null;
-        Log.setup(storePath, "mod-backup-environment");
+        Log.setup(storePath, "mod-backup-game-folder");
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("environment_path", environmentPath);
         startArgs.put("backup_source", source);
         startArgs.put("store", storePath);
-        Log.commandStart("mod-backup-environment", startArgs);
+        Log.commandStart("mod-backup-game-folder", startArgs);
         try (BackupStore store = BackupStore.open(storePath)) {
             List<Path> excludes = new ArrayList<>();
             excludes.add(storePath);
@@ -1097,12 +1111,13 @@ final class ModCommands {
                 excludes.add(real(path(e)));
             }
             ScanPolicy policy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, storePath, null, null, policyFile, excludes);
-            Path tempParent = storePath.resolve(".temp-environment-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
+            Path tempParent = storePath.resolve(".temp-gamefolder-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
             sweepEnvironmentCopies(tempParent.getParent());
             cleanupRoot = tempParent;
             Files.createDirectories(tempParent);
             Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
-            verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
+            verbose(verbose, "[mod-backup] Creating filtered game folder copy: " + environmentPath + " -> " + staged);
+            Integer restoredFrom = restoredFrom(storePath);
             CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, policy.compile(environmentPath));
             CopyIndex.delete(storePath);  // written again once this backup is validated
             Path live = environmentPath;
@@ -1111,7 +1126,7 @@ final class ModCommands {
             long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel),
                     unreadable, copyGuard(staged, a));
             carried = skips == null ? null : skips.carried();
-            Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
+            Log.info("Prepared game folder copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
                     + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
             source = staged;
             long environmentSize = sourceSize(source, policy) + carriedBytes(carried);
@@ -1134,6 +1149,7 @@ final class ModCommands {
             opt.policy = policy;
             opt.metadata = meta;
             opt.carried = carried;
+            opt.restoredFrom = restoredFrom;
             opt.readAt = startedAt;
             opt.unreadable = unreadable;
             SourceScan scan = opt.scan = SourceScan.scan(source, true, policy);
@@ -1147,7 +1163,7 @@ final class ModCommands {
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(source);
             for (String warning : creator.alerts) {  // also in the log; the mod shows these to operators
-                err.println("Warning: environment: " + warning);
+                err.println("Warning: game folder: " + warning);
             }
             Map<String, Object> manifest = Manifests.load(store, version);
             if (validate) {
@@ -1157,13 +1173,13 @@ final class ModCommands {
                 }
                 Validator.Result r = validator(store, a.flag("--full-validate"), progress, ENVIRONMENT_VALIDATION, creator)
                         .validate(version, source, 100);
-                logValidation("Environment", r);
+                logValidation("Game folder", r);
                 if (!r.valid.get()) {
                     readAllNext(store);
                     Map<String, Object> n = new LinkedHashMap<>();
                     n.put("status", "validation_failed");
                     n.put("timestamp", Orphans.now());
-                    n.put("reason", "environment validation failed");
+                    n.put("reason", "game folder validation failed");
                     n.put("environment_files_valid", r.filesValid.get());
                     n.put("environment_files_total", r.filesTotal.get());
                     n.put("environment_store_path", storePath.toString());
@@ -1187,13 +1203,13 @@ final class ModCommands {
             writeNotification(notifyPath, n);
             Map<String, Object> endStats = new LinkedHashMap<>();
             endStats.put("version", version);
-            Log.commandEnd("mod-backup-environment", true, endStats);
+            Log.commandEnd("mod-backup-game-folder", true, endStats);
             if (progress != null) {
                 progress.flush(true);
             }
             return 0;
         } catch (IOException | RuntimeException e) {
-            Log.exception("Environment-only backup failed: " + e.getMessage(), e);
+            Log.exception("Game folder backup failed: " + e.getMessage(), e);
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("status", "backup_failed");
             n.put("timestamp", Orphans.now());
@@ -1277,9 +1293,9 @@ final class ModCommands {
     }
 
     static final String ENVIRONMENT_RESTORE_WARNING = String.join(System.lineSeparator(),
-            "This restores an environment snapshot: the game folder's mods, configs and scripts as they were backed up.",
+            "This restores a game folder snapshot: the game folder's mods, configs and scripts as they were backed up.",
             "Mods and scripts are programs: they run with your account's rights when a game starts from the restored",
-            "folder. Restore an environment only from your own backups, or from a source you would trust with a modpack;",
+            "folder. Restore a game folder only from your own backups, or from a source you would trust with a modpack;",
             "a store from someone else deserves the same care as any modpack or world download.",
             "Nothing was restored. Run the same command again with --confirm to restore it.");
 
@@ -1314,7 +1330,7 @@ final class ModCommands {
         boolean commandLine = a.one("--swap-into") == null;
         Path writing = commandLine && emptyOrMissing(output) ? output : null;
         Path progressFile = path(a.one("--progress-file"));
-        boolean restoreEnvironment = a.flag("--restore-environment");
+        boolean restoreEnvironment = a.flag("--restore-game-folder");
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
         Long keepFree = Main.keepFree(a);
         Log.setupIfPresent(storePath, "restore");
@@ -1373,8 +1389,9 @@ final class ModCommands {
             }
             Restorer restorer = new Restorer(store, threads, quiet ? null : err::println);
             if (keptRecord != null && a.one("--swap-into") != null) {
-                restorer.keep = KeptFiles.open(store, version, real(path(a.one("--swap-into"))), output);
+                restorer.keep = KeptFiles.open(store, version, real(path(a.one("--swap-into"))), output, "world".equals(kind));
             }
+            restorer.compare = commandLine && writing == null;
             restorer.spaceGuard = guard;
             restorer.onRegionProcessed = restoreProgress(progress, meter, true);
             restorer.onFileProcessed = restoreProgress(progress, meter, false);
@@ -1397,6 +1414,7 @@ final class ModCommands {
             if (!quiet) {
                 err.println("Restored snapshot " + version + ": " + r.chunksRestored.get() + " chunks, " + r.filesRestored.get() + " files; "
                         + r.chunksFailed.get() + " chunks and " + r.filesFailed.get() + " files failed"
+                        + alreadyThere(r)
                         + (r.leftOut.get() > 0 ? "; " + r.leftOut.get() + " region(s) and file(s) left for the swap to keep as they are" : ""));
             }
             if (!r.ok()) {
@@ -1407,7 +1425,7 @@ final class ModCommands {
             if (restorer.keep != null) {
                 restorer.keep.save(keptRecord, output);
                 Log.info("Left as they are, for the swap to move: " + restorer.keep.count() + " file(s), " + restorer.keep.keptBytes.get()
-                        + " bytes; chunks taken from the world's files: " + restorer.keep.chunksReused.get());
+                        + " bytes; chunks taken from the files there: " + restorer.keep.chunksReused.get());
             }
             if (a.one("--swap-into") != null) {
                 // Restored for a swap (the mods restore while the game goes on): on the disk for
@@ -1418,16 +1436,16 @@ final class ModCommands {
             if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world"))) {
                 if (linked == null) {
                     if (!quiet) {
-                        err.println("No linked environment snapshot found for this world snapshot.");
+                        err.println("No linked game folder snapshot found for this world snapshot.");
                     }
                     return 1;
                 }
-                Path envOutput = path(a.one("--environment-output"));
+                Path envOutput = path(a.one("--game-folder-output"));
                 if (envOutput == null) {
                     String envName = (String) linked.get("environment_name");
                     if (envName == null || envName.isEmpty()) {
                         Path root = (Path) linked.get("environment_root");
-                        envName = root != null ? root.getFileName().toString() : "environment";
+                        envName = root != null ? root.getFileName().toString() : "gamefolder";
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
@@ -1438,6 +1456,7 @@ final class ModCommands {
                     envRestorer.onFileProcessed = restoreProgress(progress, meter, false);
                     envRestorer.outsideLinks = restorer.outsideLinks;
                     envRestorer.spaceGuard = guard;
+                    envRestorer.compare = commandLine && writing == null;
                     Restorer.Result er = envRestorer.restore((Integer) linked.get("version"), envOutput, null);
                     if (meter != null) {
                         meter.finish();
@@ -1472,6 +1491,11 @@ final class ModCommands {
             setAsideIncomplete(writing);
             return 1;
         }
+    }
+
+    /** What a restore into a folder with files in it found there as the snapshot has it (Restorer.compare), for its summary. */
+    private static String alreadyThere(Restorer.Result r) {
+        return r.alreadyThere.get() == 0 ? "" : "; " + r.alreadyThere.get() + " file(s) already as in the snapshot were left as they were";
     }
 
     /** A restore's progress callback: into the progress file, the terminal meter, both or neither (null). */
@@ -1615,7 +1639,7 @@ final class ModCommands {
             "linked_world_snapshot_version", Manifests.PARTIAL_KEY};
 
     static List<Object> listSnapshots(BackupStore store, java.util.Collection<Integer> versions) {
-        // The environment stores the snapshots are linked to (nearly always one), each opened once.
+        // The game folder stores the snapshots are linked to (nearly always one), each opened once.
         Map<String, BackupStore> environments = new HashMap<>();
         try {
             return listSnapshots(store, versions, environments);
@@ -1706,7 +1730,7 @@ final class ModCommands {
                                     + num(es, "diff_files_size") + num(es, "manifest_size"));
                             info.put("environment_store_total_size", es.get(io.github.dcc5480.dragonbackup.core.store.StoreSize.KEY));
                         } catch (IOException | RuntimeException ignored) {
-                            // environment store unavailable
+                            // game folder store unavailable
                         }
                     }
                 }
@@ -1776,12 +1800,14 @@ final class ModCommands {
                 restorer.spaceGuard = SpaceGuard.forRestore(output, auto ? SpaceGuard.reserveFor(bytes) : keepFree, auto);
                 restorer.spaceGuard.checkRoomFor(bytes);
             }
+            restorer.compare = writing == null;
             Restorer.Result r = restorer.restoreSelected(version, output, regions, files);
             reportProblems("Restore error", r.errors);
             reportWarnings(r.warnings);
             long failed = r.filesFailed.get() + (r.chunksFailed.get() > 0 ? 1 : 0);
             if (!quiet) {
-                err.println("Restored selected files: " + (regions.size() + files.size() - failed) + " restored, " + failed + " failed");
+                err.println("Restored selected files: " + (regions.size() + files.size() - failed - r.alreadyThere.get()) + " restored, " + failed + " failed"
+                        + alreadyThere(r));
             }
             if (!r.ok()) {
                 setAsideIncomplete(writing);
@@ -2261,7 +2287,7 @@ final class ModCommands {
     }
 
     /**
-     * A rule file named in an environment restore's state, moved along with the current game
+     * A rule file named in a game folder restore's state, moved along with the current game
      * folder (liveEnv) to rollbackEnv when it is inside it. States from before the mod named
      * them: config/dragonbackup/{fallbackName} of the current game folder.
      */
@@ -2399,7 +2425,7 @@ final class ModCommands {
 
     private static final String EVERYTHING_PUT_BACK = "; everything was put back as it was before the restore";
 
-    /** Which sides of an environment swap's entry existed (swap_entry_sides; a world's are all BOTH). */
+    /** Which sides of a game folder swap's entry existed (swap_entry_sides; a world's are all BOTH). */
     private static final String BOTH = "both";
     private static final String LIVE_ONLY = "live";
     private static final String RESTORED_ONLY = "restored";
@@ -2488,9 +2514,8 @@ final class ModCommands {
         boolean movesFirst = !journal.resumed() || MOVES_FIRST.equals(state.get("swap_order"));
         state.put("swap_order", movesFirst ? MOVES_FIRST : "folder_by_folder");
         KeptFiles.Swap kept = keptFiles(state, entries.subList(0, worldEntries));
-        if (kept != null && !journal.resumed()) {
-            int changed = kept.settle(threads);
-            helperDiagnostic("Files kept as they are: " + kept.count() + (changed > 0 ? "; restored after all, as they changed: " + changed : ""));
+        if (!journal.resumed()) {
+            settle(kept, "world", Collections.<Path>emptyList());
         }
         for (int i = 0; i < entries.size(); i++) {
             Path liveRoot = entries.get(i)[0];
@@ -2534,7 +2559,95 @@ final class ModCommands {
     /** The restore's record of the files it left where they are, or null: it wrote everything. */
     private static KeptFiles.Swap keptFiles(Map<String, Object> state, List<Path[]> worldFolders) throws IOException {
         Object record = state.get("kept_files");
-        return record == null ? null : new KeptFiles.Swap(Paths.get(String.valueOf(record)), worldFolders);
+        return record == null ? null : new KeptFiles.Swap(Paths.get(String.valueOf(record)), output -> {
+            List<KeptFiles.Folder> folders = new ArrayList<>();
+            for (Path[] f : worldFolders) {
+                folders.add(new KeptFiles.Folder(f[0], f[1], f[2], f[1].equals(output) ? "" : SourceScan.relative(output, f[1]) + "/"));
+            }
+            return folders;
+        });
+    }
+
+    /** As above for a game folder's restore (kept_environment_files). */
+    private static KeptFiles.Swap keptGameFolderFiles(Map<String, Object> state) throws IOException {
+        Object record = state.get("kept_environment_files");
+        if (record == null) {
+            return null;
+        }
+        KeptFiles.Folder folder = new KeptFiles.Folder(requireStatePath(state, "live_environment_path"),
+                requireStatePath(state, "restored_environment_path"), requireStatePath(state, "rollback_environment_path"), "");
+        return new KeptFiles.Swap(Paths.get(String.valueOf(record)), output -> Collections.singletonList(folder));
+    }
+
+    /**
+     * ... and for the worlds restored with it (worlds, as restoredWorlds gives them). A snapshot of
+     * several world folders was restored as a folder of them, which the mods then put beside each other.
+     */
+    private static KeptFiles.Swap keptWorldFiles(Map<String, Object> state, List<Path[]> worlds) throws IOException {
+        Object record = state.get("kept_files");
+        if (record == null || worlds.isEmpty()) {
+            return null;
+        }
+        return new KeptFiles.Swap(Paths.get(String.valueOf(record)), output -> {
+            List<KeptFiles.Folder> folders = new ArrayList<>();
+            boolean several = state.get("restored_world_relpaths") instanceof List && !((List<?>) state.get("restored_world_relpaths")).isEmpty();
+            for (Path[] w : worlds) {
+                folders.add(new KeptFiles.Folder(w[0], w[2], w[1], several ? w[2].getFileName() + "/" : ""));
+            }
+            return folders;
+        });
+    }
+
+    /** Before a swap moves anything: see KeptFiles.Swap.settle. */
+    private void settle(KeptFiles.Swap kept, String what, List<Path> whole) throws IOException {
+        if (kept != null) {
+            int changed = kept.settle(threads, whole);
+            helperDiagnostic("Files of the " + what + " kept as they are: " + kept.count()
+                    + (changed > 0 ? "; restored after all, as they changed: " + changed : ""));
+        }
+    }
+
+    /**
+     * The folders of the worlds restored together with the game folder: {live, old, restored} of each
+     * (none if the game folder alone is restored).
+     */
+    @SuppressWarnings("unchecked")
+    private static List<Path[]> restoredWorlds(Map<String, Object> state) throws IOException {
+        List<Path[]> worlds = new ArrayList<>();
+        if (Boolean.TRUE.equals(state.get("environment_only_restore"))) {
+            return worlds;
+        }
+        Path liveEnv = requireStatePath(state, "live_environment_path");
+        Path restoredEnv = requireStatePath(state, "restored_environment_path");
+        Path rollbackEnv = requireStatePath(state, "rollback_environment_path");
+        Path liveWorld = requireStatePath(state, "live_world_path");
+        Path restoredWorld = state.get("restored_world_path") == null ? null : requireStatePath(state, "restored_world_path");
+        worlds.add(new Path[]{liveWorld, requireStatePath(state, "rollback_world_path"), restoredWorld});
+        // The other folders the world restore wrote (Bukkit's <level>_nether and the
+        // like), as the mod lists them.
+        Object others = state.get("restored_world_relpaths");
+        if (others instanceof List) {
+            for (Object r : (List<Object>) others) {
+                Path live = insideRelpath(r) ? liveEnv.resolve((String) r).normalize() : null;
+                if (live != null && !live.equals(liveWorld.normalize())) {
+                    worlds.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize(), restoredEnv.resolve((String) r).normalize()});
+                }
+            }
+        }
+        return worlds;
+    }
+
+    /** Whether folder is in the game folder itself, not where a link in it leads: only the links would move. */
+    private static boolean inside(Path gameFolder, Path folder) {
+        for (Path p = folder; p != null; p = p.getParent()) {
+            if (p.equals(gameFolder)) {
+                return true;
+            }
+            if (!FileOps.isRealDirectory(p)) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /** Where a game folder restore is prepared, in it, and others beside a folder (the mods' WORLD_SIDE_SESSIONS). */
@@ -2800,14 +2913,22 @@ final class ModCommands {
         Object rawSides = state.get("swap_entry_sides");
         try {
             if (KEEP.equals(state.get("swap_step"))) {
-                List<Path[]> folders = new ArrayList<>();
-                for (Object e : entries.subList(0, entries.size() - throughLinkCount(state))) {
-                    List<Object> p = (List<Object>) e;
-                    folders.add(new Path[]{Paths.get(String.valueOf(p.get(0))), Paths.get(String.valueOf(p.get(1))), Paths.get(String.valueOf(p.get(2)))});
+                List<KeptFiles.Swap> all = new ArrayList<>();
+                if (state.get("live_environment_path") != null) {
+                    all.add(keptWorldFiles(state, restoredWorlds(state)));
+                    all.add(keptGameFolderFiles(state));
+                } else {
+                    List<Path[]> folders = new ArrayList<>();
+                    for (Object e : entries.subList(0, entries.size() - throughLinkCount(state))) {
+                        List<Object> p = (List<Object>) e;
+                        folders.add(new Path[]{Paths.get(String.valueOf(p.get(0))), Paths.get(String.valueOf(p.get(1))), Paths.get(String.valueOf(p.get(2)))});
+                    }
+                    all.add(keptFiles(state, folders));
                 }
-                KeptFiles.Swap kept = keptFiles(state, folders);
-                if (kept != null) {
-                    kept.moveBack();
+                for (KeptFiles.Swap kept : all) {
+                    if (kept != null) {
+                        kept.moveBack();
+                    }
                 }
             }
             for (int i = Math.min(failed, entries.size() - 1); i >= 0; i--) {
@@ -2871,7 +2992,7 @@ final class ModCommands {
         moveIntoPlace(journal, i, entries, live, restored, rollback, BOTH);
     }
 
-    /** side: which of live and restored there are (an environment's entry may be in one only). */
+    /** side: which of live and restored there are (a game folder's entry may be in one only). */
     private static void moveIntoPlace(SwapJournal journal, int i, List<Path[]> entries, Path live, Path restored, Path rollback,
                                       String side) throws IOException {
         if (!journal.done(i, "clear_rollback")) {
@@ -2938,42 +3059,38 @@ final class ModCommands {
         Path liveEnv = requireStatePath(state, "live_environment_path");
         Path restoredEnv = requireStatePath(state, "restored_environment_path");
         Path rollbackEnv = requireStatePath(state, "rollback_environment_path");
-        boolean environmentOnly = Boolean.TRUE.equals(state.get("environment_only_restore"));
-        Path liveWorld = requireStatePath(state, "live_world_path");
-        Path rollbackWorld = requireStatePath(state, "rollback_world_path");
         if (!journal.resumed()) {
             if (!Files.exists(restoredEnv)) {
-                throw new IOException("Prepared restored environment is missing: " + restoredEnv);
+                throw new IOException("Prepared restored game folder is missing: " + restoredEnv);
             }
             if (!Files.exists(liveEnv)) {
-                throw new IOException("Live environment path is missing before deferred swap: " + liveEnv);
+                throw new IOException("Live game folder path is missing before deferred swap: " + liveEnv);
             }
         }
         // The current rule files (the mod names them), where they are once the current game
         // folder has become rollbackEnv.
         Path worldRules = currentRuleFile(state, "world_backup_policy_file", "world-backup.txt", liveEnv, rollbackEnv);
         Path worldRestoreRules = currentRuleFile(state, "world_restore_policy_file", "world-restore.txt", liveEnv, rollbackEnv);
-        Path envRules = currentRuleFile(state, "environment_backup_policy_file", "environment-backup.txt", liveEnv, rollbackEnv);
-        Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file", "environment-restore.txt", liveEnv,
+        Path envRules = currentRuleFile(state, "environment_backup_policy_file", "gamefolder-backup.txt", liveEnv, rollbackEnv);
+        Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file", "gamefolder-restore.txt", liveEnv,
                 rollbackEnv);
-        // Worlds restored together with the environment: their own restore handled them, so
-        // the environment's must not carry the old world's files into them.
-        List<Path[]> worlds = new ArrayList<>();
-        if (!environmentOnly) {
-            worlds.add(new Path[]{liveWorld, rollbackWorld});
-            // The other folders the world restore wrote (Bukkit's <level>_nether and the
-            // like), as the mod lists them.
-            Object others = state.get("restored_world_relpaths");
-            if (others instanceof List) {
-                for (Object r : (List<Object>) others) {
-                    Path live = insideRelpath(r) ? liveEnv.resolve((String) r).normalize() : null;
-                    if (live != null && !live.equals(liveWorld.normalize())) {
-                        worlds.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize()});
-                    }
+        // Worlds restored together with the game folder: their own restore handled them, so
+        // the game folder's must not carry the old world's files into them.
+        List<Path[]> worlds = restoredWorlds(state);
+        KeptFiles.Swap keptOfWorlds = keptWorldFiles(state, worlds);
+        KeptFiles.Swap keptOfFolder = keptGameFolderFiles(state);
+        if (!journal.resumed()) {
+            List<Path> linked = new ArrayList<>();
+            for (Path[] w : worlds) {
+                if (!inside(liveEnv, w[0])) {
+                    linked.add(w[0]);
                 }
             }
+            settle(keptOfWorlds, "world", linked);
+            settle(keptOfFolder, "game folder", Collections.<Path>emptyList());
         }
         List<String> preserveSteps = new ArrayList<>();
+        preserveSteps.add(KEEP);
         for (int w = 0; w < worlds.size(); w++) {
             preserveSteps.add("preserve_world_" + w);
             preserveSteps.add("preserve_world_" + w + "_moves");
@@ -2981,7 +3098,7 @@ final class ModCommands {
         preserveSteps.add("preserve_env");
         preserveSteps.add("preserve_env_moves");
         journal.steps(preserveSteps.toArray(new String[0]));
-        // What environment backups left out (world folders the server named, the stores):
+        // What game folder backups left out (world folders the server named, the stores):
         // kept as it is.
         List<String> kept = new ArrayList<>();
         Object rels = state.get("environment_preserve_exclude_relpaths");
@@ -3055,6 +3172,9 @@ final class ModCommands {
                 swapped.add(e);
                 sides.add(BOTH);
             }
+            if (keptOfFolder != null) {
+                keptOfFolder.leave(inPlace, byCase ? name -> name : PortableNames::folded);
+            }
             state.put("swap_entry_sides", new ArrayList<Object>(sides));
             state.put("swap_kept_in_place", new ArrayList<Object>(inPlace));
             if (Files.exists(rollbackEnv, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -3069,6 +3189,14 @@ final class ModCommands {
             moveIntoPlace(journal, i, swapped, e[0], e[1], e[2], sides == null ? BOTH : sides.get(i));
         }
         int at = sides == null ? 0 : swapped.size();  // where the preserve steps are journaled
+        if ((keptOfWorlds != null || keptOfFolder != null) && !journal.done(at, KEEP)) {
+            journal.begin(at, KEEP, swapped);
+            for (KeptFiles.Swap k : new KeptFiles.Swap[]{keptOfWorlds, keptOfFolder}) {
+                if (k != null) {
+                    k.moveIn();
+                }
+            }
+        }
         worldRules = afterMoves(worldRules, liveEnv, rollbackEnv);
         worldRestoreRules = afterMoves(worldRestoreRules, liveEnv, rollbackEnv);
         envRules = afterMoves(envRules, liveEnv, rollbackEnv);
@@ -3083,7 +3211,8 @@ final class ModCommands {
             }
             addStats(worldPreserve, preserveStep(journal, at, swapped, "preserve_world_" + w, e[1], e[0],
                     Preserve.backupPolicy(e[1], "world", worldRules, null), Preserve.restorePolicy(e[1], "world", worldRestoreRules),
-                    Collections.<String>emptyList(), Collections.<String>emptyList()));
+                    Collections.<String>emptyList(), Collections.<String>emptyList(),
+                    keptOfWorlds == null ? Collections.<String>emptyNavigableSet() : keptOfWorlds.keptIn(w)));
         }
         List<Path> envExcludes = new ArrayList<>();
         for (String k : kept) {
@@ -3094,7 +3223,13 @@ final class ModCommands {
         untouched.addAll(inPlace);
         Map<String, Object> envPreserve = preserveStep(journal, at, swapped, "preserve_env", rollbackEnv, liveEnv,
                 Preserve.backupPolicy(rollbackEnv, "environment", envRules, envExcludes),
-                Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, untouched);
+                Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, untouched,
+                keptOfFolder == null ? Collections.<String>emptyNavigableSet() : keptOfFolder.keptIn(0));
+        for (KeptFiles.Swap k : new KeptFiles.Swap[]{keptOfWorlds, keptOfFolder}) {
+            if (k != null) {
+                k.writeIndex();
+            }
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", worldPreserve);
         out.put("environment_preserve", envPreserve);
@@ -3259,7 +3394,7 @@ final class ModCommands {
                 out.println(Json.write(j, true));
             } else if (!quiet) {
                 out.println("prepared".equals(status) ? "Completed deferred world restore swap."
-                        : "prepared_chunks".equals(status) ? "Completed deferred chunk restore." : "Completed deferred environment restore swap.");
+                        : "prepared_chunks".equals(status) ? "Completed deferred chunk restore." : "Completed deferred game folder restore swap.");
             }
             return 0;
         } catch (IOException | RuntimeException e) {
@@ -3383,9 +3518,9 @@ final class ModCommands {
                 out.println(Json.write(summary, true));
             } else if (!quiet) {
                 out.println("Advanced temp copy queue: deleted " + summary.get("deleted_world") + " world / " + summary.get("deleted_environment")
-                        + " environment / " + summary.get("deleted_pre_restore") + " pre-restore / " + summary.get("deleted_moved_store")
+                        + " game folder / " + summary.get("deleted_pre_restore") + " pre-restore / " + summary.get("deleted_moved_store")
                         + " moved store; queued " + summary.get("queued_world") + " world / " + summary.get("queued_environment")
-                        + " environment / " + summary.get("queued_pre_restore") + " pre-restore / " + summary.get("queued_moved_store")
+                        + " game folder / " + summary.get("queued_pre_restore") + " pre-restore / " + summary.get("queued_moved_store")
                         + " moved store.");
             }
             return 0;

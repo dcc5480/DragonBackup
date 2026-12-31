@@ -21,7 +21,7 @@ def write(root, files):
 
 
 def backup(store, root):
-    proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(root), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -109,7 +109,7 @@ def orphan_manifest(path, entries):
 
 def test_temporary_copies_are_queued_then_deleted(tmp_path):
     """advance-tempcopy-queue (before each backup) deletes the copies queued the time before,
-    with their environment copies, and queues the other leftovers for the next time."""
+    with their game folder copies, and queues the other leftovers for the next time."""
     temp_base, store = tmp_path / '.temp-copies', tmp_path / 'dragon_backups' / 'World1'
     queued, fresh = temp_base / 'dragonbackup_old', temp_base / 'dragonbackup_new'
     write(queued, {'world/level.dat': 'old', '__environment__/env/mods.txt': 'env'})
@@ -894,9 +894,9 @@ def test_validate_lists_files_the_world_no_longer_has(tmp_path):
 def test_options_of_other_commands_are_refused(tmp_path):
     source, store = tmp_path / 'source', tmp_path / 'store'
     write(source, {'level.dat': 'level'})
-    proc = cli('--store', str(store), 'backup', str(source), '--no-environment', '--dry-run')
+    proc = cli('--store', str(store), 'backup', str(source), '--no-game-folder', '--dry-run')
     assert proc.returncode == 2 and 'backup has no option --dry-run' in proc.stderr
     assert not store.exists()
     # The mods' own, which the help leaves out, are taken.
-    proc = cli('--store', str(store), 'backup', str(source), '--no-environment', '--initiated-by', 'player', '--initiated-by-name', 'Alex')
+    proc = cli('--store', str(store), 'backup', str(source), '--no-game-folder', '--initiated-by', 'player', '--initiated-by-name', 'Alex')
     assert proc.returncode == 0, proc.stdout + proc.stderr

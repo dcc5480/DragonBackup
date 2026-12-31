@@ -18,7 +18,7 @@ backups (0: a quarter of the cores, from 1 to 4) and `restoreThreads` for restor
 the cores, at most 8). On Java 17 and later it adds `--enable-native-access=ALL-UNNAMED`, as
 SQLite's driver loads a native library.
 
-Backups (`mod-backup`, `mod-backup-environment`) run below the game's priority:
+Backups (`mod-backup`, `mod-backup-game-folder`) run below the game's priority:
 `nice -n 5 java ... --priority below-normal` (`nice` where there is one; `--priority` sets the
 engine's thread priority, which Windows honors and Linux and macOS ignore). They give way
 only when the game wants the CPU, so on a computer with cores to spare a backup takes as
@@ -58,7 +58,7 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
 5. **Report** the result from the notification file: in chat (players with Dragon Backup
    level 0 or more, `notifyOpsOnly`) and in the game log.
 
-`/dragonbackup start environment` skips steps 1-3 and runs `mod-backup-environment` on
+`/dragonbackup start gamefolder` skips steps 1-3 and runs `mod-backup-game-folder` on
 the game folder. A Bukkit server with several world folders copies them all into one
 bundle (`worlds/<folder>/...`) and passes the others with `--additional-world-path`, so
 they become one snapshot.
@@ -69,7 +69,7 @@ they become one snapshot.
 java -jar dragonbackup-cli.jar --threads 4 mod-backup \
   --world-path /srv/mc/world --store-path /srv/mc/dragon_backups/world \
   --restore-path /srv/mc/dragon_backups/.temp-copies/dragonbackup_20261008_120000_42/world \
-  --world-name world --environment-path /srv/mc --environment-name mc \
+  --world-name world --game-folder-path /srv/mc --game-folder-name mc \
   --validate --diff-threshold 0.5 \
   --notify-failure-path /srv/mc/dragon_backups/world/private/logs/notify/dragonbackup_notify_1759924800000.json \
   --progress-file /srv/mc/dragon_backups/.temp-copies/progress.json --verbose
@@ -83,7 +83,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--restore-path` | The temporary copy to back up instead of `--world-path`; deleted after a valid backup. |
 | `--world-name`, `--name` | The world's name, and the snapshot's name (scheduled and pre-restore backups name theirs). |
 | `--policy-file`, `--exclude-path P` | Extra ignore rules, and paths to leave out (the store and temporary folders). |
-| `--environment-path`, `--environment-name`, `--environment-store-path`, `--environment-policy-file` | Also back up this game folder into the environment store (default `_environments/<name>` next to the store), linked to the world snapshot. |
+| `--game-folder-path`, `--game-folder-name`, `--game-folder-store-path`, `--game-folder-policy-file` | Also back up this game folder into the game folder store (default `_gamefolders/<name>` next to the store), linked to the world snapshot. |
 | `--validate` / `--no-validate`, `--full-validate` | Check the snapshot against the copy afterwards (the default; see [validation](validation.md)); `--full-validate` rebuilds everything. |
 | `--diff-threshold` | The `diffThreshold` setting. |
 | `--copied-at MS`, `--read-all` | When the temporary copy began (milliseconds since 1970): files modified shortly before it are read again by the next backup; and the `readAllFiles` setting. |
@@ -93,12 +93,12 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--progress-file` | Where to write progress (below). |
 | `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |
 | `--initiated-by K`, `--initiated-by-name N`, `--initiated-by-uuid U`, `--note T` | Who asked for the backup (`player`, `console`, `command` or `schedule`; the name and UUID) and their note: metadata `initiated_by` and `note`. The mods pass them as `--option=value`, so a value may start with `-`. |
-| `--from X,Z --to X,Z --dimension DIR` | A chunk range backup (chunk coordinates; `DIR` is the region folder as the store names it). `--restore-path` then holds copies of only the range's chunks, at their store paths; there is no environment. |
+| `--from X,Z --to X,Z --dimension DIR` | A chunk range backup (chunk coordinates; `DIR` is the region folder as the store names it). `--restore-path` then holds copies of only the range's chunks, at their store paths; there is no game folder. |
 | `--keep-free=0` | A forced backup or restore (`force`): no space kept free. |
 | `--verbose`, `-v` | Print each step. |
 
-`mod-backup-environment` takes `--environment-path`, `--store-path` (the environment
-store), `--environment-name`, `--environment-policy-file`, `--exclude-path`, `--name`,
+`mod-backup-game-folder` takes `--game-folder-path`, `--store-path` (the game folder
+store), `--game-folder-name`, `--game-folder-policy-file`, `--exclude-path`, `--name`,
 the request options, the validation and diff options, `--notify-failure-path` and
 `--verbose`. Both record `source_size` (bytes backed up) in the snapshot's metadata.
 
@@ -145,7 +145,7 @@ Written to `--notify-failure-path` when the backup ends, whatever the outcome (t
 
 ### Progress file
 
-With `--progress-file` (`mod-backup`, `mod-backup-environment`, `restore`), the engine
+With `--progress-file` (`mod-backup`, `mod-backup-game-folder`, `restore`), the engine
 keeps a JSON file of its phase (`environment_backup`, `backup`, `environment_validation`,
 `validation`, `restore`: the game folder's backup and check apart from the world's, as
 their speeds differ) and, per phase, the region files and other files done and in total
@@ -155,7 +155,7 @@ done and in total (`<phase>_work_completed`, `<phase>_work_total`): the files' l
 their time. A file the copy left out as unchanged counts as a file only, in the backup and
 in the check, as neither reads it. A total of -1 means the phase has not counted its files
 yet. Updates are merged under a lock file
-at most once a second, so several processes (the world and the environment, a pre-restore
+at most once a second, so several processes (the world and the game folder, a pre-restore
 backup and the restore) can share one file; a restore keeps totals already in the file, so
 the mod can write the restore's totals (from `snapshot-counts --json`: `region_file_count`,
 `other_file_count`, `total_bytes`, `work`) before the pre-restore backup starts.
@@ -173,7 +173,7 @@ above the hotbar during restores (`/dragonbackup progress on|off` per player, ke
 
 ### Warnings
 
-Lines starting with `Warning: environment: ` (for example a world found in the game
+Lines starting with `Warning: game folder: ` (for example a world found in the game
 folder, or paths the ignore rules left out) are collected by the mod and sent to
 operators after the backup.
 
@@ -181,9 +181,9 @@ operators after the backup.
 
 After a backup succeeds, a mod with `mirrorFolders` set starts the engine again, in the
 background and at the lowest priority (Starting the engine), to bring the mirrors up to
-date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
+date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--game-folder-store-path
 STORE] --mirror DIR [--mirror DIR ...] --check-every N --notify-failure-path FILE` (an
-environment backup alone: `--environment-store-path` only). Like a backup, it takes
+game folder backup alone: `--game-folder-store-path` only). Like a backup, it takes
 `--keep-free SIZE` (default auto) for each mirror's drive. It reads the stores without their
 write lock, so the next backup does not wait for it; the mod runs one per store at a time, and
 once more if a backup ended meanwhile. After syncing, it checks an Nth of each mirror (the
@@ -219,19 +219,19 @@ next backup (java-engine.md, "Damage in the store").
 
 A restore never replaces files the running game has open:
 
-1. The mod backs up the current world (and the environment) first, named as a
-   pre-restore backup; for an environment restore with
-   `backupAllWorldsBeforeEnvironmentRestore`, every other world in `saves/` too.
+1. The mod backs up the current world (and the game folder) first, named as a
+   pre-restore backup; for a game folder restore with
+   `backupAllWorldsBeforeGameFolderRestore`, every other world in `saves/` too.
 2. `restore SNAPSHOT OUTPUT --progress-file F` rebuilds the snapshot in
    `<tempCopyBase>/restore-sessions/dragonbackup_restore_<time>` (`snapshot-counts --json`
    gives the totals first), and
-   `restore-preserve-ignored --source-path OLD --dest-path NEW --snapshot-kind world|environment
+   `restore-preserve-ignored --source-path OLD --dest-path NEW --snapshot-kind world|game folder
    --backup-policy-file F --restore-policy-file F` moves what persists from the old world
    into the restored one: the paths the backup left out (by its ignore rules) unless a
    negated restore rule drops them, and the paths the restore rules keep (defaults in
    `Preserve.java`: `*_KEPT_ON_RESTORE`, `SHARED_DROPPED_ON_RESTORE`). The mods pass their
    shared rule files (`rules/world-backup.txt`, `rules/world-restore.txt` and the
-   environment ones in their config folder); a folder's own rules
+   game folder ones in their config folder); a folder's own rules
    (`dragonbackup/rules/backup.txt` and `restore.txt`, which the mods create in each world at
    server start) are read from the folder and come after them.
    Each moves whole and replaces the restored copy, if the snapshot had one; restored
@@ -240,14 +240,15 @@ A restore never replaces files the running game has open:
    rule takes back comes from the snapshot, and the rest of the folder moves piece by piece.
    So the restore need not write them: with `--swap-into LIVE --snapshot-kind K
    --backup-policy-file F --restore-policy-file F [--exclude-path REL ...]` (the rules the
-   swap will use, and for an environment the paths it keeps as they are) `restore` leaves
+   swap will use, and for a game folder the paths it keeps as they are) `restore` leaves
    out every path that persists, except inside a dropped folder, and the result after the
    swap is the same. Not for a snapshot of several world folders (Bukkit's), whose paths
    are not the live folder's.
-   A restore of the world alone also adds `--keep-unchanged RECORD` (`kept-files.json` in the
-   session folder): files the world has already as the snapshot has them are not written,
-   and RECORD lists them. The state file names it (`kept_files`), and the swap moves those files
-   from the old folder into the restored one
+   A restore also adds `--keep-unchanged RECORD` (in the session folder: `kept-files.json` for a
+   world, `kept-game-folder-files.json` for a game folder). Files that are there already as the
+   snapshot has them are not written, and RECORD lists them. The state file names it
+   (`kept_files`, `kept_environment_files`), and the swap moves those files from the old folder
+   into the restored one
    ([java-engine.md](java-engine.md#restores-that-write-only-what-differs)).
 3. The world is closed: singleplayer leaves to a screen saying it is being restored (no
    buttons; `SingleplayerRestoreFlow`), a dedicated server stops. The mod swaps the folders once the server has saved and closed its worlds
@@ -263,7 +264,7 @@ A restore never replaces files the running game has open:
    start says the restore was finished, or why not and where the helper's log is. Tests
    only: while a file named like the state file plus `.test-busy` exists, a swap with
    `--defer-if-busy` finds the world in use on any system.
-4. An environment restore (and every Bukkit world restore, since Bukkit disables plugins
+4. A game folder restore (and every Bukkit world restore, since Bukkit disables plugins
    before it saves) writes a state file and starts
    `complete-restore-swap --state-file F --wait-pid PID --wait-lock F.game` as a detached
    process. It waits for the game process to exit and then swaps the folders. The game holds
@@ -271,17 +272,17 @@ A restore never replaces files the running game has open:
    by that lock (`ModCommands.waitForGameExit`): in a launcher's sandbox, looking a process up
    may be refused or never answered. Without the lock (a drive that has none) it goes by the
    process alone. After the wait it reads the state again, and does nothing if the restore is
-   no longer prepared. For an environment restore it also lists the game folder's entries
+   no longer prepared. For a game folder restore it also lists the game folder's entries
    before the wait, and every 0.5 s after it until they have stayed the same for 2 s (10 s at
    most). What was there while the game ran and is missing twice in a row is taken for a
    launcher's, set up for each start. The state records those names (`removed_on_close`), and
    the swap does not put them back, or leaves them alone if they are there again
    (`ModCommands.removedOnClose`). The helper's log names them, and the next start tells the
    player, with where the backup's copies are. Dawn's Auto Sync works so. The state lists what
-   environment backups left out (`environment_preserve_exclude_relpaths`: the world
+   game folder backups left out (`environment_preserve_exclude_relpaths`: the world
    folders the server reports, the stores), which the swap keeps as it is, and for a world
-   restored with the environment the folders its restore wrote (`restored_world_relpaths`,
-   besides the world itself), which the environment's preservation leaves alone. It also
+   restored with the game folder the folders its restore wrote (`restored_world_relpaths`,
+   besides the world itself), which the game folder's preservation leaves alone. It also
    names the rule files in use (`world_backup_policy_file`, `world_restore_policy_file`,
    `environment_backup_policy_file`, `environment_restore_policy_file`): the swap reads
    them from the old game folder, where they were before the restore. Paths in the state
@@ -291,7 +292,7 @@ A restore never replaces files the running game has open:
    whole (the world, the stores) stays where it is (`swap_kept_in_place`). The helper runs
    from a copy of the engine jar in the restore's session folder, not from `config/`. Before
    restoring a world into the restored game folder, the mod removes any copy of it the
-   environment snapshot held, and spreads a restored snapshot of several folders (Bukkit's
+   game folder snapshot held, and spreads a restored snapshot of several folders (Bukkit's
    `<level>_nether`, ...) into the game folder.
    A server that is not on Windows adds `--or-when-told`, and stays until the swap is done
    (`BackupProcess.letHelperSwap`): once its server thread has ended, it writes a line to the
@@ -327,7 +328,7 @@ A restore asked for with `force` (`/dragonbackup restore ... force`) is run with
 - `list --json` lists snapshots for `/dragonbackup list` and `/dragonbackup info`: besides
   sizes and counts, each entry has `note`, `initiated_by`, `source_size`,
   `linked_environment_snapshot_version` (world snapshots), `linked_world_snapshot_version`
-  (environment snapshots) and `chunk_range` (chunk range backups). A snapshot whose file
+  (game folder snapshots) and `chunk_range` (chunk range backups). A snapshot whose file
   cannot be read has only `version` and `error`. The mod takes the snapshots' numbers from the
   names in the store's `snapshots/` folder and asks only for those it shows
   (`--snapshots 41,40,39`), so its commands take as long with a thousand snapshots as with ten.
@@ -338,6 +339,6 @@ A restore asked for with `force` (`/dragonbackup restore ... force`) is run with
   deletes those left by failed backups, and `advance-tempcopy-queue --temp-base DIR --json`
   runs before each backup and restore when `autoPruneTempCopies` is on: it deletes the
   copies queued the time before and queues the stale ones for the next time.
-- `estimate-size --source-path P --snapshot-kind world|environment --store-path S
+- `estimate-size --source-path P --snapshot-kind world|game folder --store-path S
   --policy-file F --exclude-path P` reports how much a backup would read after the ignore
   rules.

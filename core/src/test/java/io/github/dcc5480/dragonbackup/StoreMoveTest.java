@@ -428,4 +428,22 @@ class StoreMoveTest {
         assertEquals("<backupStore>\\World1 (C)", ChatPaths.replacePrefix("D:\\Backups\\Pack\\World1 (C)", "D:\\Backups\\Pack", "<backupStore>", "<backupStore>"));
         assertEquals("~/x", ChatPaths.replacePrefix("/home/alex/x", "/home/alex", "~", "~"));
     }
+
+    /** Settings and rule files as test builds before 2026-12-31 named them go on under their names now. */
+    @Test
+    void settingsAndRuleFilesOfTestBuildsAreRenamed(@TempDir Path dir) throws Exception {
+        Path mod = dir.resolve("dragonbackup");
+        Files.createDirectories(mod.resolve("rules"));
+        Files.write(mod.resolve("dragonbackup.json"),
+            "{\"backupEnvironment\": false, \"backupAllWorldsBeforeEnvironmentRestore\": false, \"storeCheckEvery\": 12}".getBytes("UTF-8"));
+        Files.write(mod.resolve("rules/environment-backup.txt"), "?my-secret.txt\n".getBytes("UTF-8"));
+        DragonBackupConfig.setModDirectory(mod);
+        DragonBackupConfig config = DragonBackupConfig.load();
+        assertTrue(config.problem() == null, String.valueOf(config.problem()));
+        assertTrue(!config.backupGameFolder && !config.backupAllWorldsBeforeGameFolderRestore && config.storeCheckEvery == 12);
+        String saved = new String(Files.readAllBytes(mod.resolve("dragonbackup.json")), "UTF-8");
+        assertTrue(saved.contains("backupGameFolder") && !saved.contains("nvironment"), saved);
+        assertEquals("?my-secret.txt\n", new String(Files.readAllBytes(mod.resolve("rules/gamefolder-backup.txt")), "UTF-8"));
+        assertTrue(!Files.exists(mod.resolve("rules/environment-backup.txt")) && Files.exists(mod.resolve("rules/gamefolder-restore.txt")));
+    }
 }

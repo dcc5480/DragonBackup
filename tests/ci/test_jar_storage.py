@@ -71,7 +71,7 @@ def mod(version: int) -> dict:
 
 
 def backup(store, world):
-    p = cli('--store', store, 'backup', world, '--no-environment')
+    p = cli('--store', store, 'backup', world, '--no-game-folder')
     assert p.returncode == 0, p.stdout + p.stderr
 
 
@@ -310,7 +310,7 @@ def test_a_jar_larger_than_memory_allows_is_split_as_it_is_read(tmp_path):
     small = java_command(['-Xmx192m'])
 
     def backup_small():
-        p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-environment'],
+        p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-game-folder'],
                            env=java_env(), capture_output=True, text=True)
         assert p.returncode == 0, p.stdout + p.stderr
         assert 'stored whole' not in p.stdout + p.stderr
@@ -327,7 +327,7 @@ def test_a_jar_larger_than_memory_allows_is_split_as_it_is_read(tmp_path):
         stored = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
     assert stored < (100 << 20) * 1.05, 'the second version shares the first one\'s entries'
     (world / 'big.jar').write_bytes(jar({'one.bin': noise(7, 30 << 20), 'two.bin': noise(8, 40 << 20)}, method=zipfile.ZIP_STORED))
-    p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-environment'],
+    p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-game-folder'],
                        env=java_env(), capture_output=True, text=True)
     assert p.returncode == 0, p.stdout + p.stderr
     with db(store) as c:
@@ -346,7 +346,7 @@ def test_jars_are_split_with_many_threads_and_little_memory(tmp_path):
         (world / f'small{i}.jar').write_bytes(jar({'x.bin': noise(100 + i, 900_000)}, method=zipfile.ZIP_STORED))
     for i in range(4):
         store = tmp_path / f'store{i}'
-        p = subprocess.run(java_command(['-Xmx192m']) + ['--store', str(store), '--threads', '12', 'backup', str(world), '--no-environment'],
+        p = subprocess.run(java_command(['-Xmx192m']) + ['--store', str(store), '--threads', '12', 'backup', str(world), '--no-game-folder'],
                            env=java_env(), capture_output=True, text=True)
         assert p.returncode == 0, p.stdout + p.stderr
         with db(store) as c:
@@ -668,10 +668,10 @@ def test_a_mirror_holds_the_jar_groups_and_can_restore(tmp_path):
     (world / 'a.jar').write_bytes(jar(mod(0)))
     store = tmp_path / 'store'
     mirror = tmp_path / 'mirror'
-    p = cli('--store', store, 'backup', world, '--no-environment', '--mirror', mirror)
+    p = cli('--store', store, 'backup', world, '--no-game-folder', '--mirror', mirror)
     assert p.returncode == 0, p.stdout + p.stderr
     (world / 'a.jar').write_bytes(jar(mod(1)))
-    p = cli('--store', store, 'backup', world, '--no-environment', '--mirror', mirror)
+    p = cli('--store', store, 'backup', world, '--no-game-folder', '--mirror', mirror)
     assert p.returncode == 0, p.stdout + p.stderr
     p = cli('--store', mirror / 'store', 'verify', 'all', '--deep')
     assert p.returncode == 0, p.stdout + p.stderr
@@ -753,7 +753,7 @@ def test_a_new_version_of_a_jar_with_a_name_twice_is_diffed(tmp_path):
         for old in world.glob('*.jar'):
             old.unlink()
         (world / f'twice-{version}.jar').write_bytes(build(version))
-        p = cli('--store', store, 'backup', world, '--no-environment')
+        p = cli('--store', store, 'backup', world, '--no-game-folder')
         assert p.returncode == 0 and 'stored whole' not in p.stdout + p.stderr, p.stdout + p.stderr
         expected.append(hashes(world))
     with db(store) as c:
@@ -762,7 +762,7 @@ def test_a_new_version_of_a_jar_with_a_name_twice_is_diffed(tmp_path):
 
 
 def test_the_store_total_a_mod_backup_reports_counts_jar_entries(tmp_path):
-    """The total a mod backup reports for the environment's store includes its jars' entries
+    """The total a mod backup reports for the game folder's store includes its jars' entries
     (jar_groups), which are most of a pack's game folder."""
     from test_end_to_end import write_world
     from conftest import corpus_versions
@@ -773,17 +773,17 @@ def test_the_store_total_a_mod_backup_reports_counts_jar_entries(tmp_path):
     notify = tmp_path / 'notify.json'
     backups = tmp_path / 'backups'
     p = cli('mod-backup', '--world-path', root / 'saves' / 'World', '--store-path', backups / 'World',
-            '--environment-path', root, '--environment-store-path', backups / '_environments' / 'game',
-            '--environment-name', 'game', '--notify-failure-path', notify)
+            '--game-folder-path', root, '--game-folder-store-path', backups / '_gamefolders' / 'game',
+            '--game-folder-name', 'game', '--notify-failure-path', notify)
     assert p.returncode == 0, p.stdout + p.stderr
     n = json.loads(notify.read_text())
-    with db(backups / '_environments' / 'game') as c:
+    with db(backups / '_gamefolders' / 'game') as c:
         jar_bytes = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
     assert jar_bytes and n['environment_store_total_size'] >= jar_bytes, (n, jar_bytes)
     assert n['environment_store_total_size'] <= jar_bytes + (4 << 20), n  # pages, manifests, logs: a few MB at most
 
     # Each snapshot records it (info shows it), and recompression brings the latest one up to date.
-    env = backups / '_environments' / 'game'
+    env = backups / '_gamefolders' / 'game'
 
     def listed(store):
         proc = cli('--store', store, 'list', '--json')

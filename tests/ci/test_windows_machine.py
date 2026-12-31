@@ -37,7 +37,7 @@ def test_links_this_user_cannot_make_are_named_and_the_rest_restored(tmp_path):
     where links cannot be made: the files come back and each link is named."""
     world = _world(tmp_path)
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
     data = json.loads(private.read_text())
     data['symlinks'] = {'data-link': 'data', 'data/notes-link.txt': 'notes.txt'}
@@ -64,7 +64,7 @@ def test_a_file_link_pointing_at_a_folder_is_kept_and_restored_as_a_folder_link(
     world = _world(tmp_path)
     os.symlink('data', world / 'data-file-link')  # a file link to a folder
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'data-file-link' not in payload(store, 0)['other_files']
     out = tmp_path / 'out' / 'world'
@@ -83,7 +83,7 @@ def test_a_junction_a_rule_names_is_backed_up_through_and_restored_as_a_folder(t
     shared = tmp_path / 'world-backup.txt'
     shared.write_text('>linked\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(shared))
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--policy-file', str(shared))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'linked/big.dat' in payload(store, 0)['other_files'], proc.stdout + proc.stderr
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0
@@ -102,7 +102,7 @@ def test_a_junction_inside_the_folder_counts_as_pointing_outside(tmp_path):
     world = _world(tmp_path)
     _junction(world / 'data-junction', world / 'data')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert '1 symbolic link(s) kept as links' in proc.stdout + proc.stderr
     assert set(_private_snapshot(store)['symlinks']) == {'data-junction'}
@@ -125,7 +125,7 @@ def test_alternate_data_streams_are_not_backed_up(tmp_path):
     with open(str(jar) + ':Zone.Identifier', 'w') as f:
         f.write('[ZoneTransfer]\nZoneId=3\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0
     out = tmp_path / 'out' / 'world'
@@ -160,7 +160,7 @@ def test_paths_over_260_characters(tmp_path, long_paths):
         f.write('deep')
     assert len(str(deep / 'deep.txt')) > 300
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0
     out = tmp_path / 'out' / 'world'
@@ -193,7 +193,7 @@ def test_a_drive_mounted_in_the_folder_is_kept_as_a_link(tmp_path):
     try:
         (mount / 'on-the-drive.dat').write_bytes(b'd' * 1000)
         store = tmp_path / 'store'
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         files = payload(store, 0)['other_files']
         assert not any(f.startswith('mounted/') for f in files), proc.stdout + proc.stderr
@@ -221,7 +221,7 @@ def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path, fs):
     try:
         world = _world(tmp_path)
         store = tmp_path / 'store'
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
         private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
         data = json.loads(private.read_text())
         data['symlinks'] = {'data-link': 'data'}
@@ -239,7 +239,7 @@ def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path, fs):
         with open(big / 'huge.dat', 'wb') as f:
             f.truncate((4 << 30) + (64 << 20))  # 4.06 GiB of zeros
         bigstore = tmp_path / 'bigstore'
-        proc = cli('--store', str(bigstore), 'backup', str(big), '--no-environment')
+        proc = cli('--store', str(bigstore), 'backup', str(big), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         (big / 'huge.dat').unlink()
         proc = cli('--store', str(bigstore), 'restore', '0', str(mount / 'big'), '--keep-free', '0')

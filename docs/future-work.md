@@ -187,11 +187,6 @@ in the survey of other backup mods, so their worlds back up well.
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN
   journal, which should record such writes, to be checked, but needs administrator rights).
 
-- **Environment restores that write only what differs.** World restores leave files that are
-  already right where they are (`KeptFiles`); environment restores still write everything
-  they do not keep. A game folder is mostly jars, which are quick to write, and its swap
-  moves entry by entry, so it gains less.
-
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's
@@ -422,6 +417,10 @@ names what does not. Beyond that:
 `mirrorFolders` and `backup --mirror` keep a second, complete copy of each store elsewhere,
 brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyond that:
 
+- **Automatic checks and repairs outside the game.** The rolling check of the store and its
+  repairs run after backups made in the game. Backups made with the command-line tool, from a
+  scheduled job for example, are checked only when `verify` is run, and nothing is repaired. An
+  option of `backup` could do both.
 - **Repairing the store from its mirror on the command line.** The rolling check (`mirrorCheckEvery`) repairs the
   mirror from the store, copying only what passes its check, and reports damage found in the
   store, which the mirror keeps a sound copy of. In game, the store's own check then
@@ -484,7 +483,7 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
   closing the game or stopping the server (a world copy, at least), and a server stopped by
   its host may be killed before it ends.
 - **Starting the server again after a restore that needs it stopped.** World restores on
-  Bukkit and environment restores finish in a helper after the game or server exits; the
+  Bukkit and game folder restores finish in a helper after the game or server exits; the
   player or host then starts it again. The helper could run a command the host sets (as
   a panel's or script's own restart), but should never start Java itself: servers run under
   scripts, panels and services that would lose track of it, and a game started by a

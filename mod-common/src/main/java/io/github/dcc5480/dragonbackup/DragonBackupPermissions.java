@@ -22,10 +22,10 @@ import java.util.function.IntPredicate;
  * <ol start="0">
  *   <li>help, status, list, info, and backup notifications in chat;</li>
  *   <li>chunk range backups (of at most {@code chunkRangeBackupLimit} chunks a side);</li>
- *   <li>world and environment backups and notes;</li>
+ *   <li>world and game folder backups and notes;</li>
  *   <li>chunk range restores (of at most {@code chunkRangeRestoreLimit} chunks a side), the schedule
  *   and quiet scheduled backups;</li>
- *   <li>world and environment restores, pruning and setup.</li>
+ *   <li>world and game folder restores, pruning and setup.</li>
  * </ol>
  * A player's level comes from their Minecraft permission (op) level through the config's
  * {@code minecraftOpLevels}, the lowest op level each Dragon Backup level needs (default

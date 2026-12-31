@@ -442,7 +442,7 @@ def run_pack(pack: dict, args, out: Path) -> dict:
                 break
         row['steps'] = steps
         stores = sorted(p.parent for p in (server.root / 'dragon_backups').rglob('store.db') if 'private' not in p.relative_to(server.root).parts)
-        world_store = next((s for s in stores if '_environments' not in s.parts), None)
+        world_store = next((s for s in stores if '_gamefolders' not in s.parts), None)
         checks = {}
         for store in stores:
             p = cli('--store', store, 'verify', 'all', '--deep')

@@ -182,11 +182,11 @@ format added.
 
 ## Kinds of store
 
-A **world** store (`dragon_backups/<world>`) and an **environment** store
-(`dragon_backups/_environments/<game folder>`) each have a **private section**
+A **world** store (`dragon_backups/<world>`) and a **game folder** store
+(`dragon_backups/_gamefolders/<game folder>`) each have a **private section**
 (`private/store`, a store of its own under the same snapshot numbers) for files the rules
 keep private. A **mirror** is a whole copy of a store and its private section, kept by the
-sync. The world and environment stores of one backup name each other in their snapshots.
+sync. The world and game folder stores of one backup name each other in their snapshots.
 
 ### store_meta keys
 
@@ -227,13 +227,13 @@ object of a list.
 | `metadata.dragonbackup_mod_minecraft_version` | ✓ | ✓ |  | ✓ |  | the Minecraft version it was built for |
 | `metadata.dragonbackup_mod_runtime` | ✓ | ✓ |  | ✓ |  | its jar, by name |
 | `metadata.dragonbackup_mod_version` | ✓ | ✓ |  | ✓ |  | its version |
-| `metadata.environment_store` |  | ✓ |  | ✓ |  | an environment snapshot's: its own store, as linked_environment_store |
-| `metadata.linked_environment_name` | ✓ | ✓ |  | ✓ |  | the environment's name |
-| `metadata.linked_environment_snapshot_version` | ✓ |  |  | ✓ |  | a world snapshot's: the environment snapshot taken with it |
-| `metadata.linked_environment_store` | ✓ |  |  | ✓ |  | a world snapshot's: the environment store, relative to the backup folder when inside it (in full in the private data) |
-| `metadata.linked_world_name` |  | ✓ |  | ✓ |  | an environment snapshot's: the world's name |
-| `metadata.linked_world_snapshot_version` |  | ✓ |  | ✓ |  | an environment snapshot's: the world snapshot taken with it |
-| `metadata.linked_world_store` |  | ✓ |  | ✓ |  | an environment snapshot's: the world store, as linked_environment_store |
+| `metadata.environment_store` |  | ✓ |  | ✓ |  | a game folder snapshot's: its own store, as linked_environment_store |
+| `metadata.linked_environment_name` | ✓ | ✓ |  | ✓ |  | the game folder's name |
+| `metadata.linked_environment_snapshot_version` | ✓ |  |  | ✓ |  | a world snapshot's: the game folder snapshot taken with it |
+| `metadata.linked_environment_store` | ✓ |  |  | ✓ |  | a world snapshot's: the game folder store, relative to the backup folder when inside it (in full in the private data) |
+| `metadata.linked_world_name` |  | ✓ |  | ✓ |  | a game folder snapshot's: the world's name |
+| `metadata.linked_world_snapshot_version` |  | ✓ |  | ✓ |  | a game folder snapshot's: the world snapshot taken with it |
+| `metadata.linked_world_store` |  | ✓ |  | ✓ |  | a game folder snapshot's: the world store, as linked_environment_store |
 | `metadata.policy_patterns` | ✓ | ✓ |  | ✓ |  | the rules given on the command line (--exclude and the others) |
 | `metadata.primary_world_root_name` | ✓ | ✓ |  | ✓ |  | the main world folder's name |
 | `metadata.private_snapshot` | ✓ | ✓ |  | ✓ |  | the private section's snapshot holding its private files |
@@ -325,17 +325,17 @@ none of its own.
 
 | Key | world | environment | private section | mirror | First in | What it is |
 |---|---|---|---|---|---|---|
-| `environment_root` |  | ✓ |  | ✓ |  | an environment snapshot's: the game folder, in full |
-| `environment_store` |  | ✓ |  | ✓ |  | an environment snapshot's: its own store, in full |
+| `environment_root` |  | ✓ |  | ✓ |  | a game folder snapshot's: the game folder, in full |
+| `environment_store` |  | ✓ |  | ✓ |  | a game folder snapshot's: its own store, in full |
 | `initiated_by` | ✓ | ✓ |  | ✓ |  | who asked for the backup (--initiated-by): kind, and a player's name and UUID |
 | `initiated_by.kind` | ✓ | ✓ |  | ✓ |  | player, console, schedule, ... |
 | `initiated_by.name` | ✓ | ✓ |  | ✓ |  |  |
 | `initiated_by.uuid` | ✓ | ✓ |  | ✓ |  |  |
 | `linked_environment_root` | ✓ |  |  | ✓ |  | a world snapshot's: the game folder, in full |
-| `linked_environment_store` | ✓ |  |  | ✓ |  | a world snapshot's: the environment store, in full |
-| `linked_world_root` |  | ✓ |  | ✓ |  | an environment snapshot's: the world folder, in full |
-| `linked_world_roots` |  | ✓ |  | ✓ |  | an environment snapshot's: each world folder, in full |
-| `linked_world_store` |  | ✓ |  | ✓ |  | an environment snapshot's: the world store, in full |
+| `linked_environment_store` | ✓ |  |  | ✓ |  | a world snapshot's: the game folder store, in full |
+| `linked_world_root` |  | ✓ |  | ✓ |  | a game folder snapshot's: the world folder, in full |
+| `linked_world_roots` |  | ✓ |  | ✓ |  | a game folder snapshot's: each world folder, in full |
+| `linked_world_store` |  | ✓ |  | ✓ |  | a game folder snapshot's: the world store, in full |
 | `policy_files` | ✓ | ✓ |  | ✓ |  | the rules files read, in full |
 | `policy_rules` | ✓ | ✓ |  | ✓ |  | {folder: [rule, ...]}, the rules the backup applied, in order (ScanPolicy.rules), under "" for the whole folder or under each folder's name for a snapshot of several (Bukkit's) |
 | `policy_rules.<folder>` | ✓ | ✓ |  | ✓ |  | the rules for one folder ("": the whole folder), in order |
@@ -382,7 +382,7 @@ applied to its base, which may itself be a diff.
 
 ## Folders
 
-The backup folder after backups by a mod, and a mirror folder. The environment store and
+The backup folder after backups by a mod, and a mirror folder. The game folder store and
 the mirrors have the world store's layout, with the differences noted. The mods' own
 files, temporary copies and what restores keep are in
 [files and folders](files.md).
@@ -390,14 +390,14 @@ files, temporary copies and what restores keep are in
 ```text
 <mirror>/                                            a mirror (setting mirrors)
     <world>/                                         each the same, but of logs/notify/ only failed runs' status files
-    _environments/
+    _gamefolders/
         <game folder>/
 dragon_backups/                                      the backup folder (setting backupStore)
     <world>/                                         the world's store
         private/                                     what stays on this computer
             copy-index.json                          what the last backup read or restore left, to skip unchanged files
             logs/
-                dragonbackup-<year>-<month>.log      each command run for this store (a world backup logs its environment store's run here too)
+                dragonbackup-<year>-<month>.log      each command run for this store (a world backup logs its game folder store's run here too)
             snapshots/
                 <time>_<number>.json                 full paths, rules, who asked
             store-check.json                         how far the rolling check of the store is (StoreCheck)
@@ -414,8 +414,8 @@ dragon_backups/                                      the backup folder (setting 
                 <time>_<number>.payload.json.gz      a snapshot's list of chunks and files
         store.db                                     the database above
         write.lock                                   held by the command writing the store
-    _environments/
-        <game folder>/                               the environment store: the same (logs/ once a command runs for it alone)
+    _gamefolders/
+        <game folder>/                               the game folder store: the same (logs/ once a command runs for it alone)
     orphaned-data.json                               what the next backups delete (temporary copies, what restores replaced)
 ```
 
@@ -432,7 +432,7 @@ Files only the edge cases made:
 ## The edge cases
 
 Steps on the second sample store, in this order: a world in a game folder, backed up
-with the command-line tool with its environment, then edited, recovered, mirrored, and
+with the command-line tool with its game folder, then edited, recovered, mirrored, and
 a second world store imported. Its backups run without the rolling read (java-engine.md),
 which would mark most of its small files to be read again at every backup, so that its
 payloads change only where the files do (and are deltas).
@@ -456,8 +456,8 @@ payloads change only where the files do (and are deltas).
 | cut-off backup kept | a backup cut off before its snapshot was written, kept by the next with --keep-cut-off |
 | paths removed | remove --path of a file from every snapshot |
 | text rewritten | rewrite of a text in every version |
-| jar entries recompressed | recompress-jars on the environment store |
-| jar removed | remove of a jar from every environment snapshot |
+| jar entries recompressed | recompress-jars on the game folder store |
+| jar removed | remove of a jar from every game folder snapshot |
 | recover | recover --force |
 | mirror | mod-mirror of both stores |
 | import of a cut-off zip | import of a zip of the world and of a copy of it cut off |

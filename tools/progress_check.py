@@ -1,5 +1,5 @@
 """Checks the mods' time-left estimate on long real operations (python3 tools/progress_check.py
-[WORLD] [--environment DIR]).
+[WORLD] [--game-folder DIR]).
 
 Runs a first backup of WORLD (with its check, as the mods do) and a restore of it with the
 engine's progress file, as the mods run them, reads that file four times a second, and saves
@@ -7,7 +7,7 @@ what it read as traces. Then core's ProgressEstimateTraceTest replays them throu
 estimate (ProgressEstimate): from the first minute on (or a quarter of an operation that is
 shorter), each estimate must be within a factor of 2 of the time that really remained (2.5
 for an operation under 30 s), on a first operation and with the rates measured on it. Default WORLD: the first "large" world
-Sample Worlds/samples.json names that is on this machine, with its environment, else the 3.7 GB
+Sample Worlds/samples.json names that is on this machine, with its game folder, else the 3.7 GB
 world generate_series.py pregenerates for that role (tools/samples.py). The generated series are
 too small to test it (a few seconds). Only reads WORLD.
 """
@@ -63,7 +63,7 @@ def record(name: str, plan: list, args: list, progress: Path, out_dir: Path, thr
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('world', nargs='?', type=Path)
-    parser.add_argument('--environment', type=Path, help='also back up this game folder, as the mods do')
+    parser.add_argument('--game-folder', dest='environment', type=Path, help='also back up this game folder, as the mods do')
     parser.add_argument('--threads', type=int, help="the engine's threads (default: the mods' default)")
     parser.add_argument('--work', type=Path, default=REPO / 'tmp' / 'progress-check')
     args = parser.parse_args()
@@ -84,11 +84,11 @@ def main():
     store, progress = work / 'store', work / 'progress.json'
     backup = [*threads, 'mod-backup', '--world-path', world, '--store-path', store, '--world-name', world.name, '--validate']
     if environment:
-        backup += ['--environment-path', environment, '--environment-name', environment.name,
-                   '--environment-store-path', work / 'environment-store', '--exclude-path', world.relative_to(environment)]
+        backup += ['--game-folder-path', environment, '--game-folder-name', environment.name,
+                   '--game-folder-store-path', work / 'environment-store', '--exclude-path', world.relative_to(environment)]
     seconds = record('first backup', ['environment_backup', 'backup', 'environment_validation', 'validation'], backup, progress,
                      traces, count)
-    print(f'first backup of {world.name}{" with its environment" if environment else ""}: {seconds:.0f} s', flush=True)
+    print(f'first backup of {world.name}{" with its game folder" if environment else ""}: {seconds:.0f} s', flush=True)
     seconds = record('restore', ['restore'], [*threads, '--store', store, 'restore', '0', work / 'restored', '--keep-free', '0'],
                      progress, traces, count)
     print(f'restore: {seconds:.0f} s', flush=True)

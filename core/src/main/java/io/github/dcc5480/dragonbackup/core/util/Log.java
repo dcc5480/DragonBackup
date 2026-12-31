@@ -36,6 +36,8 @@ import java.util.zip.GZIPOutputStream;
 public final class Log {
     private static Path file;
     private static String tag = "";
+    /** The command as it was given, written to the first log set up (null: written, or none). */
+    private static String commandLine;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Pattern MONTHLY = Pattern.compile("dragonbackup-(\\d{4}-\\d{2})\\.log");
     private static final Pattern PER_COMMAND = Pattern.compile(".+_(\\d{4})(\\d{2})\\d{2}_\\d{6}\\.log");
@@ -57,6 +59,29 @@ public final class Log {
         }
     }
 
+    private static final String NOT_RECORDED = "(not recorded)";
+
+    /**
+     * What this process was asked to do (its arguments, command among them), for the store's log:
+     * the first setup writes it. What rewrite looks for and puts there is left out, as it may be
+     * what the store is to forget, and so is what follows the "?" of a link (it can hold a key).
+     */
+    public static synchronized void commandLine(String version, String command, String[] argv) {
+        StringBuilder line = new StringBuilder("Command (Dragon Backup ").append(version).append("):");
+        boolean after = false;
+        for (String arg : argv) {
+            String a = arg;
+            if (after && command.equals("rewrite") && !a.startsWith("--")) {
+                a = NOT_RECORDED;
+            } else if (a.matches("(?i)https?://[^?]*\\?.*")) {
+                a = a.substring(0, a.indexOf('?') + 1) + NOT_RECORDED;
+            }
+            after |= arg.equals(command);
+            line.append(' ').append(a.isEmpty() || a.matches("(?s).*[\\s\"'].*") ? '"' + a.replace("\"", "\\\"").replace("\n", "\\n") + '"' : a);
+        }
+        commandLine = line.toString();
+    }
+
     public static synchronized void setup(Path storePath, String command) {
         try {
             Path dir = PrivateData.logsDir(storePath);
@@ -68,6 +93,10 @@ public final class Log {
                 archive(dir, month);
             } catch (IOException | RuntimeException ignored) {
                 // an old log that cannot be compressed now is tried again next time
+            }
+            if (commandLine != null) {
+                info(commandLine);
+                commandLine = null;
             }
         } catch (IOException e) {
             file = null;

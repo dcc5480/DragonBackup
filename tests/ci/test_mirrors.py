@@ -1,5 +1,5 @@
 """Mirrors (backup --mirror DIR): a second, complete copy of each store in DIR (laid out as the
-backup folder: DIR/<store>, DIR/_environments/<name>), brought up to date after each backup,
+backup folder: DIR/<store>, DIR/_gamefolders/<name>), brought up to date after each backup,
 which restores as the store does. After plain backups a sync copies only the rows added;
 after an edit it compares every row. A folder that is not this store's mirror is refused,
 and a sync that fails is a warning: the backup itself succeeds."""
@@ -21,7 +21,7 @@ WHOLE = ('--check-every', '1')
 
 def backup(store, world, mirrors, *extra):
     args = ['--store', str(store), 'backup', str(world)]
-    args += list(extra) if extra else ['--no-environment']
+    args += list(extra) if extra else ['--no-game-folder']
     for m in mirrors:
         args += ['--mirror', str(m)]
     # Not quiet: the mirror's line is printed only then.
@@ -109,9 +109,9 @@ def test_the_environment_store_is_mirrored_beside_the_world_store(tmp_path):
     (game / 'config').mkdir()
     (game / 'config' / 'a.toml').write_text('a = 1\n')
     store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
-    backup(store, world, [mirrors], '--environment', str(game), '--environment-name', 'pack')
+    backup(store, world, [mirrors], '--game-folder', str(game), '--game-folder-name', 'pack')
     same_store(store, mirrors / 'World')
-    same_store(tmp_path / 'backups' / '_environments' / 'pack', mirrors / '_environments' / 'pack')
+    same_store(tmp_path / 'backups' / '_gamefolders' / 'pack', mirrors / '_gamefolders' / 'pack')
 
 
 def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
@@ -296,7 +296,7 @@ def test_a_mirror_backed_up_into_becomes_a_store_of_its_own(tmp_path):
 
 
 def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
-    """The mods' background sync (mod-mirror): the world and environment stores' mirrors, each
+    """The mods' background sync (mod-mirror): the world and game folder stores' mirrors, each
     reported in the notification, a failed one too, with exit 0."""
     import json
     world, game = tmp_path / 'game' / 'saves' / 'World', tmp_path / 'game'
@@ -304,18 +304,18 @@ def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
     write_world(world, 0)
     (game / 'config').mkdir()
     (game / 'config' / 'a.toml').write_text('a = 1\n')
-    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_environments' / 'pack'
-    backup(store, world, [], '--environment', str(game), '--environment-name', 'pack')
+    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_gamefolders' / 'pack'
+    backup(store, world, [], '--game-folder', str(game), '--game-folder-name', 'pack')
     blocked = tmp_path / 'file'
     blocked.write_text('not a folder')
     notify = tmp_path / 'notify.json'
-    proc = cli('mod-mirror', '--store-path', str(store), '--environment-store-path', str(env),
+    proc = cli('mod-mirror', '--store-path', str(store), '--game-folder-store-path', str(env),
                '--mirror', str(tmp_path / 'mirrors'), '--mirror', str(blocked / 'm'), '--notify-failure-path', str(notify))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     result = json.loads(notify.read_text())
     assert [m['ok'] for m in result['mirrors']] == [True, True, False, False], result
     same_store(store, tmp_path / 'mirrors' / 'World')
-    same_store(env, tmp_path / 'mirrors' / '_environments' / 'pack')
+    same_store(env, tmp_path / 'mirrors' / '_gamefolders' / 'pack')
 
 
 def test_a_mirror_keeps_space_free_on_its_drive(tmp_path):
@@ -349,7 +349,7 @@ def test_a_mirror_keeps_space_free_on_its_drive(tmp_path):
     proc = cli('--store', str(mirror), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # --keep-free given to backup is for its mirrors too (0: none).
-    backup(store, world, [mirror.parent], '--no-environment', '--keep-free', '0')
+    backup(store, world, [mirror.parent], '--no-game-folder', '--keep-free', '0')
     same_store(store, mirror)
     # An edit's sync keeps none.
     proc = cli('--store', str(store), 'delete', '1', '--mirror', str(mirror.parent))
@@ -605,3 +605,31 @@ def test_the_check_compares_snapshot_files_and_keeps_the_sound_copy(tmp_path):
     m = check()
     assert 'both read' in m.get('files', ''), m
     assert '"Worle"' in (mirror / 'snapshots' / manifest.name).read_text() and manifest.read_text() == text
+
+
+def test_the_folder_of_game_folder_stores_is_renamed_from_its_name_before(tmp_path):
+    """_environments, in test builds before 2026-12-31: in the backup folder and in a mirror; links in older snapshots still lead there."""
+    world, game = tmp_path / 'game' / 'saves' / 'World', tmp_path / 'game'
+    world.mkdir(parents=True)
+    (world / 'region').mkdir()
+    write_world(world, 0)
+    (game / 'mods').mkdir()
+    (game / 'mods' / 'a.jar').write_bytes(b'jar')
+    backups, mirrors = tmp_path / 'backups', tmp_path / 'mirrors'
+    extra = ('--game-folder', str(game), '--game-folder-name', 'pack')
+    backup(backups / 'World', world, [mirrors], *extra)
+    for folder in (backups, mirrors):
+        (folder / '_gamefolders').rename(folder / '_environments')
+        for path in (*(folder / 'World').rglob('*_0.json'), *(folder / '_environments').rglob('*_0.json')):
+            path.write_text(path.read_text().replace('_gamefolders', '_environments'))
+    (game / 'mods' / 'a.jar').write_bytes(b'changed')
+    backup(backups / 'World', world, [mirrors], *extra)
+    for folder in (backups, mirrors):
+        assert not (folder / '_environments').exists()
+        assert len(list((folder / '_gamefolders' / 'pack' / 'snapshots').glob('*.json'))) == 2
+    for version, jar in ((0, b'jar'), (1, b'changed')):
+        out = tmp_path / f'out-{version}'
+        proc = cli('--store', str(backups / 'World'), 'restore', str(version), str(out), '--restore-game-folder', '--confirm',
+                   '--game-folder-output', str(tmp_path / f'game-{version}'))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (tmp_path / f'game-{version}' / 'mods' / 'a.jar').read_bytes() == jar

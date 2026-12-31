@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
@@ -44,12 +45,11 @@ final class Orphans {
         return ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
     }
 
-    /** The shared backup root: the store's parent (or the parent of _environments). */
+    /** The shared backup root: the store's parent (or the parent of _gamefolders). */
     static Path sharedBackupRoot(Path storePath) {
         Path resolved = storePath.toAbsolutePath().normalize();
         Path parent = resolved.getParent();
-        if (parent != null && parent.getFileName() != null && parent.getFileName().toString().equals("_environments")
-                && parent.getParent() != null) {
+        if (parent != null && PrivateData.isGameFolders(parent) && parent.getParent() != null) {
             return parent.getParent();
         }
         return parent;
@@ -315,7 +315,7 @@ final class Orphans {
         for (Object o : (List<Object>) manifest.get("entries")) {
             Map<String, Object> e = (Map<String, Object>) o;
             // What is kept a while for the user (what a restore replaced, a moved store's old
-            // copy), counted under its own key; temp copies by world and environment.
+            // copy), counted under its own key; temp copies by world and game folder.
             String kept = PRE_RESTORE.equals(e.get("category")) ? "pre_restore"
                     : MOVED_STORE.equals(e.get("category")) ? "moved_store" : null;
             if (!TEMPCOPY.equals(e.get("category")) && kept == null) {
@@ -416,7 +416,7 @@ final class Orphans {
         return "an unknown kind of entry";
     }
 
-    /** Whether a folder holds only what a backup folder does (stores, _environments, its own files), and some. */
+    /** Whether a folder holds only what a backup folder does (stores, _gamefolders, its own files), and some. */
     static boolean holdsOnlyStores(Path dir) {
         if (!Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             return !Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS);  // gone: nothing to delete
@@ -424,7 +424,7 @@ final class Orphans {
         boolean any = false;
         for (Path child : FileOps.children(dir)) {
             String name = child.getFileName().toString();
-            if (name.equals("_environments") || name.equals(".temp-copies")) {
+            if (PrivateData.isGameFolders(child) || name.equals(".temp-copies")) {
                 any = true;
             } else if (Files.isDirectory(child, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(child.resolve("store.db"))) {
                 any = true;

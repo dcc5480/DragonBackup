@@ -741,6 +741,6 @@ public final class FileOps {
         for (char c : name.trim().toCharArray()) {
             sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
         }
-        return sb.length() == 0 ? "environment" : sb.toString();
+        return sb.length() == 0 ? "gamefolder" : sb.toString();
     }
 }

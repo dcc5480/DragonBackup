@@ -4,8 +4,10 @@ the restored one; and the next backup goes on from the snapshot restored."""
 import json
 import os
 import shutil
+import subprocess
 import time
 
+import java_cli
 import pytest
 from conftest import cli, corpus_versions, manifest, payload
 from test_copy_index import age, files
@@ -305,7 +307,7 @@ def test_without_a_current_index_everything_is_written_or_copied(tmp_path, playe
     if why == 'no index':
         (store / 'private' / 'copy-index.json').unlink()
     else:
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     state, path = prepare(tmp_path, store, 0, world)
     assert not json.loads((tmp_path / 'session' / 'kept-files.json').read_text())['kept']
     assert files(tmp_path / 'session' / 'World1') == want
@@ -343,3 +345,278 @@ def test_an_edit_since_does_not_fail_the_next_backup(tmp_path, played, restored)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'data/big.bin' not in backup(tmp_path, world, store, 2)
     assert fully_restored(tmp_path, store, 2)['data/big.bin'] == (world / 'data' / 'big.bin').read_bytes()
+
+
+@pytest.mark.parametrize('through', [True, False])
+def test_files_a_link_leads_to_are_never_moved_out_of_there(tmp_path, through):
+    """A ">" rule backs up what a link leads to: it is elsewhere, perhaps another world's too,
+    so a restore writes those files, unchanged or not, and moves none away."""
+    world, store, elsewhere = tmp_path / 'saves' / 'World1', tmp_path / 'stores' / 'w', tmp_path / 'other-drive' / 'linked'
+    write_world(world, VERSION, 'a')
+    (elsewhere / 'sub').mkdir(parents=True)
+    (elsewhere / 'sub' / 'same.txt').write_text('same')
+    (elsewhere / 'changed.txt').write_text('as backed up')
+    try:
+        os.symlink(elsewhere, world / 'linked', target_is_directory=True)
+    except OSError:
+        pytest.skip('this system makes no symbolic links here')
+    rules = tmp_path / 'world-backup.txt'
+    rules.write_text('>linked\n')
+    age(world)
+    age(elsewhere)
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--policy-file', str(rules), '--validate')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'linked/sub/same.txt' in index(store)['files']
+    (elsewhere / 'changed.txt').write_text('changed since')
+    state, path = prepare(tmp_path, store, 0, world, '--backup-policy-file', str(rules))
+    kept = json.loads((tmp_path / 'session' / 'kept-files.json').read_text())['kept']
+    assert REGION in kept and not [k for k in kept if k.startswith('linked/')], sorted(kept)
+    path.write_text(json.dumps(dict(state, world_backup_policy_file=str(rules), restore_through_links=through)))
+    assert swap(path)['status'] == 'swapped'
+    assert {k: v for k, v in files(world / 'linked').items()} == {'sub/same.txt': b'same', 'changed.txt': b'as backed up'}
+    assert (world / 'linked').is_symlink() == through
+    assert (elsewhere / 'sub' / 'same.txt').read_text() == 'same'
+    assert (elsewhere / 'changed.txt').read_text() == ('as backed up' if through else 'changed since')
+
+
+# Game folders (the snapshot of a game folder restored, alone or with a world).
+
+def write_game(game, roots=('saves/World1',)):
+    (game / 'mods').mkdir(parents=True)
+    (game / 'mods' / 'big.jar').write_bytes(os.urandom(300_000))
+    (game / 'mods' / 'gone.jar').write_bytes(b'gone' * 100)
+    (game / 'config' / 'deep' / 'er').mkdir(parents=True)
+    (game / 'config' / 'deep' / 'er' / 'same.cfg').write_text('same')
+    (game / 'config' / 'mod.cfg').write_text('as backed up')
+    (game / 'options.txt').write_text('fov:70')
+    (game / 'servers.dat').write_bytes(b'servers')
+    (game / 'cache').mkdir()
+    (game / 'cache' / 'index.bin').write_text('left out of backups')
+    for root in roots:
+        write_world(game / root, VERSION, 'a')
+    age(game)
+
+
+def backup_game(game, store, *excluded):
+    proc = cli('mod-backup-game-folder', '--game-folder-path', str(game), '--store-path', str(store), '--game-folder-name', 'g', '--validate',
+               *(a for e in excluded for a in ('--exclude-path', str(game / e))))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout + proc.stderr
+
+
+def prepare_game(game, store, version, worlds, world_store=None, world_version=0, keep=True, bundle=False, extra=()):
+    """A game folder restore as the mods run it, with the world (worlds: its folders) if world_store is given."""
+    session = game / '.dragonbackup-restore-sessions' / 'dragonbackup_env_restore_1'
+    restored, old = session / game.name, session.parent / (game.name + '__old')
+    session.mkdir(parents=True)
+    records = {'kept_environment_files': session / 'kept-game-folder-files.json', 'kept_files': session / 'kept-files.json'}
+    proc = cli('--store', str(store), 'restore', str(version), str(restored), '--confirm', '--swap-into', str(game), '--snapshot-kind',
+               'environment', *(a for w in worlds for a in ('--exclude-path', w)), *extra,
+               *(('--keep-unchanged', str(records['kept_environment_files'])) if keep else ()))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    relpaths = []
+    if world_store:
+        out = restored / worlds[0]
+        proc = cli('--store', str(world_store), 'restore', str(world_version), str(out), '--swap-into', str(game / worlds[0]),
+                   '--snapshot-kind', 'world', *(('--keep-unchanged', str(records['kept_files'])) if keep else ()))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        if bundle:  # as BackupProcess.unbundleRestoredWorlds
+            aside = out.with_name(out.name + '.dragonbackup_bundle')
+            out.rename(aside)
+            for child in sorted(aside.iterdir()):
+                child.rename(out.with_name(child.name))
+                relpaths.append(out.with_name(child.name).relative_to(restored).as_posix())
+            aside.rmdir()
+    state = {'status': 'prepared_external_swap', 'live_environment_path': str(game), 'restored_environment_path': str(restored),
+             'rollback_environment_path': str(old), 'live_world_path': str(game / worlds[0]), 'restored_world_path': str(restored / worlds[0]),
+             'rollback_world_path': str(old / worlds[0]), 'environment_only_restore': not world_store, 'restored_world_relpaths': relpaths,
+             'environment_preserve_exclude_relpaths': list(worlds), 'store_path': str(store),
+             **{k: str(p) for k, p in records.items() if p.exists()}}
+    path = game.parent / 'state.json'
+    path.write_text(json.dumps(state))
+    return state, path
+
+
+def game_tree(game):
+    return {k: v for k, v in tree(game).items() if not k.startswith('.dragonbackup-restore-sessions/')}
+
+
+def twin(tmp_path, game):
+    """The same game folder elsewhere, for a restore that writes everything."""
+    other = tmp_path / 'twin' / game.name
+    shutil.copytree(game, other)
+    return other
+
+
+def test_a_game_folder_restore_writes_only_what_differs(tmp_path):
+    game, store = tmp_path / 'mc' / 'game', tmp_path / 'stores' / 'g'
+    write_game(game)
+    (game / 'mods' / 'huge.zip').write_bytes(os.urandom(65 << 20))  # stored in parts
+    age(game)
+    backup_game(game, store, 'saves/World1')
+    (game / 'config' / 'mod.cfg').write_text('changed')
+    (game / 'mods' / 'new.jar').write_bytes(b'new')
+    (game / 'mods' / 'gone.jar').unlink()
+    backup_game(game, store, 'saves/World1')
+    other = twin(tmp_path, game)
+    swap(prepare_game(other, store, 0, ['saves/World1'], keep=False)[1])
+    before, inodes = game_tree(game), {k: (game / k).stat().st_ino for k in ('mods/big.jar', 'options.txt')}
+
+    state, path = prepare_game(game, store, 0, ['saves/World1'])
+    written = files(tmp_path / 'mc' / 'game' / '.dragonbackup-restore-sessions' / 'dragonbackup_env_restore_1' / 'game')
+    kept = json.loads(open(state['kept_environment_files']).read())['kept']
+    assert set(written) == {'config/mod.cfg', 'mods/gone.jar'}, sorted(written)
+    assert set(kept) == {'mods/big.jar', 'mods/huge.zip', 'config/deep/er/same.cfg', 'options.txt', 'servers.dat'}
+    assert game_tree(game) == before
+    assert swap(path)['status'] == 'swapped'
+    assert game_tree(game) == game_tree(other)
+    assert {k: (game / k).stat().st_ino for k in inodes} == inodes  # moved, not written again
+    assert set(files(game / '.dragonbackup-restore-sessions' / 'game__old')) == {'config/mod.cfg', 'mods/new.jar'}
+
+    now = index(store)
+    assert (now['version'], now['newest']) == (0, 1)
+    backup_game(game, store, 'saves/World1')
+    stats = manifest(store, 2)['stats']
+    assert not [k for k, v in stats.items() if v and k in ('added_files', 'updated_files', 'diff_files')], stats
+    assert fully_restored_game(tmp_path, store, 2) == fully_restored_game(tmp_path, store, 0)
+
+
+def fully_restored_game(tmp_path, store, version):
+    out = tmp_path / f'full-game-{version}'
+    proc = cli('--store', str(store), 'restore', str(version), str(out), '--confirm')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return files(out)
+
+
+@pytest.mark.parametrize('roots', [('saves/World1',), ('World1', 'World1_nether')])
+def test_a_world_restored_with_the_game_folder_keeps_what_it_has(tmp_path, roots):
+    """In saves/ beside other worlds, or a server's several world folders in one snapshot."""
+    game, store, worlds = tmp_path / 'mc' / 'game', tmp_path / 'stores' / 'g', tmp_path / 'stores' / 'w'
+    write_game(game, roots)
+    (game / 'saves' / 'Other').mkdir(parents=True)
+    (game / 'saves' / 'Other' / 'level.dat').write_bytes(b'another world')
+    several = [game / r for r in roots] if len(roots) > 1 else ()
+    backup_game(game, store, *roots)
+    backup(tmp_path, game / roots[0], worlds, 0, several)
+    for root in roots:
+        (game / root / 'icon.png').write_bytes(b'changed')
+        (game / root / 'since.txt').write_text('since')
+    (game / 'config' / 'mod.cfg').write_text('changed')
+    backup_game(game, store, *roots)
+    backup(tmp_path, game / roots[0], worlds, 1, several)
+    other = twin(tmp_path, game)
+    swap(prepare_game(other, store, 0, roots, worlds, keep=False, bundle=bool(several))[1])
+
+    state, path = prepare_game(game, store, 0, roots, worlds, bundle=bool(several))
+    kept = json.loads(open(state['kept_files']).read())['kept']
+    prefixes = [r + '/' for r in roots] if several else ['']
+    assert all(p + REGION in kept for p in prefixes), sorted(kept)
+    # As the game closed, it wrote one of the files kept in each world.
+    for root in roots:
+        (game / root / 'poi' / 'r.5.5.mca').write_bytes(b'saved while closing')
+    assert swap(path)['status'] == 'swapped'
+    assert game_tree(game) == game_tree(other)
+    assert not list(game.rglob('*.changed'))
+    assert (index(worlds)['version'], index(store)['version']) == (0, 0)
+    assert prefixes[0] + 'poi/r.5.5.mca' not in index(worlds)['files']
+    backup(tmp_path, game / roots[0], worlds, 2, several)
+    assert manifest(worlds, 2)['stats']['added_chunks'] == 0
+
+
+def test_a_world_in_a_linked_folder_is_restored_whole_with_the_game_folder(tmp_path):
+    """saves/ leads to another drive: the swap moves the link away, so nothing is moved out of there."""
+    game, store, worlds, elsewhere = tmp_path / 'mc' / 'game', tmp_path / 'stores' / 'g', tmp_path / 'stores' / 'w', tmp_path / 'drive' / 'saves'
+    write_game(game)
+    elsewhere.parent.mkdir()
+    (game / 'saves').rename(elsewhere)
+    try:
+        os.symlink(elsewhere, game / 'saves', target_is_directory=True)
+    except OSError:
+        pytest.skip('this system makes no symbolic links here')
+    backup_game(game, store, 'saves/World1')
+    backup(tmp_path, game / 'saves' / 'World1', worlds, 0)
+    want, there = files(game / 'saves' / 'World1'), tree(elsewhere)
+    state, path = prepare_game(game, store, 0, ['saves/World1'], worlds, extra=['--outside-links', 'ignore'])
+    assert json.loads(open(state['kept_files']).read())['kept']
+    swap(path)
+    assert files(game / 'saves' / 'World1') == want
+    assert tree(elsewhere) == there
+
+
+@pytest.mark.parametrize('lost', [False, True])
+def test_a_game_folder_swap_cut_short_while_it_moves_kept_files(tmp_path, lost):
+    """Finished by the next run; or, if one of the files is gone, everything goes back."""
+    game, store, worlds = tmp_path / 'mc' / 'game', tmp_path / 'stores' / 'g', tmp_path / 'stores' / 'w'
+    write_game(game)
+    backup_game(game, store, 'saves/World1')
+    backup(tmp_path, game / 'saves' / 'World1', worlds, 0)
+    (game / 'config' / 'mod.cfg').write_text('changed')
+    backup_game(game, store, 'saves/World1')
+    before = game_tree(game)
+    state, path = prepare_game(game, store, 0, ['saves/World1'], worlds)
+    live, restored, old = (os.path.realpath(state[k]) for k in ('live_environment_path', 'restored_environment_path', 'rollback_environment_path'))
+    os.makedirs(old)
+    entries, sides = [], []
+    for name in ('config', 'mods', 'options.txt', 'saves', 'servers.dat'):
+        os.rename(os.path.join(live, name), os.path.join(old, name))
+        both = os.path.exists(os.path.join(restored, name))
+        if both:
+            os.rename(os.path.join(restored, name), os.path.join(live, name))
+        entries.append([os.path.join(d, name) for d in (live, restored, old)])
+        sides.append('both' if both else 'live')
+    assert sides == ['both', 'both', 'live', 'both', 'live']
+    os.rename(os.path.join(old, 'options.txt'), os.path.join(live, 'options.txt'))  # the first of them
+    if lost:
+        os.unlink(os.path.join(old, 'mods', 'big.jar'))
+    path.write_text(json.dumps(dict(state, status='swapping', swap_of='prepared_external_swap', swap_entries=entries, swap_entry=len(entries),
+                                    swap_step='keep', swap_entry_sides=sides, swap_kept_in_place=['.dragonbackup-restore-sessions', 'cache'])))
+    after = swap(path, code=1 if lost else 0)
+    if lost:
+        assert after['status'] == 'swap_failed' and 'everything was put back' in after['swap_failure_reason'], after
+        assert game_tree(game) == {k: v for k, v in before.items() if k != 'mods/big.jar'}
+    else:
+        want = dict(before, **{'config/mod.cfg': game_tree(game)['config/mod.cfg']})
+        assert after['status'] == 'swapped' and game_tree(game) == want
+        assert (game / 'config' / 'mod.cfg').read_text() == 'as backed up'
+
+
+# From the command line, into a folder with files in it.
+
+def loud(*args):
+    """The CLI with its summaries, which cli() silences."""
+    proc = subprocess.run([*java_cli.java_command(), *args], capture_output=True, text=True, env=java_cli.java_env())
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('kind', ['world', 'game folder'])
+def test_a_command_line_restore_writes_only_what_differs(tmp_path, kind):
+    source, store, out = tmp_path / 'source', tmp_path / 'store', tmp_path / 'out'
+    write_game(source, ['World1'])
+    target = source / 'World1' if kind == 'world' else source
+    if kind == 'world':
+        proc = cli('--store', str(store), 'backup', str(target), '--no-game-folder')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    else:
+        backup_game(target, store, 'World1')
+    restore = ['--store', str(store), 'restore', '0', str(out), '--confirm']
+    assert 'left as they were' not in loud(*restore)
+    want = tree(out)
+    changed, damaged = ('icon.png', REGION) if kind == 'world' else ('config/mod.cfg', 'mods/big.jar')
+    size = len((out / damaged).read_bytes())
+    (out / changed).write_bytes(b'changed')
+    times = (out / damaged).stat()
+    (out / damaged).write_bytes(b'\1' * size)
+    os.utime(out / damaged, ns=(times.st_atime_ns, times.st_mtime_ns))
+    same = 'level.dat' if kind == 'world' else 'options.txt'
+    os.utime(out / same, (1, 1))  # only its time
+    (out / 'extra.txt').write_text('not in the snapshot')
+    os.chmod(out / same, 0o444)  # could not be written
+    said = loud(*restore)
+    os.chmod(out / same, 0o644)
+    assert 'file(s) already as in the snapshot were left as they were' in said
+    now = tree(out)
+    assert now.pop('extra.txt')[0] == b'not in the snapshot'
+    assert now == want
+    said = loud('--store', str(store), 'restore-files', '0', str(out), '--path', changed)
+    assert '0 restored, 0 failed; 1 file(s) already as in the snapshot' in said

@@ -55,7 +55,7 @@ SIDES = 'abab'
 def _backup_series(cli, store, world):
     for side in SIDES:
         write_pairs_world(world, side)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

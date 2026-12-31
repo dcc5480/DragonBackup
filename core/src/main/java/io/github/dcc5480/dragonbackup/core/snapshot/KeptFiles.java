@@ -28,23 +28,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * What a world restore need not write, as the world being replaced has it already
- * (java-engine.md, "Restores that write only what differs").
+ * What a restore of a world or game folder need not write, as the folder being replaced has it
+ * already (java-engine.md, "Restores that write only what differs").
  *
- * <p>The store's copy index names the snapshot the world on the disk is as, and each file's size
+ * <p>The store's copy index names the snapshot the folder on the disk is as, and each file's size
  * and time there. A file still so, whose entry in that snapshot and in the one restored are the
  * same, is read and checked against its hash, and stays (kept). In a region file with other
  * chunks, those the two snapshots share are taken from the file as they are, not rebuilt.
  *
  * <p>The restore writes a record beside the folder it prepares: the kept files, and the copy
- * index of the world once swapped in. The swap (ModCommands.applyWorldSwap) looks at the kept
- * files again once the world is closed, restores those the game changed since, renames the two
+ * index of the folder once swapped in. The swap (ModCommands.applyWorldSwap, applyEnvironmentSwap)
+ * looks at the kept files again once the game is done with them, restores those that changed since, renames the
  * folders as ever, moves the kept files from the old folder into the restored one, and writes
  * the index, so the next backup reads nothing the restore left or wrote.
  */
 public final class KeptFiles {
     private static final long FORMAT = 1;
-    /** Larger files are restored whole: this many bytes would be read at once by each thread. */
+    /** Larger region files are restored whole: this many bytes would be read at once by each thread. */
     private static final long MAX_SIZE = 64L << 20;
 
     /** What a look at a file found: it stays, or its chunks (as base's) can be used, or neither (null). */
@@ -76,6 +76,8 @@ public final class KeptFiles {
     private final long skipBefore;
     private final Map<String, List<Object>> kept = new ConcurrentHashMap<>();
     private final Map<String, CopyIndex.Entry> next = new ConcurrentHashMap<>();
+    /** Folders seen: whether each is reached from the folder replaced without going through a link. */
+    private final Map<Path, Boolean> plain = new ConcurrentHashMap<>();
     public final AtomicLong keptBytes = new AtomicLong();
     public final AtomicLong chunksReused = new AtomicLong();
     /** Files as the index says by size and time, but not by their hash: damaged, or changed keeping their time. */
@@ -94,27 +96,31 @@ public final class KeptFiles {
     }
 
     /**
-     * For a restore of version into output, to be swapped into live. Nothing is kept, and the
+     * For a restore of version into output, to be swapped into live (world: a world, else a game
+     * folder). Nothing is kept, and the
      * record only gives the next copy index, if what live holds is not known (no copy index, or a
      * stale one), or if output is on another drive, where moving the kept files would copy them.
      * Null if the snapshots cannot be looked at.
      */
     @SuppressWarnings("unchecked")
-    public static KeptFiles open(BackupStore store, int version, Path live, Path output) {
+    public static KeptFiles open(BackupStore store, int version, Path live, Path output, boolean world) {
         try {
             CopyIndex.Index index = CopyIndex.read(store.root);
             if (index != null && (!Files.isDirectory(live) || !Files.getFileStore(live).equals(Files.getFileStore(existing(output))))) {
                 index = null;
             }
             Map<String, Object> restored = Manifests.load(store, version);
+            boolean bundle = world && !((Map<String, Object>) restored.get("other_files")).containsKey("level.dat");
+            if (bundle && folders(restored).size() < 2) {
+                index = null;  // one world inside another folder: the mods move it up a level
+            }
             Map<String, Object> base = index == null ? null : Manifests.load(store, index.version);
-            boolean bundle = !((Map<String, Object>) restored.get("other_files")).containsKey("level.dat");
             Long skipBefore = SnapshotCreator.skipBeforeRecorded(restored);
             return new KeptFiles(store, live, version, index, bundle, base,
                     base == null ? null : Restorer.privateManifest(store, base),
                     skipBefore == null ? Long.MIN_VALUE : skipBefore);
         } catch (IOException | RuntimeException e) {
-            Log.warning("The restore writes every file, as it could not look at what the world has already: " + e.getMessage());
+            Log.warning("The restore writes every file, as it could not look at what is there already: " + e.getMessage());
             return null;
         }
     }
@@ -127,7 +133,42 @@ public final class KeptFiles {
         return at;
     }
 
-    /** Where a snapshot's path is in the world now; a snapshot of several world folders has each beside live. */
+    /** The top folders a snapshot's paths are in. */
+    @SuppressWarnings("unchecked")
+    private static Set<String> folders(Map<String, Object> manifest) {
+        Set<String> out = new HashSet<>();
+        for (String part : new String[]{"regions", "other_files"}) {
+            for (String key : ((Map<String, Object>) manifest.get(part)).keySet()) {
+                if (key.indexOf('/') > 0) {
+                    out.add(key.substring(0, key.indexOf('/')));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Whether file is in the folder replaced itself, not in one a link in it leads to (which a
+     * ">" rule backs up through): that is elsewhere, and nothing is moved out of it.
+     */
+    private boolean inPlainFolder(String key, Path file) {
+        Path root = !bundle ? live : live.resolveSibling(key.substring(0, key.indexOf('/')));
+        return inPlainFolder(root, file.getParent());
+    }
+
+    private boolean inPlainFolder(Path root, Path folder) {
+        if (folder.equals(root)) {
+            return true;  // may itself be a link: a linked world is swapped where it leads
+        }
+        Boolean known = plain.get(folder);
+        if (known == null) {
+            known = inPlainFolder(root, folder.getParent()) && FileOps.isRealDirectory(folder);
+            plain.put(folder, known);
+        }
+        return known;
+    }
+
+    /** Where a snapshot's path is now; a snapshot of several world folders has each beside live. */
     private Path place(String key) {
         int slash = key.indexOf('/');
         return !bundle ? live.resolve(key) : slash < 0 ? null : live.resolveSibling(key.substring(0, slash)).resolve(key.substring(slash + 1));
@@ -138,7 +179,7 @@ public final class KeptFiles {
     Look look(BackupStore reader, boolean privateSection, String key, Object entry, boolean region) {
         CopyIndex.Entry e = index == null ? null : index.files.get(key);
         Map<String, Object> from = privateSection ? privateBase : base;
-        if (e == null || from == null || e.region != region || e.privateSection != privateSection || e.diskSize() > MAX_SIZE
+        if (e == null || from == null || e.region != region || e.privateSection != privateSection || region && e.diskSize() > MAX_SIZE
                 || key.equals("level.dat") || key.endsWith("/level.dat")) {  // what tells a world's folder from others
             return null;
         }
@@ -152,6 +193,9 @@ public final class KeptFiles {
         }
         try {
             Path file = place(key);
+            if (!inPlainFolder(key, file)) {
+                return null;
+            }
             BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!a.isRegularFile() || a.size() != e.diskSize() || a.lastModifiedTime().toMillis() != e.mtime
                     || !region && !Objects.equals(SnapshotCreator.fileMode(file), Manifests.parseFileRef(entry).mode)) {
@@ -167,8 +211,8 @@ public final class KeptFiles {
             if (hash == null) {
                 return null;
             }
-            byte[] bytes = Files.readAllBytes(file);
-            if (!SnapshotCreator.hex(XXHash.xxh3Digest(bytes)).equals(hash)) {
+            byte[] bytes = region ? Files.readAllBytes(file) : null;
+            if (!SnapshotCreator.hex(region ? XXHash.xxh3Digest(bytes) : LargeFiles.fileHash(file)).equals(hash)) {
                 notAsRecorded.incrementAndGet();
                 Log.warning("Restored whole, as it is not as it was backed up, though its size and time are: " + key);
                 return null;
@@ -179,7 +223,7 @@ public final class KeptFiles {
             List<Object> k = new ArrayList<>();
             k.add(a.size());
             k.add(e.mtime);
-            k.add(SnapshotCreator.sample(bytes));
+            k.add(region ? SnapshotCreator.sample(bytes) : SnapshotCreator.sample(file, a.size()));
             k.add(Manifests.mtime(entry, region));
             kept.put(key, k);
             keptBytes.addAndGet(a.size());
@@ -314,26 +358,43 @@ public final class KeptFiles {
     // The swap
     // ------------------------------------------------------------------------------
 
-    /** A restore's record, as its swap uses it. folders: {live, restored, old} of each folder swapped. */
+    /** A folder a swap replaces, and where the snapshot's paths in it are. */
+    public static final class Folder {
+        final Path live;
+        final Path restored;
+        final Path old;
+        /** What the snapshot's paths in it start with ("World_nether/", in a snapshot of several world folders), or "". */
+        final String prefix;
+
+        public Folder(Path live, Path restored, Path old, String prefix) {
+            this.live = live;
+            this.restored = restored;
+            this.old = old;
+            this.prefix = prefix;
+        }
+    }
+
+    /** A restore's record, as its swap uses it. */
     public static final class Swap {
         private final Path record;
         private final Path output;
-        private final List<Path[]> folders;
+        private final List<Folder> folders;
         private final Path store;
         private final int version;
         private final long skipBefore;
         private final Map<String, List<Object>> kept = new TreeMap<>();
         private final Map<String, CopyIndex.Entry> next = new TreeMap<>();
 
+        /** folders: those swapped, given where the restore wrote (which the record names) starts. */
         @SuppressWarnings("unchecked")
-        public Swap(Path record, List<Path[]> folders) throws IOException {
+        public Swap(Path record, java.util.function.Function<Path, List<Folder>> folders) throws IOException {
             Map<String, Object> m = FileOps.readJsonObject(record);
             if (!Long.valueOf(FORMAT).equals(m.get("format"))) {
                 throw new IOException(record + ": not a record of kept files of format " + FORMAT);
             }
             this.record = record;
             this.output = java.nio.file.Paths.get((String) m.get("output"));  // the folder the restore wrote, its paths' start
-            this.folders = folders;
+            this.folders = folders.apply(output);
             this.store = java.nio.file.Paths.get((String) m.get("store"));
             this.version = ((Number) m.get("version")).intValue();
             this.skipBefore = ((Number) m.get("skip_before")).longValue();
@@ -344,13 +405,12 @@ public final class KeptFiles {
             next.putAll(CopyIndex.fromJson((Map<String, Object>) m.get("index")));
         }
 
-        /** {live, old} of a kept file. */
+        /** {live, old, restored} of a kept file. */
         private Path[] places(String key) throws IOException {
-            Path at = output.resolve(key);
-            for (Path[] f : folders) {
-                if (at.startsWith(f[1])) {
-                    String rel = f[1].relativize(at).toString();
-                    return new Path[]{f[0].resolve(rel), f[2].resolve(rel)};
+            for (Folder f : folders) {
+                if (key.startsWith(f.prefix)) {
+                    String rel = key.substring(f.prefix.length());
+                    return new Path[]{f.live.resolve(rel), f.old.resolve(rel), f.restored.resolve(rel)};
                 }
             }
             throw new IOException("a file to keep is in none of the folders swapped: " + key);
@@ -362,37 +422,62 @@ public final class KeptFiles {
 
         /**
          * Before anything moves, the world closed: restores the kept files that are not as the
-         * restore saw them (the game saves loaded chunks as it closes, though saving is off).
-         * Returns how many.
+         * restore saw them (the game saves loaded chunks as it closes, though saving is off), and
+         * those of the folders in whole (which cannot be moved after all). Returns how many.
          */
-        public int settle(int threads) throws IOException {
+        public int settle(int threads, java.util.Collection<Path> whole) throws IOException {
             List<String> changed = new ArrayList<>();
             for (Map.Entry<String, List<Object>> e : kept.entrySet()) {
-                if (!asSeen(places(e.getKey())[0], e.getValue())) {
+                boolean move = true;
+                for (Folder f : folders) {
+                    move &= !(whole.contains(f.live) && e.getKey().startsWith(f.prefix));
+                }
+                if (!move || !asSeen(places(e.getKey())[0], e.getValue())) {
                     changed.add(e.getKey());
                 }
             }
             if (changed.isEmpty()) {
                 return 0;
             }
+            // Beside the record, then each to its place: the restored folders may have moved since (the mods
+            // put several world folders beside each other in a restored game folder).
+            Path beside = record.resolveSibling(record.getFileName() + ".changed");
+            if (Files.exists(beside, LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(beside);
+            }
             try (BackupStore s = BackupStore.openReadOnly(store)) {
-                Restorer.Result r = new Restorer(s, threads, null).restoreSelected(version, output, changed, changed);
+                Restorer.Result r = new Restorer(s, threads, null).restoreSelected(version, beside, changed, changed);
                 if (!r.ok()) {
                     throw new IOException("files changed as the world closed could not be restored: " + String.join("; ", r.errors));
                 }
             }
             for (String key : changed) {
-                Path file = output.resolve(key);
-                if (!Files.isRegularFile(file)) {
+                Path file = places(key)[2];
+                if (!Files.isRegularFile(beside.resolve(key))) {
                     throw new IOException("a file changed as the world closed was not restored: " + key);
                 }
+                Files.createDirectories(file.getParent());
+                Files.deleteIfExists(file);  // from a swap stopped here before
+                FileOps.moveWithRetries(beside.resolve(key), file);
                 FileOps.force(file);
                 FileOps.force(file.getParent());
                 kept.remove(key);
                 next.remove(key);  // copied by the next backup
             }
+            FileOps.deleteWithRetries(beside);
             write(record, store, output, version, skipBefore, kept, next);
             return changed.size();
+        }
+
+        /** Entries of the folder swapped that stay where they are after all (game folder): so do the kept files in them. */
+        public void leave(java.util.Collection<String> names, java.util.function.Function<String, String> folded) throws IOException {
+            Set<String> stay = new HashSet<>();
+            for (String name : names) {
+                stay.add(folded.apply(name));
+            }
+            if (kept.keySet().removeIf(key -> stay.contains(folded.apply(key.indexOf('/') < 0 ? key : key.substring(0, key.indexOf('/')))))) {
+                write(record, store, output, version, skipBefore, kept, next);
+            }
         }
 
         private static boolean asSeen(Path file, List<Object> k) throws IOException {
@@ -462,16 +547,16 @@ public final class KeptFiles {
         /** What of folder i is kept, relative to it: Preserve must not take a folder holding some for one that only persists. */
         public java.util.NavigableSet<String> keptIn(int i) {
             java.util.NavigableSet<String> out = new java.util.TreeSet<>();
+            String prefix = folders.get(i).prefix;
             for (String key : kept.keySet()) {
-                Path at = output.resolve(key);
-                if (at.startsWith(folders.get(i)[1])) {
-                    out.add(folders.get(i)[1].relativize(at).toString().replace('\\', '/'));
+                if (key.startsWith(prefix)) {
+                    out.add(key.substring(prefix.length()));
                 }
             }
             return out;
         }
 
-        /** The world is as the snapshot now, with the files as the index says: written for the next backup. */
+        /** The folder is as the snapshot now, with the files as the index says: written for the next backup. */
         public void writeIndex() {
             try {
                 Integer newest = CopyIndex.latestVersion(store);

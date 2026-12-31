@@ -54,7 +54,7 @@ def test_backup_restore_is_byte_exact(tmp_path, version):
             import shutil
             shutil.rmtree(world)
         write_world(world, version, side)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     proc = cli('--store', str(store), 'verify', 'all', '--deep')
@@ -79,7 +79,7 @@ def test_validation_detects_corrupted_store(tmp_path):
     version = corpus_versions()[0]
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, version, 'a')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     out = tmp_path / 'restored'
     assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
 
@@ -124,7 +124,7 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         if world.exists():
             shutil.rmtree(world)
         write_series_world(world, version, index)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # At least one diff must be based on another diff (a multi-layer chain): the manifests
@@ -174,7 +174,7 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
 
 
 def test_environment_backup_and_restore_via_cli(tmp_path):
-    """Environment snapshots: game files are backed up (worlds and backup stores are not)
+    """Game folder snapshots: game files are backed up (worlds and backup stores are not)
     and restore byte-exactly."""
     env = tmp_path / 'game'
     (env / 'mods').mkdir(parents=True)
@@ -185,22 +185,22 @@ def test_environment_backup_and_restore_via_cli(tmp_path):
     world = env / 'saves' / 'World'
     write_world(world, corpus_versions()[0], 'a')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--environment', str(env),
-                    '--environment-name', 'game')
+    proc = cli('--store', str(store), 'backup', str(world), '--game-folder', str(env),
+                    '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (env / 'config' / 'somemod.cfg').write_text('enabled=false\n')
     (env / 'mods' / 'somemod-1.0.jar').unlink()
     (env / 'mods' / 'othermod.jar').write_bytes(b'new')
-    proc = cli('--store', str(store), 'backup', str(world), '--environment', str(env),
-                    '--environment-name', 'game')
+    proc = cli('--store', str(store), 'backup', str(world), '--game-folder', str(env),
+                    '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
-    env_store = store.parent / '_environments' / 'game'  # sibling of the world store by default
+    env_store = store.parent / '_gamefolders' / 'game'  # sibling of the world store by default
     assert cli('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
     out = tmp_path / 'restored-env'
     # Mods and scripts run code: without --confirm the restore stops with a warning, writing nothing.
     for refused in (cli('--store', str(env_store), 'restore', '0', str(out)),
-                    cli('--store', str(store), 'restore', '1', str(tmp_path / 'restored-world'), '--restore-environment')):
+                    cli('--store', str(store), 'restore', '1', str(tmp_path / 'restored-world'), '--restore-game-folder')):
         assert refused.returncode == 1, refused.stdout + refused.stderr
         assert 'Run the same command again with --confirm' in refused.stderr, refused.stderr
     assert not out.exists() and not (tmp_path / 'restored-world').exists()
@@ -208,7 +208,7 @@ def test_environment_backup_and_restore_via_cli(tmp_path):
     assert (out / 'config' / 'somemod.cfg').read_text() == 'enabled=true\n'
     assert (out / 'mods' / 'somemod-1.0.jar').read_bytes() == bytes(range(256)) * 40
     assert not (out / 'mods' / 'othermod.jar').exists()
-    assert not (out / 'saves').exists(), 'worlds must not be part of environment snapshots'
+    assert not (out / 'saves').exists(), 'worlds must not be part of game folder snapshots'
 
 
 def _cli_small_heap(*args):
@@ -229,7 +229,7 @@ def test_large_files_are_stored_in_parts(tmp_path):
     """Files of 64 MiB or more are stored in 8 MiB parts and never held whole (the engine
     runs with a 96 MB heap): a changed byte stores one new part, an unchanged file nothing;
     restores are byte-exact, verify --deep finds a damaged part, and a large file or a world
-    inside an environment gets a warning. That world keeps chunk-level storage, and
+    inside a game folder gets a warning. That world keeps chunk-level storage, and
     restore-files rebuilds its region files."""
     own = _cli_small_heap
     env = tmp_path / 'game'
@@ -241,10 +241,10 @@ def test_large_files_are_stored_in_parts(tmp_path):
     world = tmp_path / 'world'
     write_world(world, corpus_versions()[0], 'a')
     store = tmp_path / 'store'
-    env_store = tmp_path / '_environments' / 'game'
+    env_store = tmp_path / '_gamefolders' / 'game'
 
     def backup():
-        proc = own('--store', str(store), 'backup', str(world), '--environment', str(env), '--environment-name', 'game')
+        proc = own('--store', str(store), 'backup', str(world), '--game-folder', str(env), '--game-folder-name', 'game')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         return proc.stderr
 
@@ -306,7 +306,7 @@ def test_short_region_files_restore_byte_exact(tmp_path):
         path.write_bytes(data[:len(data) - 4096 + len(chunk) // 2])
 
     def backup(damaged):
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert f'region/{damaged} could not be read as a region file' in proc.stderr
         return {p.name: p.read_bytes() for p in region.iterdir()}
@@ -403,7 +403,7 @@ def test_a_restore_names_what_is_damaged_in_the_store(tmp_path, table):
     writer.add_chunk(0, 0, chunk, timestamp=1700000000)
     writer.add_chunk(1, 0, chunk, timestamp=1700000001)
     writer.finalize()
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     assert cli('--store', str(store), 'restore', '0', str(tmp_path / 'sound')).returncode == 0
     with contextlib.closing(sqlite3.connect(store / 'store.db')) as conn, conn:
         where = 'cx = 0' if table == 'chunks' else "path = 'data.bin'"
@@ -431,7 +431,7 @@ def test_unchanged_snapshot_shares_the_previous_payload(tmp_path):
     for step in range(3):
         if step == 2:
             write_world(world, corpus_versions()[0], 'b')
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     manifests = [json.loads(p.read_text()) for p in sorted((store / 'snapshots').glob('*.json'),
                                                              key=lambda p: int(p.stem.rsplit('_', 1)[1]))]
@@ -460,7 +460,7 @@ def test_snapshots_record_what_their_diffs_would_take_whole(tmp_path):
         for side in 'ab':
             shutil.rmtree(world, ignore_errors=True)
             write_world(world, version, side)
-            proc = cli('--store', str(store), 'backup', str(world), '--no-environment', *extra)
+            proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', *extra)
             assert proc.returncode == 0, proc.stdout + proc.stderr
         added[name] = manifest(store, 1)['stats']
     diffs, whole = added['diffs'], added['whole']

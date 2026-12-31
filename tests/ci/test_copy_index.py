@@ -79,7 +79,7 @@ def backup(tmp_path, world, game, store, n, carried=None, version=None, jvm_args
         for key in carried:
             (copy / key).unlink()
     args = ['mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(copy),
-            '--copied-at', str(started), '--environment-path', str(game), '--environment-name', 'game', '--validate']
+            '--copied-at', str(started), '--game-folder-path', str(game), '--game-folder-name', 'game', '--validate']
     if carried:
         listed = tmp_path / f'carried-{n}.json'
         listed.write_text(json.dumps({'format': 1, 'version': version if version is not None else index(store)['version'],
@@ -90,7 +90,7 @@ def backup(tmp_path, world, game, store, n, carried=None, version=None, jvm_args
 
 def test_unchanged_files_stay_out_of_both_copies(tmp_path):
     world, game, store = make(tmp_path)
-    environment = store.parent / '_environments' / 'game'
+    environment = store.parent / '_gamefolders' / 'game'
     proc, carried = backup(tmp_path, world, game, store, 0)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not carried
@@ -123,7 +123,7 @@ def test_private_files_stay_out_of_both_copies_too(tmp_path):
     logs and screenshots, which can be many) are indexed too, marked private: the next copy
     leaves them out like the rest, and the private snapshot takes them from the one before."""
     world, game, store = make(tmp_path)
-    environment = store.parent / '_environments' / 'game'
+    environment = store.parent / '_gamefolders' / 'game'
     (world / 'playerdata').mkdir()
     (world / 'playerdata' / 'p.dat').write_bytes(b'player' * 100)
     (game / 'logs').mkdir()
@@ -168,7 +168,7 @@ def test_a_file_the_rules_move_to_the_other_section_is_copied(tmp_path):
     """A "?" rule added since the last backup (or new defaults in an update) moves unchanged
     files to the private section: the copy takes them, so the backup can read them into it."""
     world, game, store = make(tmp_path)
-    environment = store.parent / '_environments' / 'game'
+    environment = store.parent / '_gamefolders' / 'game'
     proc, _ = backup(tmp_path, world, game, store, 0)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'config/a.cfg' in index(environment)['files']
@@ -318,13 +318,13 @@ def test_a_game_folder_file_that_cannot_be_read_does_not_stop_backups(tmp_path):
     locked.chmod(0)
     proc, _ = backup(tmp_path, world, game, store, 0)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    environment = store.parent / '_environments' / 'game'
+    environment = store.parent / '_gamefolders' / 'game'
     out = tmp_path / 'out'
     assert cli('--store', str(environment), 'restore', '0', str(out), '--confirm').returncode == 0
     names = files(out)
     assert 'locked.cfg' in log(environment) + log(store) + proc.stdout + proc.stderr
     assert not any('locked.cfg' in n for n in names) and any('a.cfg' in n for n in names)
-    assert not list(environment.glob('.temp-environment-copies/*'))
+    assert not list(environment.glob('.temp-gamefolder-copies/*'))
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='makes a symbolic link')

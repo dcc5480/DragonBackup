@@ -224,12 +224,12 @@ import, where it came from (perhaps a download link) are in
 with the manifest, so nothing changes for the store's owner. The store's log and the mods'
 status files are in `<store>/private/logs/`.
 
-A link to another store in the same backup folder (a world store's environment store,
-`_environments/<name>`) is also kept in the manifest, relative to that folder. When the
+A link to another store in the same backup folder (a world store's game folder store,
+`_gamefolders/<name>`) is also kept in the manifest, relative to that folder. When the
 recorded path holds no store (the backups were moved, or copied without `private/`), the
 relative link is used, and the next change to the manifest records the new path. So a
 store copied without `private/` holds no paths, names or links of this computer, and still
-restores, linked environment included. It still holds the world itself
+restores, linked game folder included. It still holds the world itself
 ([what-is-backed-up.md](what-is-backed-up.md#sharing-backups)).
 
 ### Metadata kept for people
@@ -759,7 +759,7 @@ entry, so deleting a folder never deletes what a junction in it leads to.
 Restoring links: [Links on restore](#links-on-restore).
 
 **The game folder's copy.** `copyFiltered` copies what the rules leave in to
-`<environment store>/.temp-environment-copies/` before a backup in the game, keeping the same
+`<game folder store>/.temp-gamefolder-copies/` before a backup in the game, keeping the same
 space free as the backup. A file it cannot read is left out of the snapshot and named in a
 warning, as a backup straight from the folder does. Copies left there by a backup that was
 killed are deleted when the next one starts.
@@ -998,11 +998,11 @@ not match is an error that names it, and the restore fails. The mods then swap i
 
 ### Restores that write only what differs
 
-Most of a world is the same in the snapshot restored and in the one before the restore (the
-mods back the world up first), so a world restore for a swap writes only the rest
+Most of a world or game folder is the same in the snapshot restored and in the one before the
+restore (the mods back it up first), so a restore for a swap writes only the rest
 (`KeptFiles`, with `restore --swap-into LIVE --keep-unchanged RECORD`):
 
-- **What stays.** The copy index names the snapshot the world on the disk is as, and each
+- **What stays.** The copy index names the snapshot the folder on the disk is as, and each
   file's size and time there. A file still so stays if its entry in that snapshot and in the
   one restored name the same version: for a region file, the same version of every chunk,
   the same re-saved values and the same timestamps. No other list is needed, as each
@@ -1011,25 +1011,37 @@ mods back the world up first), so a world restore for a swap writes only the res
 - **Checked by its hash.** Each file that would stay is read whole and compared with its
   recorded hash, so a file damaged (or changed keeping its size and time) is restored. A
   restore is often run because something is damaged.
+- **Not through links.** A file that a link in the folder leads to (backed up because of a `>`
+  rule) is always written, never moved: it is elsewhere, and another game folder may use it too.
 - **Chunks.** In a region file with other chunks, those both snapshots name alike are copied
   from the file on the disk, compressed as they are. Compressing chunks again takes about
   70% of the time of a restore, so this saves most where few chunks changed.
 - **The record.** The restore writes the kept files (size, time, sample) and the next copy
-  index to RECORD, which the state file names (`kept_files`). `level.dat` is always written, as it
-  tells a world's folder from others.
-- **The swap.** With the world closed, the kept files are looked at again. Those that
-  changed are restored after all: the game saves loaded chunks as it closes, though saving
-  is off. Then the folders are renamed as in any swap, and the step `keep` moves the kept
-  files from the old folder into the restored one. A file is in one folder or the other, so
+  index to RECORD, which the state file names (`kept_files` for a world,
+  `kept_environment_files` for a game folder). `level.dat` is always written, as it tells a
+  world's folder from others.
+- **The swap.** With the world closed (or the game, for a game folder), the kept files are
+  looked at again. Those that changed are restored after all: the game saves loaded chunks as
+  it closes, though saving is off. Then the folders are renamed as in any swap, and the step
+  `keep` moves the kept files from the old folder into the restored one. A file is in one folder or the other, so
   a swap cut short in this step is finished by running it again. If a file cannot be moved,
   the kept files go back and so do the folders. The prepared copy is then not a whole
-  world, so chat asks for the restore to be run again and does not suggest using the copy.
+  world or game folder, so chat asks for the restore to be run again and does not suggest using the copy.
 - **After it** the old folder holds only what the restore replaced or removed.
+- **A world with its game folder.** Each has its own record, and the swap moves the kept files
+  of both. A world that a link in the game folder leads to is restored whole after all, as the
+  swap moves only the link.
 
 Everything is written when there is no copy index or it is not of the newest snapshot, or
-when the world is on another drive than the restore is prepared on; RECORD then only holds
-the next copy index. Environment restores and `restore` on the command line write
-everything, without a record.
+when the folder is on another drive than the restore is prepared on; RECORD then only holds
+the next copy index.
+
+**On the command line** there is no swap: `restore` and `restore-files` write into the folder
+they are given. If it has files already (`Restorer.compare`), one with the size and hash the
+snapshot records stays, and only its time, permissions and attributes are set. This needs no
+copy index, so it also works for a folder restored earlier or copied from elsewhere. A region
+file laid out another way than the original (a restore leaves out its gaps) is rebuilt and
+compared, and written only if it differs. A new folder gets every file.
 
 **The next backup.** The swap writes the copy index of the snapshot restored (`version`),
 beside the newest one (`newest`). The next backup goes on from the snapshot restored
@@ -1047,6 +1059,10 @@ number of chunks that differ, not the number of snapshots between. The backup af
 first of these copied 47 MB instead of 9.1 GB. After going 24 back, backing up, then having
 the newer world again, the store grew by 95 MB; it was 107 MB with a full restore, and
 1,143 MB when what only the newest snapshot has was not listed.
+
+On a large modpack's game folder (1.4 GB, 2,218 files, 470 jars), with five jars deleted and 40
+settings files changed since: 1.5 s and 72 MB written instead of 4.3 s and 1.4 GB. From the
+command line, a restore into a folder restored before took 0.9 s instead of 3.5 s.
 
 ### Exact rebuilds
 
@@ -1344,9 +1360,9 @@ one out of it, both under one hold of the write lock and one record.
 
 `backup --mirror DIR` (the mods' `mirrorFolders`, through `mod-mirror` in the background
 after each backup: [mod-interface.md](mod-interface.md#mod-mirror)) brings a mirror of each
-store up to date (`MirrorSync`): `DIR/<store folder name>`, and the environment store's at
-`DIR/_environments/<name>`, as in the backup folder, so the world manifest's link to its
-environment store leads to the mirrored one. A mirror is a store: its tables, rows and
+store up to date (`MirrorSync`): `DIR/<store folder name>`, and the game folder store's at
+`DIR/_gamefolders/<name>`, as in the backup folder, so the world manifest's link to its
+game folder store leads to the mirrored one. A mirror is a store: its tables, rows and
 snapshot files are the store's, its `store_meta` too (the same `store_id`) with
 `mirror_of` (whose mirror it is) and `mirror_state` (what the last sync to finish reached).
 The private section (`private/store`) is synced as a store of its own, with
@@ -1379,9 +1395,9 @@ through an edit says so (as the store does), and finishes it if it is ever used 
 
 **After an edit.** The command-line edits (`Main.syncMirrorsAfterEdit`) sync, once done and
 not a dry run (and not with `--no-mirror`), each `--mirror DIR` (as `backup --mirror` lays it
-out: `_environments/` for a store whose latest snapshot is an environment's) and the mirrors
+out: `_gamefolders/` for a store whose latest snapshot is a game folder's) and the mirrors
 the store's game lists (`GameMirrors`): its backup folder is the store's parent (above
-`_environments/`); its game folder the one that folder names in
+`_gamefolders/`); its game folder the one that folder names in
 `dragonbackup-game-folder.txt` (a backup folder outside the game folder), or one of the four
 folders above it whose settings (`config/dragonbackup/dragonbackup.json`, or
 `plugins/DragonBackup/` on Bukkit) keep their backups there (`store-location.json`'s
@@ -1650,7 +1666,7 @@ machine.
 | Unreadable (skipped) | 112 zips cut off while they were copied: 4 archives, each in many copies |
 | Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before. Of the sources, 147 are distinct copies (82 world folders, 57 zips from a backup mod, 8 others); the rest repeat them, so their snapshots store nothing new |
 | World store | 6.9 GiB (1.7 million stored chunk versions) |
-| World and environment stores together | 7.6 GiB |
+| World and game folder stores together | 7.6 GiB |
 | The server's rsnapshot backups of the world, for comparison (each unchanged file stored once, measured with `du -sch`) | 36 GiB for its 82 copies of the world folder: about 0.34 GiB per copy beyond the latest world's 8.6 GiB, an average over copies made hours to weeks apart. Copies of the zips a backup mod made are left out, as rsnapshot stores each new zip whole. |
 | Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added, in hours when little changed: a rough baseline, not a bound. Exploring stores every new chunk whole, and mods that change the world on their own add more. |
 | Unchanged copies | 2.7 s each, 2-3 KiB of manifest |

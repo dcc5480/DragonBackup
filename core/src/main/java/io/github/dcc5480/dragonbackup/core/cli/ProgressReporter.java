@@ -13,7 +13,7 @@ import java.util.Map;
 
 /**
  * Progress JSON file the mods poll while a command runs. Updates are merged under a lock
- * file and written at most every second, so several processes (world and environment, or
+ * file and written at most every second, so several processes (world and game folder, or
  * a backup and then a restore) can report into one file.
  *
  * <p>Each phase (backup, validation, restore, and the game folder's environment_backup and
@@ -115,7 +115,7 @@ final class ProgressReporter {
 
     /**
      * Sets the restore totals unless the mod already did (it adds those of the world and
-     * the environment it restores before the first restore process starts).
+     * the game folder it restores before the first restore process starts).
      */
     void ensureRestoreTotals(long nonRegion, long region, long work) {
         locked(s -> {

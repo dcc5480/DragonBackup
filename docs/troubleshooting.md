@@ -40,7 +40,7 @@ launcher's settings for the installation show where it is; put that path, in quo
 
 If the game itself no longer starts after a mod or config changed, restore the game folder the
 same way into a new folder, then copy back what you need, such as `mods/` and `config/`. Its
-backups are in `dragon_backups/_environments/<name of the game folder>`, and `restore` needs
+backups are in `dragon_backups/_gamefolders/<name of the game folder>`, and `restore` needs
 `--confirm` for them ([restoring from the command line](command-line.md#restoring)).
 
 ## `/dragonbackup` is missing

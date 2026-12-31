@@ -44,7 +44,7 @@ def write(root, side, moved):
 
 
 def backup(store, world):
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

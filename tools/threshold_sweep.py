@@ -60,7 +60,7 @@ def main():
             option = ['--disable-diffs'] if threshold == 'off' else ['--diff-threshold', threshold]
             times, diffs, whole = [], 0, 0
             for world in args.worlds:
-                times.append(cli('--store', store, '-q', 'backup', world.resolve(), '--no-environment', *option))
+                times.append(cli('--store', store, '-q', 'backup', world.resolve(), '--no-game-folder', *option))
                 stats = manifest(store, len(times) - 1).get('stats', {})
                 diffs += (stats.get('diff_chunks') or 0) + (stats.get('diff_files') or 0)
                 whole += (stats.get('updated_chunks') or 0) + (stats.get('updated_files') or 0)

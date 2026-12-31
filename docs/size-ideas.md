@@ -18,7 +18,7 @@ up since logs are stored as their added bytes; what that costs is
 
 - **Forge's live logs left out** (`fml-server-latest.log`, `fml-client-latest.log`,
   `debug.log`) by default: most of what remains of the logs' cost, but it changes what an
-  environment backup keeps.
+  game folder backup keeps.
 - **Large files changed in the middle,** such as a plugin's database: only the 8 MiB parts
   that changed are stored again. Smaller or content-defined parts (cut where a rolling
   hash says, so an insertion does not move every later boundary) would store less per

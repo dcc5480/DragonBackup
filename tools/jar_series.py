@@ -132,7 +132,7 @@ def main():
         if not args.cache:
             archive.unlink()
         t = time.time()
-        p = engine('--store', store, 'backup', world, '--no-environment', '--threads', args.threads)
+        p = engine('--store', store, 'backup', world, '--no-game-folder', '--threads', args.threads)
         backup_s = time.time() - t
         if p.returncode:
             failures.append(f'backup {i} failed')

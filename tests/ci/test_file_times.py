@@ -22,7 +22,7 @@ FINDER_INFO = 'com.apple.FinderInfo'
 
 
 def backup(store, root, *extra, jvm_args=()):
-    proc = cli('--store', str(store), 'backup', str(root), '--no-environment', *extra, jvm_args=jvm_args)
+    proc = cli('--store', str(store), 'backup', str(root), '--no-game-folder', *extra, jvm_args=jvm_args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

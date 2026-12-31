@@ -10,7 +10,7 @@ matches. The game tests call it after their backups and restores (assert_documen
 page cannot fall behind what the mods write.
 
 A folder in a tree with nothing listed under it must be named below: a store (its contents
-are the "Inside a store" tree), a folder of environment stores, or a folder whose contents
+are the "Inside a store" tree), a folder of game folder stores, or a folder whose contents
 the page leaves open (OPAQUE), so that no folder passes unchecked by accident.
 """
 import re
@@ -29,12 +29,12 @@ SECTIONS = {
 }
 # Folders the trees list nothing in, by layout and path as written (from the tree's root):
 # whose contents are a store's,
-STORES = {('singleplayer', 'dragon_backups/<world>/'), ('singleplayer', 'dragon_backups/_environments/<game folder>/'),
+STORES = {('singleplayer', 'dragon_backups/<world>/'), ('singleplayer', 'dragon_backups/_gamefolders/<game folder>/'),
           ('bukkit', 'dragon_backups/<main world>/'),
-          ('bukkit', 'dragon_backups/_environments/<server folder>/'), ('store', 'private/store/'), ('outside', '<world>/'),
-          ('mirror', '<world>/'), ('mirror', '_environments/<game folder>/')}
-# that hold environment stores, one per game folder,
-ENVIRONMENTS = {('outside', '_environments/')}
+          ('bukkit', 'dragon_backups/_gamefolders/<server folder>/'), ('store', 'private/store/'), ('outside', '<world>/'),
+          ('mirror', '<world>/'), ('mirror', '_gamefolders/<game folder>/')}
+# that hold game folder stores, one per game folder,
+ENVIRONMENTS = {('outside', '_gamefolders/')}
 # that hold short-lived copies, as the singleplayer tree's .temp-copies/ lists,
 TEMP_COPIES = {('bukkit', 'dragon_backups/.temp-copies/'), ('outside', '.temp-copies/')}
 # that are world folders (Bukkit's: their dragonbackup/ files are named after the tree),

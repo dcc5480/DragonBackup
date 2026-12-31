@@ -6,7 +6,7 @@ Meant for large real-world sequences that are too slow for CI. Prints (and appen
 fallbacks, then the deep-verify, restore and comparison results.
 
     python3 tools/run_series.py "Sample Worlds/Generated/1.21.11/series/gen-"{0..7}
-    python3 tools/run_series.py --environment ENV_DIR WORLD0 WORLD1 ...
+    python3 tools/run_series.py --game-folder GAME_DIR WORLD0 WORLD1 ...
     python3 tools/run_series.py --preset NAME     # a series named in Sample Worlds/samples.json (tools/samples.py)
 
 Snapshots are cloned to a fixed path before each backup (APFS clones on macOS, so no
@@ -97,7 +97,7 @@ def main():
     parser.add_argument('worlds', nargs='*', type=Path)
     parser.add_argument('--preset', help='a series named in Sample Worlds/samples.json')
     parser.add_argument('--work', type=Path, default=REPO / 'tmp' / 'series-run')
-    parser.add_argument('--environment', type=Path, help='environment directory to back up with each snapshot')
+    parser.add_argument('--game-folder', dest='environment', type=Path, help='game folder to back up with each snapshot')
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
     parser.add_argument('--keep', action='store_true', help='keep the store and restored world afterwards')
     parser.add_argument('--threads', type=int, default=None, help='engine worker threads')
@@ -116,7 +116,7 @@ def main():
     if not worlds:
         parser.error('give world directories or --preset')
     if preset:  # the preset's own options, then the command line's
-        args = parser.parse_args([*preset['args'], *(['--environment', str(preset['environment'])]
+        args = parser.parse_args([*preset['args'], *(['--game-folder', str(preset['environment'])]
                                                      if preset['environment'] else []), *sys.argv[1:]])
     label = args.preset or worlds[0].parent.name
     if args.threads:
@@ -156,7 +156,7 @@ def main():
             clone(source, world)
         else:
             out(f'     changed: {mutate(world, rng, index)}')
-        extra = ['--environment', str(args.environment)] if args.environment else ['--no-environment']
+        extra = ['--game-folder', str(args.environment)] if args.environment else ['--no-game-folder']
         proc, seconds = cli('backup', str(world), *extra)
         if proc.returncode != 0:
             out(f'backup {index} FAILED:\n{proc.stdout[-3000:]}{proc.stderr[-3000:]}')
@@ -190,19 +190,19 @@ def main():
     if proc.returncode != 0:
         failed = True
         out(proc.stdout[-3000:] + proc.stderr[-3000:])
-    # The environment has a store of its own (_environments/<name> next to the world's).
-    env_store = store.parent / '_environments' / args.environment.name if args.environment else None
+    # The game folder has a store of its own (_gamefolders/<name> next to the world's).
+    env_store = store.parent / '_gamefolders' / args.environment.name if args.environment else None
     if env_store:
         env_mb = sum(p.stat().st_size for p in env_store.rglob('*') if p.is_file()) / 1e6
         proc, seconds = cli_on(env_store, 'verify', 'all', '--deep')
-        out(f'environment store size: {env_mb:.1f} MB; verify all --deep: {"OK" if proc.returncode == 0 else "FAILED"} '
+        out(f'game folder store size: {env_mb:.1f} MB; verify all --deep: {"OK" if proc.returncode == 0 else "FAILED"} '
             f'({seconds:.1f} s)')
         failed |= proc.returncode != 0
 
     restored, env_restored = work / 'restored', work / 'restored-environment'
     proc, seconds = cli('restore', str(len(rounds) - 1), str(restored),
-                        *(['--restore-environment', '--confirm', '--environment-output', str(env_restored)] if env_store else []))
-    out(f'restore newest{" with its environment" if env_store else ""}: {"OK" if proc.returncode == 0 else "FAILED"} '
+                        *(['--restore-game-folder', '--confirm', '--game-folder-output', str(env_restored)] if env_store else []))
+    out(f'restore newest{" with its game folder" if env_store else ""}: {"OK" if proc.returncode == 0 else "FAILED"} '
         f'({seconds:.1f} s)')
     if proc.returncode != 0:
         failed = True
@@ -218,7 +218,7 @@ def main():
             out('   ' + line)
         failed |= bool(problems)
         if env_store:
-            # What the environment rules leave out (logs, other saves, caches) is not restored.
+            # What the game folder rules leave out (logs, other saves, caches) is not restored.
             from storeinfo import stored_paths
             newest = max(int(p.stem.rsplit('_', 1)[1]) for p in (env_store / 'snapshots').glob('*_*.json'))
             stored = stored_paths(env_store, newest)
@@ -226,7 +226,7 @@ def main():
             start = time.perf_counter()
             problems, summary = compare(source, env_restored, exact=True,
                                         skip=lambda p: p.relative_to(source).as_posix() not in stored)
-            out(f'compare with the environment {args.environment.name}: {"MATCH" if not problems else "DIFFERENT"}: '
+            out(f'compare with the game folder {args.environment.name}: {"MATCH" if not problems else "DIFFERENT"}: '
                 f'{summary}, {len(stored)} paths stored ({time.perf_counter() - start:.1f} s)')
             for line in problems[:20]:
                 out('   ' + line)

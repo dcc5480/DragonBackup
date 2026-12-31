@@ -80,7 +80,7 @@ def builtin_steps(args) -> list:
     thresholds = ['--thresholds', 'off', '0.3', '0.5', '0.7', '0.9', '1.0']
     gen12111 = [GENERATED / '1.21.11' / 'series' / f'gen-{i}' for i in range(8)]
     gen1710 = [GENERATED / '1.7.10' / 'series' / f'gen-{i}' for i in range(8)]
-    # [(world, environment)]: a world of your own on this machine, else the generated one, which a
+    # [(world, game folder)]: a world of your own on this machine, else the generated one, which a
     # generate-* step makes first if it is missing (tools/samples.py).
     medium = [samples.first('medium-1.21.11')]
     large = [samples.first('large')]
@@ -147,7 +147,7 @@ def builtin_steps(args) -> list:
              cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
         *make['large'],  # about 75 minutes, once per machine
         *[dict(name='progress-check', group='large', inputs=[world],
-               cmd=[py, 'tools/progress_check.py', world, *(['--environment', env] if env else []),
+               cmd=[py, 'tools/progress_check.py', world, *(['--game-folder', env] if env else []),
                     '--work', '{out}/progress-check']) for world, env in large],
         dict(name='kill-loop-engine', group='kill', inputs=[gen12111[0]],
              cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', '150', '--work', '{out}/kill-loop-engine']),

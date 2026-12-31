@@ -39,7 +39,7 @@ def worlds(tmp_path):
 
 
 def backup(store, world):
-    code, out = run(store, 'backup', str(world), '--no-environment')
+    code, out = run(store, 'backup', str(world), '--no-game-folder')
     assert code == 0, out
 
 

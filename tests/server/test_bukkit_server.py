@@ -12,11 +12,12 @@ them together; a custom level-name makes sure no folder name is assumed.
 import os
 import re
 import time
+from pathlib import Path
 
 import pytest
 
 from harness.fetch import release
-from harness.server import (TestServer, built_bukkit_plugin_jar, restore_state_file, stop_before_the_swap, wait_for_restore_state,
+from harness.server import (TestServer, built_bukkit_plugin_jar, restore_state_file, stop_before_the_swap, kept_by_restore, wait_for_restore_state,
                             wait_until_gone)
 from harness.world import block_at, day_time, dimension
 from files_doc import assert_documented
@@ -74,7 +75,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
     server.prepare()
     root = server.root
     # A world folder the server does not load (as a Multiverse world might be): it must
-    # stay out of the environment snapshot too.
+    # stay out of the game folder snapshot too.
     (root / 'lobby' / 'region').mkdir(parents=True)
     (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b')
     server.start()
@@ -114,13 +115,13 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         assert block_at(world, 4000, 100, 4000) == 'minecraft:gold_block'
         assert 1234 <= day_time(world) < 1234 + 20 * 120
 
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         env = tmp_path / 'environment'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env / 'plugins' / 'DragonBackup' / 'dragonbackup.json').exists()
         for folder in (*save_folders(mc_version, loader), 'lobby', 'dragon_backups', 'bluemap'):
-            assert not (env / folder).exists(), f'{folder} leaked into the environment snapshot'
+            assert not (env / folder).exists(), f'{folder} leaked into the game folder snapshot'
 
         # Change both dimensions, then restore snapshot 0 in game: the server stops and a
         # helper swaps every folder back once the server process has exited.
@@ -173,8 +174,8 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
 
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '1.21.11'), ('spigot', '1.21.1'), ('spigot', '26.4.1')])
 def test_world_and_environment_restore(tmp_path, loader, mc_version):
-    """Restoring the world with its environment: every folder of the world (split ones
-    before 26.1) is the restored one, the environment comes back, the plugin's settings and
+    """Restoring the world with its game folder: every folder of the world (split ones
+    before 26.1) is the restored one, the game folder comes back, the plugin's settings and
     a world the server does not load stay as they are."""
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
@@ -203,6 +204,10 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
     finally:
         server.stop()
 
+    assert f'plugins/{built_bukkit_plugin_jar().name}' in kept_by_restore(state), 'the plugin was written again, not left as it was'
+    # Its few files all changed since, but most chunks in them did not.
+    log = next((Path(state['store_path']) / 'private' / 'logs').glob('dragonbackup-*.log')).read_text(encoding='utf-8')
+    assert re.search(r'chunks taken from the files there: [1-9]', log), 'the world was restored whole'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:gold_block'
@@ -236,14 +241,14 @@ def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_pa
 
     server.start()
     try:
-        for command in ('start', 'start env'):
+        for command in ('start', 'start gf'):
             mark = server.line_count()
             server.command(f'dragonbackup {command}')
-            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Environment backup #\d+ complete', timeout=900, start=mark)
+            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Game folder backup #\d+ complete', timeout=900, start=mark)
             assert 'fail' not in result, result
         world_note.write_text('gone after the restore\n')
         note.write_text('v2\n')
-        for restore, status in (('env 0', 'prepared_external_swap'), ('0', 'prepared')):
+        for restore, status in (('gf 0', 'prepared_external_swap'), ('0', 'prepared')):
             server.command(f'dragonbackup restore {restore}')
             server.command('dragonbackup restore confirm')
             stop_before_the_swap(server, status)
@@ -262,9 +267,9 @@ def test_a_restore_stopped_before_its_swap_is_cancelled_at_the_next_start(tmp_pa
 
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.4.1'), ('purpur', '26.4.1'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
-    """Restoring an environment snapshot in game puts plugins and configs back after the
+    """Restoring a game folder snapshot in game puts plugins and configs back after the
     server exits, and leaves every world folder (split ones before 26.1) alone, and what the
-    plugin's environment rules leave out as it is."""
+    plugin's game folder rules leave out as it is."""
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
@@ -278,8 +283,8 @@ def test_environment_restore(tmp_path, loader, mc_version):
     (root / 'bluemap' / 'tile.txt').write_text('v1\n')
     server.start()
     try:
-        rules = root / 'plugins' / 'DragonBackup' / 'rules' / 'environment-backup.txt'
-        for name in ('world-backup.txt', 'world-restore.txt', 'environment-restore.txt'):
+        rules = root / 'plugins' / 'DragonBackup' / 'rules' / 'gamefolder-backup.txt'
+        for name in ('world-backup.txt', 'world-restore.txt', 'gamefolder-restore.txt'):
             assert (rules.parent / name).exists(), name
         own = [root / LEVEL / 'dragonbackup' / 'rules' / name for name in ('backup.txt', 'restore.txt')]
         deadline = time.monotonic() + 60  # written just after the server says it is up
@@ -290,26 +295,26 @@ def test_environment_restore(tmp_path, loader, mc_version):
             f.write('\nbluemap/\n')
         set_blocks(server, 'minecraft:gold_block')
         mark = server.line_count()
-        server.command('dragonbackup start env')
-        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        server.command('dragonbackup start gamefolder')
+        result = server.wait_for_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         contents = tmp_path / 'env-snapshot-0'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()
         for folder in (*save_folders(mc_version, loader), 'lobby', 'dragon_backups', 'bluemap'):
-            assert not (contents / folder).exists(), f'{folder} leaked into the environment snapshot'
+            assert not (contents / folder).exists(), f'{folder} leaked into the game folder snapshot'
 
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'plugins' / 'extra-notes.txt').unlink()
         (root / 'bluemap' / 'tile.txt').write_text('v2\n')
-        # A world change after the snapshot must survive the environment restore.
+        # A world change after the snapshot must survive the game folder restore.
         server.command('save-all flush')
         set_blocks(server, 'minecraft:diamond_block')
-        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore gamefolder 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
@@ -317,6 +322,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
     finally:
         server.stop()
 
+    assert f'plugins/{built_bukkit_plugin_jar().name}' in kept_by_restore(state), 'the plugin was written again, not left as it was'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert not (root / 'config' / 'marker_b.txt').exists()
     assert (root / 'plugins' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
@@ -334,6 +340,6 @@ def test_environment_restore(tmp_path, loader, mc_version):
     restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
     restarted.start()
     try:
-        assert 'nknown' not in restarted.command('dragonbackup list environment')
+        assert 'nknown' not in restarted.command('dragonbackup list gamefolder')
     finally:
         restarted.stop()

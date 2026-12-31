@@ -14,10 +14,10 @@ VERSION = '1.14.1'
 def backed_up_worlds(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     old = tmp_path / 'old'
     write_world(old, VERSION, 'a')
     return store, world, old
@@ -74,7 +74,7 @@ def test_refuses_conflicting_forge_id_maps(tmp_path):
     name, root = parse_nbt(raw, compressed=False)
     root['FML'] = {'ItemData': [{'K': '\x01somemod:ore', 'V': Int(900)}]}
     (world / 'level.dat').write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0  # snapshot 2
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0  # snapshot 2
     root['FML'] = {'ItemData': [{'K': '\x01othermod:pipe', 'V': Int(900)}]}
     (world / 'level.dat').write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
     proc = cli('--store', str(store), 'restore-chunks', '2', str(world), '--from', '0,0', '--to', '0,0')
@@ -94,7 +94,7 @@ def test_dimension_names_find_the_26_layout(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
     _move_to_26_layout(world)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
     _move_to_26_layout(world)
@@ -117,7 +117,7 @@ def test_version_check_uses_the_level_dat_of_each_save_folder(tmp_path):
     read the one in the save folder that holds the dimension."""
     store, bundle = tmp_path / 'store', tmp_path / 'bundle'
     write_world(bundle / 'survival', VERSION, 'a')
-    assert cli('--store', str(store), 'backup', str(bundle), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(bundle), '--no-game-folder').returncode == 0
     set_level(bundle / 'survival', DataVersion=Int(100))
     proc = cli('--store', str(store), 'restore-chunks', '0', str(bundle), '--from', '0,0', '--to', '0,0')
     assert proc.returncode != 0 and 'newer Minecraft version' in proc.stderr, proc.stdout + proc.stderr
@@ -152,7 +152,7 @@ def test_oversized_chunks_bring_back_their_mcc_file(tmp_path):
     write_world(world, VERSION, 'a')
     region = world / 'region' / 'r.0.0.mca'
     mcc, content = _make_external(region, 2, 0)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     snapshot_entry = _chunks(region)[(2, 0)]
 
     # The live world wrote the chunk back into the region file and dropped the .mcc.
@@ -167,7 +167,7 @@ def test_oversized_chunks_bring_back_their_mcc_file(tmp_path):
     store2 = tmp_path / 'store2'
     shutil.rmtree(world)
     write_world(world, VERSION, 'a')
-    assert cli('--store', str(store2), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store2), 'backup', str(world), '--no-game-folder').returncode == 0
     normal = _chunks(region)[(2, 0)]
     _make_external(region, 2, 0)
     proc = cli('--store', str(store2), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
@@ -196,7 +196,7 @@ def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path):
         snap = tmp_path / f'expected-{index}'
         shutil.copytree(world, snap)
         expected.append(snap)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index, snap in enumerate(expected):
@@ -220,7 +220,7 @@ def test_oversized_chunks_are_stored_as_chunks(tmp_path):
         _make_external(world / 'region' / 'r.0.0.mca', 2, 0)
         expected.append(tmp_path / f'expected-{index}')
         shutil.copytree(world, expected[-1])
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         proc = cli('--store', str(store), 'validate', str(index), str(world))
         assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -261,7 +261,7 @@ def test_chunks_over_255_sectors_kept_in_the_region_file(tmp_path):
             big = (x, z)
     region.finalize()
     assert len(chunks) > 2 and path.read_bytes()[4 * (big[0] + 32 * big[1]) + 3] == 255
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     out = tmp_path / 'out'
     proc = cli('--store', str(store), 'restore', '0', str(out))
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -297,7 +297,7 @@ def test_a_region_file_with_an_empty_chunk_is_kept_as_it_is(tmp_path):
     assert start
     data[start:start + 4096] = bytes(4096)
     path.write_bytes(data)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     out = tmp_path / 'out'
     proc = cli('--store', str(store), 'restore', '0', str(out))
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -317,7 +317,7 @@ def test_an_empty_region_file_is_not_a_damaged_one(tmp_path):
     write_world(world, VERSION, 'a')
     (world / 'poi').mkdir(exist_ok=True)
     (world / 'poi' / 'r.0.0.mca').write_bytes(b'')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     live = tmp_path / 'live'
     write_world(live, VERSION, 'a')
     (live / 'poi').mkdir(exist_ok=True)

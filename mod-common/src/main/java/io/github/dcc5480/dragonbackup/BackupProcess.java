@@ -778,7 +778,7 @@ public class BackupProcess {
     /**
      * Singleplayer, when Windows still finds the world in use after the tries: closes the game,
      * and a helper started as it exits swaps the restored world in once it has (as for a
-     * server, or an environment restore). The restore screen says so first, and asks the
+     * server, or a game folder restore). The restore screen says so first, and asks the
      * player to close the game if it cannot be closed from here. False if the helper could
      * not be arranged (the swap then counts as failed, the restore left prepared).
      */
@@ -908,7 +908,7 @@ public class BackupProcess {
         }
         EnvironmentBackupTask environment = currentEnvironmentBackupTask;
         if (environment != null && environment.isRunning()) {
-            return new Running("environment backup", false, DragonBackupPermissions.BACKUP, environment.canceller);
+            return new Running("game folder backup", false, DragonBackupPermissions.BACKUP, environment.canceller);
         }
         AbstractBackupTask task = currentBackupTask;
         if (task != null && task.isRunning()) {
@@ -1137,7 +1137,7 @@ public class BackupProcess {
                 return warnings;
             }
 
-            long environmentSize = !cfg.backupEnvironment ? 0L : estimateIncludedSize(
+            long environmentSize = !cfg.backupGameFolder ? 0L : estimateIncludedSize(
                 cfg,
                 gameRoot,
                 "environment",
@@ -1145,7 +1145,7 @@ public class BackupProcess {
                 DragonBackupConfig.getEnvironmentPolicyFile(),
                 Arrays.asList(worldRoot, tempBase, DragonBackupConfig.load().getBackupStoreDir().toPath())
             );
-            boolean firstEnvironmentBackup = cfg.backupEnvironment && !Files.exists(environmentStoreDir.resolve("store.db"));
+            boolean firstEnvironmentBackup = cfg.backupGameFolder && !Files.exists(environmentStoreDir.resolve("store.db"));
 
             long worldTempRequired = worldSize;
             long environmentTempRequired = environmentSize;
@@ -1161,9 +1161,9 @@ public class BackupProcess {
 
             List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
             requirements.add(new SpaceRequirement(tempBase, worldTempRequired, "temporary world copy"));
-            requirements.add(new SpaceRequirement(tempBase, environmentTempRequired, "temporary environment copy"));
+            requirements.add(new SpaceRequirement(tempBase, environmentTempRequired, "temporary game folder copy"));
             requirements.add(new SpaceRequirement(storeDir, worldStoreRequired, "world backups"));
-            requirements.add(new SpaceRequirement(environmentStoreDir, environmentStoreRequired, "environment backups"));
+            requirements.add(new SpaceRequirement(environmentStoreDir, environmentStoreRequired, "game folder backups"));
 
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
 
@@ -1176,7 +1176,7 @@ public class BackupProcess {
             if (!firstEnvironmentBackup) {
                 long environmentStoreFree = findUsableSpace(environmentStoreDir);
                 if (environmentStoreFree > 0L && environmentStoreFree < SPACE_WARNING_HEADROOM) {
-                    warnings.add("Low disk space: " + formatBytes(environmentStoreFree) + " free where the environment backups are kept.");
+                    warnings.add("Low disk space: " + formatBytes(environmentStoreFree) + " free where the game folder backups are kept.");
                 }
             }
         } catch (Exception e) {
@@ -1279,10 +1279,10 @@ public class BackupProcess {
             );
 
             List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
-            requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "environment backups"));
+            requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "game folder backups"));
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
         } catch (Exception e) {
-            Log.warn("Failed to estimate environment backup disk space: {}", e.getMessage());
+            Log.warn("Failed to estimate game folder backup disk space: {}", e.getMessage());
         }
 
         return warnings;
@@ -1489,7 +1489,7 @@ public class BackupProcess {
 
     private static String buildEnvironmentBackupSuccessMessage(JsonObject notify, long durationSeconds) {
         if (notify == null) {
-            return String.format("Environment backup successful (%d seconds)", durationSeconds);
+            return String.format("Game folder backup successful (%d seconds)", durationSeconds);
         }
 
         String version = notify.has("latest_environment_snapshot_version")
@@ -1507,7 +1507,7 @@ public class BackupProcess {
         if (notify.has("environment_store_total_size")) {
             storeTotalSize = notify.get("environment_store_total_size").getAsLong();
         }
-        return "Environment backup #" + version + " complete (" + durationSeconds + " seconds)."
+        return "Game folder backup #" + version + " complete (" + durationSeconds + " seconds)."
             + " Source: " + formatBytes(sourceSize)
             + ". Added: " + formatBytes(addedSize)
             + ". Store total: " + formatBytes(storeTotalSize) + ".";
@@ -1517,7 +1517,7 @@ public class BackupProcess {
         return EmbeddedEngine.available() ? null : "The backup engine is missing from the mod jar; reinstall the mod.";
     }
 
-    /** The world's store, or its environment store. */
+    /** The world's store, or its game folder store. */
     private static Path snapshotStore(AbstractBackupTask probe, boolean environment) throws IOException {
         Path worldRoot = probe.resolveWorldRoot();
         if (!probe.isWorldRoot(worldRoot)) {
@@ -1533,7 +1533,7 @@ public class BackupProcess {
     private static final Pattern SNAPSHOT_FILE = Pattern.compile(".+_(\\d+)\\.json");
 
     /**
-     * The numbers of the world's snapshots (or its environment's), newest first; empty if
+     * The numbers of the world's snapshots (or its game folder's), newest first; empty if
      * there is no backup yet. Read from the names in the store's snapshots folder, so it takes
      * one listing however many there are; readSnapshots reads the ones that are shown.
      */
@@ -1927,7 +1927,7 @@ public class BackupProcess {
                 parts.add(worldCount + " temporary world " + (worldCount == 1 ? "copy" : "copies"));
             }
             if (environmentCount > 0) {
-                parts.add(environmentCount + " temporary environment " + (environmentCount == 1 ? "copy" : "copies"));
+                parts.add(environmentCount + " temporary game folder " + (environmentCount == 1 ? "copy" : "copies"));
             }
             if (parts.isEmpty()) {
                 return null;
@@ -2630,12 +2630,13 @@ public class BackupProcess {
         Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
         Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
 
-        if (restoredEnvironmentRoot != null && Files.exists(restoredEnvironmentRoot)) {
+        boolean partly = state.has("kept_files") || state.has("kept_environment_files");
+        if (partly) {
+            // The prepared copy lacks what the restore left where it was: no use in its place.
+            enqueueStartupNotification("Run the restore again to restore the " + (restoredEnvironmentRoot != null ? "game folder." : "world."));
+        } else if (restoredEnvironmentRoot != null && Files.exists(restoredEnvironmentRoot)) {
             enqueueStartupNotification("The restored game folder is ready in " + restoredEnvironmentRoot.toAbsolutePath() + ".");
             enqueueStartupNotification("Run the restore again, or close Minecraft and put those files in place of the current ones yourself.");
-        } else if (state.has("kept_files")) {
-            // The prepared copy lacks what the restore left in the world: no use in its place.
-            enqueueStartupNotification("Run the restore again to restore the world.");
         } else if (restoredWorldRoot != null && Files.exists(restoredWorldRoot)) {
             enqueueStartupNotification("The restored world is ready in " + restoredWorldRoot.toAbsolutePath() + ".");
             enqueueStartupNotification("Run the restore again, or close Minecraft and put that folder in place of the world yourself.");
@@ -2647,7 +2648,7 @@ public class BackupProcess {
 
         enqueueStartupNotification(session != null && holdsReplaced(session)
             ? "It is kept, since it may be the only copy of what you had: delete " + session.toAbsolutePath() + " once you no longer need it."
-            : state.has("kept_files") ? "What it had prepared is deleted by the second backup from now."
+            : partly ? "What it had prepared is deleted by the second backup from now."
             : "What it had prepared is deleted by the second backup from now; move it elsewhere to keep it.");
     }
 
@@ -3230,7 +3231,18 @@ public class BackupProcess {
         if (parent == null) {
             parent = worldStoreDir.toAbsolutePath();
         }
-        return parent.resolve("_environments").resolve(environmentName);
+        Path stores = parent.resolve("_gamefolders");
+        Path before = parent.resolve("_environments");  // its name in test builds before 2026-12-31 (the engine's PrivateData.gameFolders)
+        if (Files.isDirectory(before) && !Files.exists(stores)) {
+            try {
+                Files.move(before, stores);
+                Log.info("Renamed {} to {}", before, stores.getFileName());
+            } catch (IOException e) {
+                Log.warn("Could not rename {} to {} (it is used as it is): {}", before, stores.getFileName(), e.getMessage());
+                stores = Files.isDirectory(stores) ? stores : before;
+            }
+        }
+        return stores.resolve(environmentName);
     }
 
     private static List<String> buildGroupedSpaceWarnings(List<SpaceRequirement> requirements) {
@@ -3315,7 +3327,7 @@ public class BackupProcess {
         ChunkRestoreRequest chunks;
         /** What the restore writes (the engine's snapshot-counts), once seedRestoreProgressTotals has run. */
         private long restoreBytes;
-        /** World and environment restores: players without a Dragon Backup level are kept out meanwhile. */
+        /** World and game folder restores: players without a Dragon Backup level are kept out meanwhile. */
         private RestoreLockout lockout;
         /** Where a world (or chunk) restore is prepared: on the world's drive when it can be (worldRestoreSessionBase). */
         private Path sessionBase;
@@ -3399,7 +3411,7 @@ public class BackupProcess {
                     return;
                 }
 
-                if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
+                if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeGameFolderRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
                     for (WorldBackupTarget target : additionalTargets) {
                         StandaloneBackupResult result = runTrackedStandaloneWorldBackup(target);
@@ -3431,7 +3443,7 @@ public class BackupProcess {
                 Process preRestoreBackup = helper.spawnBackupProcess(
                     buildCurrentWorldPreRestoreBackupName(),
                     true,
-                    environmentSnapshotVersion != null || DragonBackupConfig.load().backupEnvironment,
+                    environmentSnapshotVersion != null || DragonBackupConfig.load().backupGameFolder,
                     progressFilePath.toAbsolutePath().toString()
                 );
                 if (preRestoreBackup == null) {
@@ -3453,7 +3465,7 @@ public class BackupProcess {
                 if (snapshotVersion != null) {
                     announceRestorePhase("The backup before the restore is complete. Restoring snapshot #" + snapshotVersion + "...");
                 } else {
-                    announceRestorePhase("The backup before the restore is complete. Restoring environment snapshot #" + environmentSnapshotVersion + "...");
+                    announceRestorePhase("The backup before the restore is complete. Restoring game folder snapshot #" + environmentSnapshotVersion + "...");
                 }
 
                 boolean restoreEnvironment = environmentSnapshotVersion != null;
@@ -3482,14 +3494,14 @@ public class BackupProcess {
                         return;
                     }
 
-                    // A world in the environment snapshot (made while a rule let it in) must
+                    // A world in the game folder snapshot (made while a rule let it in) must
                     // not mix with the restored one: the world restore starts from nothing.
                     if (snapshotVersion != null && Files.exists(restoredWorldRoot)) {
-                        Log.warn("Environment snapshot #{} holds a copy of the world {}; the world restore replaces it",
+                        Log.warn("Game folder snapshot #{} holds a copy of the world {}; the world restore replaces it",
                             environmentSnapshotVersion, worldRelativePath);
                         deleteRecursively(restoredWorldRoot);
                     }
-                    if (snapshotVersion != null && !runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
+                    if (snapshotVersion != null && !runRestoreProcess(liveWorldRoot, restoredWorldRoot, snapshotVersion.intValue(), keptFilesRecord())) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
@@ -3774,10 +3786,6 @@ public class BackupProcess {
             }, "broadcast restore phase update");
         }
 
-        private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath) {
-            return runRestoreProcess(liveWorldRoot, outputPath, snapshotVersion.intValue(), null);
-        }
-
         /** Snapshot written by the pre-restore backup (from its notification file). */
         private Integer preRestoreSnapshotVersion() {
             JsonObject notify = helper.readNotificationFile();
@@ -3789,13 +3797,18 @@ public class BackupProcess {
 
         /**
          * Where the engine records the files it left in the world as they are, for the swap to
-         * move into the restored one: a restore of the world alone writes only what differs.
+         * move into the restored one: a restore writes only what differs.
          */
         private Path keptFilesRecord() {
             return restoreSessionRoot.resolve("kept-files.json");
         }
 
-        /** keptFiles: see keptFilesRecord; null to restore every file. */
+        /** As keptFilesRecord, for the game folder. */
+        private Path keptGameFolderFilesRecord() {
+            return restoreSessionRoot.resolve("kept-game-folder-files.json");
+        }
+
+        /** keptFiles: see keptFilesRecord. */
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version, Path keptFiles) {
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
@@ -3822,9 +3835,7 @@ public class BackupProcess {
                     "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
                 Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
-                if (keptFiles != null) {
-                    Collections.addAll(command, "--keep-unchanged", keptFiles.toAbsolutePath().toString());
-                }
+                Collections.addAll(command, "--keep-unchanged", keptFiles.toAbsolutePath().toString());
                 if (forced()) {
                     command.add("--keep-free=0");
                 }
@@ -3880,6 +3891,7 @@ public class BackupProcess {
                     Collections.addAll(command, "--exclude-path", relative.getAsString());
                 }
                 Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
+                Collections.addAll(command, "--keep-unchanged", keptGameFolderFilesRecord().toAbsolutePath().toString());
                 if (forced()) {
                     command.add("--keep-free=0");
                 }
@@ -3887,11 +3899,11 @@ public class BackupProcess {
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
 
-                Log.info("Spawning environment restore process: {}", String.join(" ", command));
+                Log.info("Spawning game folder restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
-                    helper.notifyOps("Restore of environment snapshot #" + environmentSnapshotVersion + " failed: "
+                    helper.notifyOps("Restore of game folder snapshot #" + environmentSnapshotVersion + " failed: "
                         + restoreFailure(exitCode));
                     return false;
                 }
@@ -3902,8 +3914,8 @@ public class BackupProcess {
 
                 return true;
             } catch (Exception e) {
-                Log.error("Failed to run environment restore process", e);
-                helper.notifyOps("Environment restore failed: " + e.getMessage());
+                Log.error("Failed to run game folder restore process", e);
+                helper.notifyOps("Game folder restore failed: " + e.getMessage());
                 return false;
             }
         }
@@ -4108,12 +4120,12 @@ public class BackupProcess {
             try {
                 if (outputPath == null || !Files.isDirectory(outputPath)) {
                     helper.notifyOps(environmentRestore
-                        ? "Environment restore failed: the restored files were not created."
+                        ? "Game folder restore failed: the restored files were not created."
                         : "Restore failed: the restored world files were not created.");
                     return false;
                 }
 
-                // An environment restore may write nothing: all of it may be what the swap keeps
+                // A game folder restore may write nothing: all of it may be what the swap keeps
                 // as it is (left out of the restore). A world's level.dat is always written.
                 try (java.util.stream.Stream<Path> children = Files.list(outputPath)) {
                     if (!environmentRestore && !children.findAny().isPresent()) {
@@ -4125,16 +4137,16 @@ public class BackupProcess {
                 return true;
             } catch (IOException e) {
                 helper.notifyOps((environmentRestore
-                    ? "Environment restore failed while checking the restored files: "
+                    ? "Game folder restore failed while checking the restored files: "
                     : "Restore failed while checking the restored files: ") + e.getMessage());
                 return false;
             }
         }
 
         /**
-         * A world restored with the environment from a snapshot of several folders (Bukkit's
+         * A world restored with the game folder from a snapshot of several folders (Bukkit's
          * <level>, <level>_nether, ...) comes out as a folder holding them: puts each where
-         * it belongs in the restored game folder, replacing any old copy the environment
+         * it belongs in the restored game folder, replacing any old copy the game folder
          * snapshot held. Returns the folders the world restore wrote, relative to the game folder.
          */
         private List<String> unbundleRestoredWorlds(Path restoredWorld, Path restoredEnvironment) throws IOException {
@@ -4148,7 +4160,7 @@ public class BackupProcess {
                     for (Path child : children.toArray(Path[]::new)) {
                         Path target = restoredWorld.resolveSibling(child.getFileName().toString());
                         if (Files.exists(target)) {
-                            Log.warn("Environment snapshot #{} holds a copy of the world folder {}; the world restore replaces it",
+                            Log.warn("Game folder snapshot #{} holds a copy of the world folder {}; the world restore replaces it",
                                 environmentSnapshotVersion, child.getFileName());
                             deleteRecursively(target);
                         }
@@ -4218,11 +4230,11 @@ public class BackupProcess {
         private void notifyRestorePrepared() {
             final StringBuilder message = new StringBuilder();
             if (snapshotVersion == null) {
-                message.append("Restore of environment snapshot #").append(environmentSnapshotVersion);
+                message.append("Restore of game folder snapshot #").append(environmentSnapshotVersion);
             } else {
                 message.append("Restore of world snapshot #").append(snapshotVersion);
                 if (environmentSnapshotVersion != null) {
-                    message.append(" and environment snapshot #").append(environmentSnapshotVersion);
+                    message.append(" and game folder snapshot #").append(environmentSnapshotVersion);
                 }
             }
             message.append(" is ready.");
@@ -4322,13 +4334,19 @@ public class BackupProcess {
             Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot)).toAbsolutePath().normalize();
             state.addProperty("store_path", worldStoreDir.toString());
             state.addProperty("environment_store_path", environmentStoreDir.toString());
+            if (Files.isRegularFile(keptFilesRecord())) {
+                state.addProperty("kept_files", keptFilesRecord().toAbsolutePath().toString());
+            }
+            if (Files.isRegularFile(keptGameFolderFilesRecord())) {
+                state.addProperty("kept_environment_files", keptGameFolderFilesRecord().toAbsolutePath().toString());
+            }
             state.add("environment_preserve_exclude_relpaths", environmentPreserveExcludes(liveWorldRoot, liveEnvironmentRoot));
             writeRestoreState(server, state);
         }
 
         /**
-         * The game folder's paths (relative) an environment restore keeps as they are: the
-         * world, the stores, the temporary copies, and everything environment backups leave
+         * The game folder's paths (relative) a game folder restore keeps as they are: the
+         * world, the stores, the temporary copies, and everything game folder backups leave
          * out, including the other folders of a split world (Bukkit's <level>_nether) and
          * worlds the server has not loaded.
          */
@@ -4382,7 +4400,7 @@ public class BackupProcess {
 
                 final boolean stay = staysForTheSwap(server);
                 final Process swapper = startDetachedWorldRestoreHelper(runFromCopy(enginePrefix, restoreSessionRoot),
-                    getRestoreStatePath(server), restoreSessionRoot.resolve("environment-restore-helper.log").toFile(), stay);
+                    getRestoreStatePath(server), restoreSessionRoot.resolve("gamefolder-restore-helper.log").toFile(), stay);
                 if (swapper == null) {
                     helper.notifyOps("Restore failed: the program that finishes it once the game has closed could not start.");
                     return false;
@@ -4396,7 +4414,7 @@ public class BackupProcess {
                 }
                 return true;
             } catch (Exception e) {
-                Log.error("Failed to start deferred environment restore helper", e);
+                Log.error("Failed to start deferred game folder restore helper", e);
                 helper.notifyOps("Restore failed: the program that finishes it once the game has closed could not start.");
                 return false;
             }
@@ -4406,17 +4424,17 @@ public class BackupProcess {
             helper.runServerTaskSafely(() -> {
                 if (environmentSnapshotVersion != null) {
                     if (DragonBackupWorldSettings.isSingleplayerServer(server) && invokeClientShutdown()) {
-                        Log.info("Requested full client shutdown for deferred environment restore");
+                        Log.info("Requested full client shutdown for deferred game folder restore");
                         return;
                     }
                     if (requestServerStop()) {
-                        Log.info("Requested process shutdown for deferred environment restore");
+                        Log.info("Requested process shutdown for deferred game folder restore");
                         if (DragonBackupWorldSettings.isSingleplayerServer(server)) {
                             helper.notifyOps("The restore finishes once Minecraft has closed. If it stays open, close it yourself.");
                         }
                         return;
                     }
-                    Log.error("Could not find a compatible shutdown method for deferred environment restore");
+                    Log.error("Could not find a compatible shutdown method for deferred game folder restore");
                     helper.notifyOps("Restore failed: the game could not be closed to finish it.");
                     helper.enableWorldSaving();
                     return;
@@ -4705,7 +4723,7 @@ public class BackupProcess {
             try {
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(backupName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("§cAll-world backup aborted: the environment backup could not start.");
+                    helper.notifyOps("§cAll-world backup aborted: the game folder backup could not start.");
                     return false;
                 }
 
@@ -4718,13 +4736,13 @@ public class BackupProcess {
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("§cAll-world backup aborted: the environment backup failed its check" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cAll-world backup aborted: the game folder backup failed its check" + (reason != null ? ": " + reason : "."));
                 } else {
-                    helper.notifyOps("§cAll-world backup aborted: the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                    helper.notifyOps("§cAll-world backup aborted: the game folder backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
                 return false;
             } catch (Exception e) {
-                helper.notifyOps("§cAll-world backup aborted: the environment backup failed: " + e.getMessage());
+                helper.notifyOps("§cAll-world backup aborted: the game folder backup failed: " + e.getMessage());
                 return false;
             } finally {
                 helper.activeBackupProcess = null;
@@ -4774,7 +4792,7 @@ public class BackupProcess {
             helper.canceller = canceller;
             String storeMissing = StoreLocation.unavailable();
             if (storeMissing != null) {
-                helper.notifyOps("§cEnvironment backup failed: " + storeMissing);
+                helper.notifyOps("§cGame folder backup failed: " + storeMissing);
                 running = false;
                 currentEnvironmentBackupTask = null;
                 return;
@@ -4784,11 +4802,11 @@ public class BackupProcess {
             boolean succeeded = false;
             try {
                 helper.startTime = System.currentTimeMillis();
-                helper.notifyOps("§aStarting environment backup...");
+                helper.notifyOps("§aStarting game folder backup...");
                 helper.tellSpaceWarnings(true);
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("§cEnvironment backup failed: the backup engine could not start.");
+                    helper.notifyOps("§cGame folder backup failed: the backup engine could not start.");
                     return;
                 }
 
@@ -4807,16 +4825,16 @@ public class BackupProcess {
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("§cEnvironment backup failed its check" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cGame folder backup failed its check" + (reason != null ? ": " + reason : "."));
                 } else {
-                    helper.notifyOps("§cEnvironment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                    helper.notifyOps("§cGame folder backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
             } catch (Exception e) {
-                Log.error("Environment backup task failed", e);
-                helper.notifyOps("§cEnvironment backup failed: " + e.getMessage());
+                Log.error("Game folder backup task failed", e);
+                helper.notifyOps("§cGame folder backup failed: " + e.getMessage());
             } finally {
                 if (canceller.cancelled() && !succeeded) {
-                    helper.finishCancelled("Environment backup cancelled by " + canceller.by() + ".");
+                    helper.finishCancelled("Game folder backup cancelled by " + canceller.by() + ".");
                 } else {
                     helper.problemsOver();
                 }
@@ -4972,7 +4990,7 @@ public class BackupProcess {
     }
 
     static class AbstractBackupTask extends Thread {
-        private static final String ENVIRONMENT_WARNING = "Warning: environment: ";
+        private static final String ENVIRONMENT_WARNING = "Warning: game folder: ";
         private static final String WORLD_WARNING = "Warning: world: ";
         /** How long a backup or restore waits for the world save before it gives up. */
         static final long SAVE_OFF_TIMEOUT_MINUTES = 10;
@@ -5771,7 +5789,7 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName) {
-            return spawnBackupProcess(snapshotName, false, DragonBackupConfig.load().backupEnvironment, null);
+            return spawnBackupProcess(snapshotName, false, DragonBackupConfig.load().backupGameFolder, null);
         }
 
         private Process spawnEnvironmentBackupProcess(String snapshotName, boolean forceValidate) {
@@ -5798,14 +5816,14 @@ public class BackupProcess {
                 List<String> command = new ArrayList<String>();
                 // Below the game: nice 5 where there is one, a below-normal thread priority on Windows.
                 command.addAll(EmbeddedEngine.lowered(enginePrefix, 5, "below-normal"));
-                command.add("mod-backup-environment");
-                command.add("--environment-path");
+                command.add("mod-backup-game-folder");
+                command.add("--game-folder-path");
                 command.add(gameRoot.toAbsolutePath().toString());
                 command.add("--store-path");
                 command.add(environmentStoreDir.toAbsolutePath().toString());
-                command.add("--environment-name");
+                command.add("--game-folder-name");
                 command.add(environmentName);
-                command.add("--environment-policy-file");
+                command.add("--game-folder-policy-file");
                 command.add(DragonBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
                 // The server's own world folders (whatever level-name says), and DragonBackup's
                 // store and temporary copies wherever they are configured.
@@ -5848,15 +5866,15 @@ public class BackupProcess {
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
 
-                Log.info("Spawning environment backup process: {}", String.join(" ", command));
+                Log.info("Spawning game folder backup process: {}", String.join(" ", command));
                 return canceller.track(pb.start());
             } catch (Exception e) {
-                Log.error("Failed to spawn environment backup process", e);
+                Log.error("Failed to spawn game folder backup process", e);
                 return null;
             }
         }
 
-        /** Directories environment backups leave out, and restores in place, whatever the rules: world folders, the backup store, temporary copies, restores' own files. */
+        /** Directories game folder backups leave out, and restores in place, whatever the rules: world folders, the backup store, temporary copies, restores' own files. */
         List<Path> environmentExcludePaths(Path worldRoot) {
             java.util.LinkedHashSet<Path> paths = new java.util.LinkedHashSet<Path>();
             if (worldRoot != null) {
@@ -5953,11 +5971,11 @@ public class BackupProcess {
                     includeEnvironment = false;
                 }
                 if (includeEnvironment) {
-                    command.add("--environment-path");
+                    command.add("--game-folder-path");
                     command.add(gameRoot.toAbsolutePath().toString());
-                    command.add("--environment-name");
+                    command.add("--game-folder-name");
                     command.add(environmentName);
-                    command.add("--environment-policy-file");
+                    command.add("--game-folder-policy-file");
                     command.add(DragonBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
                     // Every world folder the server uses (including ones not loaded right
                     // now), DragonBackup's store and its temporary copies.
@@ -6016,11 +6034,11 @@ public class BackupProcess {
             try {
                 Path fileName = gameRoot.getFileName();
                 if (fileName != null) {
-                    return sanitizeName(fileName.toString(), "environment");
+                    return sanitizeName(fileName.toString(), "gamefolder");
                 }
             } catch (Exception ignored) {
             }
-            return "environment";
+            return "gamefolder";
         }
 
         private String sanitizeName(String raw, String fallback) {
@@ -6053,7 +6071,7 @@ public class BackupProcess {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
                             if (line.startsWith(ENVIRONMENT_WARNING)) {
-                                engineWarnings.add("Environment: " + line.substring(ENVIRONMENT_WARNING.length()));
+                                engineWarnings.add("Game folder: " + line.substring(ENVIRONMENT_WARNING.length()));
                             } else if (line.startsWith(WORLD_WARNING)) {
                                 engineWarnings.add("World: " + line.substring(WORLD_WARNING.length()));
                             }
@@ -6082,7 +6100,7 @@ public class BackupProcess {
         }
 
         /**
-         * Shows operators what the engine found: in the environment, an old world or a large
+         * Shows operators what the engine found: in the game folder, an old world or a large
          * archive left in the server folder is backed up too, unless an ignore rule leaves it
          * out (each reported once, when it first appears); in either, a new symbolic link whose
          * target is not in the backup, or a path that could not be read.
@@ -6427,7 +6445,7 @@ public class BackupProcess {
         private boolean isFirstBackup() {
             try {
                 return !Files.isRegularFile(snapshotStore(this, false).resolve("store.db"))
-                    || DragonBackupConfig.load().backupEnvironment && !Files.isRegularFile(snapshotStore(this, true).resolve("store.db"));
+                    || DragonBackupConfig.load().backupGameFolder && !Files.isRegularFile(snapshotStore(this, true).resolve("store.db"));
             } catch (IOException | RuntimeException e) {
                 return false;
             }

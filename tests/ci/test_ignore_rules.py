@@ -33,14 +33,14 @@ def test_environment_rules_choose_what_is_backed_up(tmp_path):
     rules = tmp_path / 'rules'
     rules.write_text('logs/\ncrash-reports/\n!crash-reports/crash-1.txt\n')
     store = tmp_path / 'dragon_backups' / 'world'
-    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
-               '--environment-name', 'server', '--environment-policy-file', str(rules))
+    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--game-folder', str(env),
+               '--game-folder-name', 'server', '--game-folder-policy-file', str(rules))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    files = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server')
+    files = backed_up_files(tmp_path / 'dragon_backups' / '_gamefolders' / 'server')
     assert {'server.properties', 'config/mod.cfg'} <= files
     assert not any(f.startswith(('logs/', 'saves/', 'crash-reports/')) for f in files), files
     # Crash reports are private by default: the one taken back goes to the private section.
-    private = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server' / 'private' / 'store')
+    private = backed_up_files(tmp_path / 'dragon_backups' / '_gamefolders' / 'server' / 'private' / 'store')
     assert private == {'crash-reports/crash-1.txt'}
 
 
@@ -48,7 +48,7 @@ def test_a_store_inside_the_folder_is_never_backed_up(tmp_path):
     root = world(tmp_path / 'world')
     store = root / 'my-store'
     for _ in range(2):
-        proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(root), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not any(f.startswith('my-store/') for f in backed_up_files(store, 1))
 
@@ -63,7 +63,7 @@ def test_world_rules_and_defaults(tmp_path):
         'data/raids.dat': 'raids',
     })
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(root), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = backed_up_files(store)
     assert {'level.dat', 'data/raids.dat', 'dragonbackup/rules/backup.txt'} <= files, 'the rules travel with the world'
@@ -93,14 +93,14 @@ def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip': 'explored map',
     })
     stores = tmp_path / 'dragon_backups'
-    proc = cli('--store', str(stores / 'world'), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
-               '--environment-name', 'game')
+    proc = cli('--store', str(stores / 'world'), 'backup', str(world(tmp_path / 'world')), '--game-folder', str(env),
+               '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert backed_up_files(stores / '_environments' / 'game') == {
+    assert backed_up_files(stores / '_gamefolders' / 'game') == {
         'config/somemod/cache/settings.bin', 'xaero/world-map/My World/null/dimension_config.txt',
         'xaero/minimap/My World/dim%0/waypoints.txt'}
     # VoxelMap's explored map names servers by address: all of it in the private section.
-    assert backed_up_files(stores / '_environments' / 'game' / 'private' / 'store') == {
+    assert backed_up_files(stores / '_gamefolders' / 'game' / 'private' / 'store') == {
         'config/dragonbackup/dragonbackup.json',
         'xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip',
         'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip',
@@ -130,10 +130,10 @@ def test_what_map_mods_draw_again_from_the_world_is_left_out(tmp_path):
     private = ['xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip', 'journeymap/data/mp/example/overworld/day/0,0.png']
     write(env, {n: 'x' for n in drawn + kept + private})
     stores = tmp_path / 'dragon_backups'
-    proc = cli('--store', str(stores / 'world'), 'backup', str(root), '--environment', str(env), '--environment-name', 'game')
+    proc = cli('--store', str(stores / 'world'), 'backup', str(root), '--game-folder', str(env), '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert backed_up_files(stores / 'world') == {'level.dat', 'region/.keep', 'data/raids.dat', 'data/voxy/notes.txt', 'ledger.sqlite'}
-    game = stores / '_environments' / 'game'
+    game = stores / '_gamefolders' / 'game'
     assert backed_up_files(game) == set(kept)
     assert backed_up_files(game / 'private' / 'store') == set(private)
 
@@ -142,7 +142,7 @@ def test_a_negated_rule_overrides_a_default(tmp_path):
     root = world(tmp_path / 'world')
     write(root, {'dragonbackup/rules/backup.txt': '!backups/\n', 'backups/old.zip': 'keep me'})
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(root), '--no-game-folder').returncode == 0
     assert 'backups/old.zip' in backed_up_files(store)
 
 
@@ -155,7 +155,7 @@ def test_folder_views_and_appledouble_files_are_left_out_whatever_the_rules(tmp_
     write(root, {**{n: 'x' for n in names}, 'data/notes.txt': 'notes', 'data/a._b.txt': 'kept',
                  'dragonbackup/rules/backup.txt': ''.join(f'!{n}\n' for n in names)})
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(root), '--no-game-folder').returncode == 0
     files = backed_up_files(store)
     assert {'level.dat', 'data/notes.txt', 'data/a._b.txt'} <= files and not files & set(names), files
 
@@ -166,7 +166,7 @@ def test_a_worlds_own_rules_override_the_shared_ones(tmp_path):
     shared = tmp_path / 'world-backup.txt'
     shared.write_text('maps/\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(root), '--no-environment', '--policy-file', str(shared))
+    proc = cli('--store', str(store), 'backup', str(root), '--no-game-folder', '--policy-file', str(shared))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = backed_up_files(store)
     assert 'maps/keep.png' in files and 'maps/other.png' not in files
@@ -182,10 +182,10 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
         'launcher/launcher.so', 'feather/cef_cache/Cookies', 'feather/cache/x.bin', 'feather/mods.json', 'config/launcher/a.cfg',
         'config/x/webcache/map.bin', 'options.txt')})
     store = tmp_path / 'dragon_backups' / 'world'
-    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
-               '--environment-name', 'game')
+    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--game-folder', str(env),
+               '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'game') == {
+    assert backed_up_files(tmp_path / 'dragon_backups' / '_gamefolders' / 'game') == {
         'config/launcher_x.json', 'config/x/webcache/map.bin', 'config/launcher/a.cfg', 'feather/mods.json', 'options.txt'}
 
 
@@ -194,10 +194,10 @@ def test_launchers_records_of_the_instance_are_private(tmp_path):
     records = {'instance.json', 'instance.json.bak', 'minecraftinstance.json', '.curseclient', 'allowed_symlinks.txt'}
     write(env, {name: 'x' for name in records | {'config/instance.json', 'options.txt'}})
     store = tmp_path / 'dragon_backups' / 'world'
-    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
-               '--environment-name', 'game')
+    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--game-folder', str(env),
+               '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    game = tmp_path / 'dragon_backups' / '_environments' / 'game'
+    game = tmp_path / 'dragon_backups' / '_gamefolders' / 'game'
     assert backed_up_files(game) == {'config/instance.json', 'options.txt'}
     assert backed_up_files(game / 'private' / 'store') == records
 
@@ -273,7 +273,7 @@ def test_a_rule_that_is_not_a_pattern_is_ignored_with_a_warning(tmp_path):
     (world / 'b.txt').write_text('b')
     rules = tmp_path / 'rules.txt'
     rules.write_text('broken\\\n*.toml\n')
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--policy-file', str(rules))
     assert proc.returncode == 0 and 'not valid patterns' in proc.stderr and 'broken\\' in proc.stderr, proc.stderr
     assert sorted(payload(store, 0)['other_files']) == ['b.txt']
     for bad in ('broken\\', '#b.txt', '[!\\/]b.txt'):

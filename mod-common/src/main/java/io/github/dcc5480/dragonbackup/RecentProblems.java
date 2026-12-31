@@ -37,7 +37,7 @@ final class RecentProblems {
     static final int KEPT = 50;
     static final String BACKUP = "backup";
     static final String CHUNK_BACKUP = "chunk backup";
-    static final String ENVIRONMENT_BACKUP = "environment backup";
+    static final String ENVIRONMENT_BACKUP = "game folder backup";
     static final String RESTORE = "restore";
     /** Ticks between looks at who is online, and from someone joining to the notice (after the join messages). */
     private static final int LOOK_EVERY = 20;

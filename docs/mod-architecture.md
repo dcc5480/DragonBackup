@@ -28,6 +28,13 @@ The mods for different loaders and Minecraft versions share almost all of their 
 
 How to build each: [building.md](building.md).
 
+In the code, in a snapshot's data and in the files the mods and the engine exchange, the game
+folder is called the **environment** (`snapshot_kind` `environment`, `linked_environment_store`).
+Everything people read or type says "game folder". Test builds before 2026-12-31 said
+"environment" there too: the folder `_environments`, the rule files `environment-backup.txt` and
+`environment-restore.txt` and two settings are renamed when they are found
+(`PrivateData.gameFolders`, `DragonBackupConfig`).
+
 ## Shared code
 
 `mod-common` is compiled into each mod as an extra source directory
@@ -94,7 +101,7 @@ A loader adapter implements two small interfaces from `mod-common/.../platform`:
   - world time;
   - stopping the server, closing the client, or leaving the world.
 - **`CommandSender`**, for whoever ran `/dragonbackup` (and each online player): send a
-  message, operator check, name, and disconnect a player. While a world or environment
+  message, operator check, name, and disconnect a player. While a world or game folder
   restore runs, `RestoreLockout` disconnects every second the players without a Dragon
   Backup level, so no loader needs a join hook.
 
@@ -141,7 +148,7 @@ of copying across drives.
 The restore's state file, and a game folder restore's session and what it replaced, are kept
 in `.dragonbackup-restore-sessions` in the game folder (`restoreFolder`), never beside it: a
 container or a launcher's sandbox may let the game write nowhere else, and what is above a
-folder mounted into a container is thrown away with the container. Environment backups leave
+folder mounted into a container is thrown away with the container. Game folder backups leave
 the folder out and swaps keep it in place, whatever the rules say (`environmentExcludePaths`;
 the engine's `applyEnvironmentSwap`). Test builds before 2026-12-28 kept the state beside the
 game folder; `restoreStatePath` still finds one there, and the next write moves it.

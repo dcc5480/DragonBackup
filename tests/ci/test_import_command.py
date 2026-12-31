@@ -214,8 +214,8 @@ def test_import_names_unreadable_sources(tmp_path):
     skipped = [r.get('source') for r in map(json.loads, report.read_text().splitlines()) if 'skipped' in r]
     assert skipped == [str(cut), str(empty)]
 
-    # A world folder given as its own environment is refused before anything is read.
-    proc = cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--environments', str(good))
+    # A world folder given as its own game folder is refused before anything is read.
+    proc = cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--game-folders', str(good))
     assert proc.returncode == 2 and 'is the world folder' in proc.stderr
 
 
@@ -308,22 +308,22 @@ def _server_with_mods(root: Path, side: str, mod_size: int) -> Path:
 
 
 def test_import_with_environments(tmp_path):
-    """--environments pairs environment sources with the world sources by position ("-" for
-    none); environments left over and --environment ones are standalone snapshots. Paired
-    environments leave out their world, link to the world snapshot, and are validated,
+    """--game-folders pairs game folder sources with the world sources by position ("-" for
+    none); game folders left over and --game-folder ones are standalone snapshots. Paired
+    game folders leave out their world, link to the world snapshot, and are validated,
     restore-checked and found again on rerun."""
     servers = [_server_with_mods(tmp_path / f'hourly.{2 - i}', side, 10 + i) for i, side in enumerate('aab')]
-    extra = tmp_path / 'spare' / 'server'  # an environment with no world of its own
+    extra = tmp_path / 'spare' / 'server'  # a game folder with no world of its own
     extra.mkdir(parents=True)
     (extra / 'server.properties').write_text('level-name=other\n')
     store = tmp_path / 'stores' / 'world-store'
     worlds = [str(s / 'world') for s in servers]
-    args = ['--store', str(store), 'import', *worlds, '--environments', str(servers[0]), '-', str(servers[2]),
-            str(servers[1]), '--environment', str(extra), '--restore-check', '--report', str(tmp_path / 'report.jsonl')]
+    args = ['--store', str(store), 'import', *worlds, '--game-folders', str(servers[0]), '-', str(servers[2]),
+            str(servers[1]), '--game-folder', str(extra), '--restore-check', '--report', str(tmp_path / 'report.jsonl')]
     proc = cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert 'environment: 1 path(s) left out by the ignore rules: cache/' in proc.stderr  # latest.log is kept
-    env_store = tmp_path / 'stores' / '_environments' / 'server'
+    assert 'game folder: 1 path(s) left out by the ignore rules: cache/' in proc.stderr  # latest.log is kept
+    env_store = tmp_path / 'stores' / '_gamefolders' / 'server'
     meta = _snapshot_metadata(store)
     env_meta = _snapshot_metadata(env_store)
     assert [m.get('linked_environment_snapshot_version') for m in meta] == [0, None, 1]
@@ -349,8 +349,8 @@ def test_import_with_environments(tmp_path):
 
 @pytest.mark.parametrize('sort', ['saved', 'given'])
 def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
-    """With --skip-unreadable-sources (and --no-partial), a world whose zip is cut off still has its environment imported
-    on its own, and an environment whose zip is cut off still has its world imported, both
+    """With --skip-unreadable-sources (and --no-partial), a world whose zip is cut off still has its game folder imported
+    on its own, and a game folder whose zip is cut off still has its world imported, both
     when ordering reads the sources first and when extraction finds the problem."""
     servers = [_server_with_mods(tmp_path / f'hourly.{1 - i}', side, 10 + i) for i, side in enumerate('ab')]
     cut = []
@@ -360,39 +360,39 @@ def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
         cut.append(z)
     store = tmp_path / 'stores' / 'world-store'
     proc = cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
-                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable-sources', '--no-partial')
+                     '--game-folders', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable-sources', '--no-partial')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f'skipped the world, which cannot be read: {cut[0]}: the zip file is cut off' in proc.stderr
-    assert 'its environment is imported on its own' in proc.stderr
-    assert f'skipped the environment, which cannot be read: {cut[1]}: the zip file is cut off' in proc.stderr
+    assert 'its game folder is imported on its own' in proc.stderr
+    assert f'skipped the game folder, which cannot be read: {cut[1]}: the zip file is cut off' in proc.stderr
     assert 'its world is imported without it' in proc.stderr
     meta = _snapshot_metadata(store)
     assert [(m['import_source'], m.get('linked_environment_snapshot_version')) for m in meta] == [
         (str(servers[1] / 'world'), None)]
-    env_meta = _snapshot_metadata(tmp_path / 'stores' / '_environments' / 'server')
+    env_meta = _snapshot_metadata(tmp_path / 'stores' / '_gamefolders' / 'server')
     assert [(m['import_source'], m.get('linked_world_snapshot_version')) for m in env_meta] == [(str(servers[0]), None)]
 
 
 def test_import_large_environment_file(tmp_path):
-    """A large file in an environment (an old world archive left in the server folder) is
+    """A large file in a game folder (an old world archive left in the server folder) is
     stored in parts, validated and restore-checked part by part, and reported."""
     import os
     server = _server_dir(tmp_path / 'hourly.0', 'a') / 'server'
     big = os.urandom(THRESHOLD + 12345)
     (server / 'world-20190426.zip').write_bytes(big)
     store = tmp_path / 'stores' / 'world-store'
-    proc = _java_cli_loud('--store', str(store), 'import', str(server / 'world'), '--environments', str(server),
+    proc = _java_cli_loud('--store', str(store), 'import', str(server / 'world'), '--game-folders', str(server),
                           '--restore-check')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'world-20190426.zip (0.07 GB) is backed up in parts' in proc.stderr
     out = tmp_path / 'restored'
-    assert cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out), '--confirm').returncode == 0
+    assert cli('--store', str(tmp_path / 'stores' / '_gamefolders' / 'server'), 'restore', '0', str(out), '--confirm').returncode == 0
     assert (out / 'world-20190426.zip').read_bytes() == big
 
 
 def test_import_environment_from_the_worlds_archive(tmp_path):
-    """An environment source naming the world's own archive is the archive's top folder,
-    without the world; an environment sources file can have gaps ("-" or empty lines)."""
+    """A game folder source naming the world's own archive is the archive's top folder,
+    without the world; a game folder sources file can have gaps ("-" or empty lines)."""
     zips = []
     for i, side in enumerate('ab'):
         server = _server_with_mods(tmp_path / f'staging-{i}', side, 10 + i)
@@ -405,9 +405,9 @@ def test_import_environment_from_the_worlds_archive(tmp_path):
     env_list = tmp_path / 'environments.txt'
     env_list.write_text(f'# first world without one\n-\n{zips[1]}\n\n')
     store = tmp_path / 'stores' / 'w'
-    proc = cli('--store', str(store), 'import', *map(str, zips), '--environment-sources-file', str(env_list))
+    proc = cli('--store', str(store), 'import', *map(str, zips), '--game-folder-sources-file', str(env_list))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    env_store = tmp_path / 'stores' / '_environments' / 'server'
+    env_store = tmp_path / 'stores' / '_gamefolders' / 'server'
     assert [m.get('linked_environment_snapshot_version') for m in _snapshot_metadata(store)] == [None, 0]
     out = tmp_path / 'restored-env'
     assert cli('--store', str(env_store), 'restore', '0', str(out), '--confirm').returncode == 0

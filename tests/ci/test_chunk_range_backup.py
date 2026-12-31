@@ -56,7 +56,7 @@ def test_chunk_range_backup(tmp_path):
     store, world, old = tmp_path / 'store', tmp_path / 'world', tmp_path / 'old'
     write_world(world, VERSION, 'a')
     write_world(old, VERSION, 'a')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
 
@@ -97,7 +97,7 @@ def test_chunk_range_backup(tmp_path):
     assert proc.returncode == 0 and 'chunk range backup' in proc.stderr
 
     # The next full backup is based on it and restores exactly.
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stderr
     assert cli('--store', str(store), 'validate', '2', str(world)).returncode == 0
     out = tmp_path / 'out'
@@ -140,7 +140,7 @@ def test_stacked_chunk_range_backups_restore_whole(tmp_path):
         if world.exists():
             shutil.rmtree(world)
         shutil.copytree(versions[side], world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', *args)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', *args)
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # Chunks 26..35 from world b, then 31..40 from world c; both cross from r.0.0 into r.1.0,
@@ -189,7 +189,7 @@ def test_stacked_chunk_range_backups_restore_whole(tmp_path):
 def test_notes_can_be_changed(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     assert listing(store)[0]['note'] is None
     assert cli('--store', str(store), 'note', 'latest', 'before', 'the', 'raid').returncode == 0
     assert listing(store)[0]['note'] == 'before the raid'
@@ -205,7 +205,7 @@ def test_prepared_chunk_restore_is_applied_to_the_closed_world(tmp_path):
     chunks into the live world, keeping everything outside the range as saved."""
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
     before = {name: _chunks(world / 'region' / name) for name in ('r.0.0.mca', 'r.1.0.mca')}

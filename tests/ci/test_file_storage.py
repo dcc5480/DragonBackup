@@ -86,7 +86,7 @@ def test_logs_configs_and_copies(tmp_path):
         copy = tmp_path / f'state-{len(worlds)}'
         shutil.copytree(root, copy)
         worlds.append(copy)
-        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment', '--name', name))
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder', '--name', name))
 
     store = tmp_path / 'store'
     log = _log_lines(0, 300)
@@ -143,7 +143,7 @@ def test_same_content_in_one_snapshot(tmp_path):
         (root / folder / 'same.txt').write_bytes(data)
     (root / 'small.txt').write_bytes(b'tiny\n')
     (root / 'small-copy.txt').write_bytes(b'tiny\n')
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     rows = _rows(store)
     assert rows[('a/same.txt', 0)][1] == DEFLATE
     assert decode_same_as(rows[('b/same.txt', 0)][3]) == ('a/same.txt', 0)
@@ -159,7 +159,7 @@ def test_another_path_needs_equal_bytes(tmp_path):
     root.mkdir()
     data = b'first file contents\n' * 400
     (root / 'one.txt').write_bytes(data)
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     # Make the stored bytes of one.txt differ while its hash and size stay those of data.
     other = bytearray(data)
     other[5] ^= 1
@@ -168,7 +168,7 @@ def test_another_path_needs_equal_bytes(tmp_path):
     conn.commit()
     conn.close()
     (root / 'two.txt').write_bytes(data)
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     assert _rows(store)[('two.txt', 1)][1] != SAME_AS
 
 
@@ -177,7 +177,7 @@ def test_damage_is_found(tmp_path):
     root.mkdir()
     (root / 'a.txt').write_bytes(b'line of text\n' * 1000)
     (root / 'b.txt').write_bytes(b'line of text\n' * 1000)
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     conn = sqlite3.connect(store / 'store.db')
     data = bytearray(conn.execute("SELECT data FROM files WHERE path = 'a.txt'").fetchone()[0])
     data[len(data) // 2] ^= 0xFF
@@ -216,7 +216,7 @@ def test_large_log_grows_by_append_diffs(tmp_path):
     def snapshot():
         (root / 'logs' / 'server.log').write_bytes(log)
         expected.append(hashlib.sha256(log).digest())
-        _ok(run('--store', str(store), 'backup', str(root), '--no-environment'))
+        _ok(run('--store', str(store), 'backup', str(root), '--no-game-folder'))
 
     def parts():
         conn = sqlite3.connect(_db(store, 'logs/server.log'))
@@ -288,7 +288,7 @@ def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path):
         copy = tmp_path / f'state-{len(worlds)}'
         shutil.copytree(root, copy)
         worlds.append(copy)
-        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
 
     def restart():
         logs['log3'] = logs['log2']
@@ -323,7 +323,7 @@ def test_another_file_must_match_bytes_to_be_appended_to(tmp_path):
     (root / 'logs').mkdir(parents=True)
     log = _log_lines(0, 20000)
     (root / 'logs' / 'log1.log').write_bytes(log)
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     other = bytearray(log)
     other[5] ^= 1
     conn = sqlite3.connect(_db(store, 'logs/log1.log'))
@@ -332,7 +332,7 @@ def test_another_file_must_match_bytes_to_be_appended_to(tmp_path):
     conn.close()
     (root / 'logs' / 'log1.log').unlink()
     (root / 'logs' / 'log2.log').write_bytes(log + _log_lines(20000, 300))
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     is_diff, encoding, _, _ = _rows(store)[('logs/log2.log', 1)]
     assert (is_diff, encoding) == (0, DEFLATE)
 
@@ -343,7 +343,7 @@ def test_an_unchanged_empty_file_keeps_its_version(tmp_path):
     root.mkdir()
     (root / 'empty.txt').write_bytes(b'')
     for _ in range(2):
-        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-game-folder'))
     ref = payload(store, 1)['other_files']['empty.txt']
     assert (ref['ref'] if isinstance(ref, dict) else ref) == 0
     assert [v for (p, v) in _rows(store) if p == 'empty.txt'] == [0]

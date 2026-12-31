@@ -109,10 +109,10 @@ def run(source: Path, versions: list, mode: str, out: Path) -> list:
             copy = root / f'{i}-{version}'
             shutil.copytree(world, copy)
             before = size(store)
-            seconds = cli('--store', store, '-q', 'backup', copy, '--no-environment')
+            seconds = cli('--store', store, '-q', 'backup', copy, '--no-game-folder')
             stats = manifest(store, i).get('stats', {})
             fresh = work / f'fresh-{i}'
-            fresh_seconds = cli('--store', fresh, '-q', 'backup', copy, '--no-environment')
+            fresh_seconds = cli('--store', fresh, '-q', 'backup', copy, '--no-game-folder')
             row = {'step': i, 'version': version, 'mode': mode, 'open_seconds': round(open_seconds, 1),
                    'world_bytes': size(copy), 'backup_seconds': round(seconds, 2), 'store_growth': size(store) - before,
                    'first_backup_seconds': round(fresh_seconds, 2), 'first_backup_bytes': size(fresh),

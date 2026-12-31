@@ -58,7 +58,7 @@ server console gets all of it at once, without page numbers. These are paged:
 | `/dragonbackup restore help [page]` | `Restore help` | the same |
 | `/dragonbackup problems [page]` | `Recent problems (UTC)` | the same; a problem longer than that has a page of its own |
 | `/dragonbackup list [page]` | `Backups (UTC)` | 9 or 8 backups, one row each, cut with … if longer |
-| `/dragonbackup list environment [page]` | `Environment backups (UTC)` | the same |
+| `/dragonbackup list gamefolder [page]` | `Game folder backups (UTC)` | the same |
 
 No other answer is paged. The longest are `status` (up to 9 lines) and `op list` (a line for
 each player listed).
@@ -78,7 +78,7 @@ each player listed).
 | `The number must be between {n} and {n}, found {n}.` | red | A number out of range. |
 | `Backups are turned off (backupEnabled is false in Dragon Backup's settings).` | red | A command that starts a backup, with `backupEnabled` off. |
 | `Backups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).` | red (yellow in `status` and `schedule`) | A command that starts a backup or restore, in a hardcore world. |
-| `Wait for the running {operation} to end (/dragonbackup status shows how far it is).` | yellow | A backup or restore is asked for while another operation runs. `{operation}` is one of `backup`, `scheduled backup`, `chunk backup`, `environment backup`, `all-world backup`, `restore`, `chunk restore`, `backup store move`. |
+| `Wait for the running {operation} to end (/dragonbackup status shows how far it is).` | yellow | A backup or restore is asked for while another operation runs. `{operation}` is one of `backup`, `scheduled backup`, `chunk backup`, `game folder backup`, `all-world backup`, `restore`, `chunk restore`, `backup store move`. |
 | `Dragon Backup cannot run: {reason}` | red | The jar has no engine: `The backup engine is missing from the mod jar; reinstall the mod.` |
 
 ### Help
@@ -113,7 +113,7 @@ ends with a gray hint. The texts of `help <command>` are under [Help texts](#hel
 | `No errors or warnings from this world's backups and restores.` | green | `problems` with none kept. |
 | `{date and time} {kind} error: {text} ({n} times)` | red, gray once over | A line of `problems`; `({n} times)` only if it was repeated. |
 | `{date and time} {kind} warning: {text} ({n} times)` | yellow, gray once over | The same for a warning. |
-| `The latest {kind} had {n errors and n warnings}: see /dragonbackup problems` | red or yellow | A player with level 0 or more joined, or ran `status`, and has not seen a problem of the latest backup or restore. `{kind}` is `backup`, `chunk backup`, `environment backup` or `restore`. |
+| `The latest {kind} had {n errors and n warnings}: see /dragonbackup problems` | red or yellow | A player with level 0 or more joined, or ran `status`, and has not seen a problem of the latest backup or restore. `{kind}` is `backup`, `chunk backup`, `game folder backup` or `restore`. |
 | `The latest backups and restores had {n errors and n warnings}: see /dragonbackup problems` | red or yellow | The same for problems of several kinds. |
 
 ### List, info and note
@@ -124,19 +124,19 @@ ends with a gray hint. The texts of `help <command>` are under [Help texts](#hel
 | `#{n}  {date} {time}  {name}` | green, gray, white | A line of `list` (times in UTC). |
 | `#{n}  cannot be read: {reason}` | red | A backup whose file is damaged or missing. |
 | `No backups of this world have been made yet; /dragonbackup start makes one.` | yellow | `list`, `info`, `note` or `restore` without any. |
-| `No environment backups have been made yet; /dragonbackup start makes one.` | yellow | The same for environment backups. |
+| `No game folder backups have been made yet; /dragonbackup start makes one.` | yellow | The same for game folder backups. |
 | `Failed to list backups: {reason}` | red | `list` could not read the store. |
-| `There is no {world or environment} snapshot #{n}; /dragonbackup list shows them.` | red | A number that does not exist (`list environment` for environment snapshots). |
-| `{World or Environment} snapshot #{n}: {name}` | gold | `info`, first line. |
+| `There is no {world or game folder} snapshot #{n}; /dragonbackup list shows them.` | red | A number that does not exist (`list gamefolder` for game folder snapshots). |
+| `{World or Game folder} snapshot #{n}: {name}` | gold | `info`, first line. |
 | `Made {date} {time} UTC by {player}.` | green | `info`. In place of the player: `the schedule`, `the server console`, `the check of the stored backups` (a backup that started by itself to repair damage); ` (UUID stored)` follows a name whose UUID is kept too. |
-| `{World or Environment} snapshot: #{n}` | green | `info`: the other half of the same backup. |
+| `{World or Game folder} snapshot: #{n}` | green | `info`: the other half of the same backup. |
 | `Chunk range backup: {area}.` | green | `info` for a chunk backup. |
-| `World: {size}. Added to the store: {size}. Store total after it: {size}.` | green | `info`; `Game folder: ` or `Backed up: ` for an environment or chunk backup. |
+| `World: {size}. Added to the store: {size}. Store total after it: {size}.` | green | `info`; `Game folder: ` or `Backed up: ` for a game folder or chunk backup. |
 | `Snapshot #{n} cannot be read: {reason}` | red | `info` or `restore` for a damaged one. |
 | `Failed to read the snapshot: {reason}` | red | `info`, or a chunk restore without corners, could not read the store. |
 | `Changing the note...` | gray | `note`, before it writes. |
-| `Set the note of {world or environment} snapshot #{n}.` | green | Done. |
-| `Removed the note of {world or environment} snapshot #{n}.` | green | `note` without text. |
+| `Set the note of {world or game folder} snapshot #{n}.` | green | Done. |
+| `Removed the note of {world or game folder} snapshot #{n}.` | green | `note` without text. |
 | `Could not change the note: {reason}` | red | The store could not be written. |
 
 ### Starting backups
@@ -149,7 +149,7 @@ A backup's own messages are under [During backups](#during-backups).
 | `This will back up every valid world under saves/ once.` | gold | `start all`, the first time. |
 | `Run /dragonbackup start all again within 60s to proceed (/dragonbackup cancel: don't).` | gold | The line after it. |
 | `Could not start the all-world backup: another backup or restore was started just before.` | yellow | Two commands at the same moment. |
-| `Could not start the environment backup: another backup or restore was started just before.` | yellow | The same. |
+| `Could not start the game folder backup: another backup or restore was started just before.` | yellow | The same. |
 
 Before the first backup, whoever asked for it is told what it takes. The low space lines
 also come before later backups.
@@ -158,10 +158,10 @@ also come before later backups.
 | --- | --- | --- |
 | `The first backup may add up to {size} to the backups, and needs {size} more for temporary copies while it runs.` | yellow | The world or the game folder has no backups yet. |
 | `Backing up every world may add up to {size} to the backups, and needs up to {size} more for temporary copies while it runs.` | yellow | `start all`. |
-| `The game folder holds {size} to back up; this may add up to {size} to the backups.` | yellow | `start environment`. |
-| `Low disk space: the backup may need about {size} on the disk for the {temporary world copy, world backups}, which has {size} free.` | yellow | The estimate comes close to the free space. Also `temporary environment copy`, `environment backups`, `temporary world copies`, `backups of {world}`. |
+| `The game folder holds {size} to back up; this may add up to {size} to the backups.` | yellow | `start gamefolder`. |
+| `Low disk space: the backup may need about {size} on the disk for the {temporary world copy, world backups}, which has {size} free.` | yellow | The estimate comes close to the free space. Also `temporary game folder copy`, `game folder backups`, `temporary world copies`, `backups of {world}`. |
 | `Low disk space: {size} free where the world's backups are kept.` | yellow | Little space is left, whatever this backup needs. |
-| `Low disk space: {size} free where the environment backups are kept.` | yellow | The same for environment backups. |
+| `Low disk space: {size} free where the game folder backups are kept.` | yellow | The same for game folder backups. |
 
 ### Chunk ranges and mark
 
@@ -186,9 +186,9 @@ also come before later backups.
 | `Failed to read the backups: {reason}` | red | It could not be read. |
 | `Snapshot #{n} is partial ({why}): what it lost is listed as in the snapshot before, so it is not restored in game. The command line's restore --allow-partial restores it.` | red | A snapshot imported from a zip that was cut off or held only changes. |
 | `You asked to restore world snapshot #{n}.` | gold | The snapshot can be restored. |
-| `You asked to restore environment snapshot #{n}.` | gold | The same for `restore environment`. |
-| `Environment snapshot #{n} will also be restored.` | gold | An environment snapshot was named too. |
-| `An environment snapshot brings back mods and scripts, which run when the game starts: restore one only from your own backups, or from a source you would trust with a modpack.` | yellow | Any restore with an environment snapshot. |
+| `You asked to restore game folder snapshot #{n}.` | gold | The same for `restore gamefolder`. |
+| `Game folder snapshot #{n} will also be restored.` | gold | A game folder snapshot was named too. |
+| `A game folder snapshot brings back mods and scripts, which run when the game starts: restore one only from your own backups, or from a source you would trust with a modpack.` | yellow | Any restore with a game folder snapshot. |
 | `What happens next: /dragonbackup restore help.` | gold | Every whole restore. |
 | `What is done in the world after you confirm is lost: the restore replaces it.` | gold | A restore of the world. |
 | `Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).` | gold | The last line. |
@@ -205,8 +205,8 @@ also come before later backups.
 | `Only {player}, who asked for this restore, can confirm it. /dragonbackup restore cancel cancels it.` | yellow | Someone else ran `restore confirm`. |
 | `Could not start the restore: another backup or restore was started just before.` | yellow | Two commands at the same moment. |
 | `Starting restore of world snapshot #{n}...` | green | Confirmed. |
-| `Starting restore of world snapshot #{n} and environment snapshot #{n}...` | green | The same for both. |
-| `Starting restore of environment snapshot #{n}...` | green | The same for the game folder. |
+| `Starting restore of world snapshot #{n} and game folder snapshot #{n}...` | green | The same for both. |
+| `Starting restore of game folder snapshot #{n}...` | green | The same for the game folder. |
 | `Starting restore of {area} from snapshot #{n}...` | green | The same for chunks. |
 
 ### Cancel
@@ -287,18 +287,18 @@ Scheduled backups with `quietScheduledBackups` on show only the warnings and err
 | `Starting the first backup... it stores everything, so it takes longer than later ones.` | green | The world or the game folder has no backups yet. |
 | `✓ Backup #{n} complete ({n} seconds).` | green | Done. |
 | `✓ World source: {size}. Added: {size}. Store total: {size}.` | green | Its second line. |
-| `✓ Environment #{n}. Source: {size}. Added: {size}. Store total: {size}.` | green | Its third, if the game folder was backed up too. |
+| `✓ Game folder #{n}. Source: {size}. Added: {size}. Store total: {size}.` | green | Its third, if the game folder was backed up too. |
 | `✓ Chunk backup #{n} of {area} complete ({n} seconds).` | green | A chunk backup is done. |
 | `✓ Copied: {size}. Added: {size}. Store total: {size}.` | green | Its second line. |
 | `✓ Backup successful ({n} seconds)` | green | Done, but the engine's report could not be read. |
-| `Starting environment backup...` | green | `start environment`. |
-| `Environment backup #{n} complete ({n} seconds). Source: {size}. Added: {size}. Store total: {size}.` | green | Done. |
-| `Environment backup successful ({n} seconds)` | green | Done, but the engine's report could not be read. |
+| `Starting game folder backup...` | green | `start gamefolder`. |
+| `Game folder backup #{n} complete ({n} seconds). Source: {size}. Added: {size}. Store total: {size}.` | green | Done. |
+| `Game folder backup successful ({n} seconds)` | green | Done, but the engine's report could not be read. |
 | `Starting all-world backup for {n} worlds.` | green | `start all`, confirmed. |
 | `All-world backup complete. Backed up {n} worlds.` | green | Done. |
 | `All-world backup finished with {n} successes and {n} failures: {world: reason, ...}` | yellow | Some worlds failed. |
 | `{Backup, Chunk backup or Scheduled backup} cancelled by {player}.` | yellow | `cancel`. Also `cancelled by the world closing` or `the server stopping`; that is told at the next start. |
-| `Environment backup cancelled by {player}.` | yellow | |
+| `Game folder backup cancelled by {player}.` | yellow | |
 | `All-world backup cancelled by {player} after {n} worlds.` | yellow | |
 
 Leftovers of earlier backups and restores, told as a backup starts
@@ -306,8 +306,8 @@ Leftovers of earlier backups and restores, told as a backup starts
 
 | Message | Color | When |
 | --- | --- | --- |
-| `An interrupted backup or restore left {n temporary world copies and n temporary environment copies}, deleted at the next backup start; move what you want to keep elsewhere.` | yellow | Found now. |
-| `Deleted {n temporary world copies and n temporary environment copies} left by an interrupted backup or restore.` | yellow | Found the time before. |
+| `An interrupted backup or restore left {n temporary world copies and n temporary game folder copies}, deleted at the next backup start; move what you want to keep elsewhere.` | yellow | Found now. |
+| `Deleted {n temporary world copies and n temporary game folder copies} left by an interrupted backup or restore.` | yellow | Found the time before. |
 | `What a restore replaced, kept at {path}, is deleted at the next backup start; move it elsewhere to keep it.` | yellow | The first backup after a restore. |
 | `Deleted the copy of what a restore replaced, kept since the restore.` | yellow | The second one. `Deleted {n} copies` if there were several. |
 | `The backups' old folder, {path}, left after moving them, is deleted at the next backup start; move it elsewhere to keep it.` | yellow | The first backup after `backupStore` was changed and the backups were copied to another drive. |
@@ -325,14 +325,14 @@ Problems:
 | `Low disk space: {size} free on the disk holding {path}; backups stop before less than {size} is left there, and delete a temp copy cut short at once (it is a copy of the world as it is) so the game has room to save.` | yellow | A scheduled backup starts with just enough space. |
 | `Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.` | yellow | |
 | `The last three scheduled backups failed: /dragonbackup problems shows why.` | red | At the third failure in a row and each one after. Cancelled backups do not count. |
-| `Environment backup failed: {reason}` | red | |
-| `Environment backup failed: the backup engine could not start.` | red | |
-| `Environment backup failed its check: {reason}` | red | |
+| `Game folder backup failed: {reason}` | red | |
+| `Game folder backup failed: the backup engine could not start.` | red | |
+| `Game folder backup failed its check: {reason}` | red | |
 | `All-world backup failed: {reason}` | red | |
 | `All-world backup aborted: no valid worlds were found.` | red | |
-| `All-world backup aborted: the environment backup could not start.` | red | |
-| `All-world backup aborted: the environment backup failed: {reason}` | red | |
-| `All-world backup aborted: the environment backup failed its check: {reason}` | red | |
+| `All-world backup aborted: the game folder backup could not start.` | red | |
+| `All-world backup aborted: the game folder backup failed: {reason}` | red | |
+| `All-world backup aborted: the game folder backup failed its check: {reason}` | red | |
 | `Mirror {path} not updated: {reason}` | yellow | A mirror (`mirrorFolders`) could not be brought up to date. |
 | `Mirror {path} is damaged: {reason}` | yellow | The mirror's check found damage. |
 | `Mirrors not updated: {reason}` | yellow | The engine could not run. Also `Mirrors not updated: the engine exited with code {n} (see the store's log)`. |
@@ -349,14 +349,14 @@ Problems:
 | --- | --- | --- |
 | `Players without Dragon Backup permission are disconnected until the restore is done, as nothing done in the world meanwhile would be kept.` | yellow | A server starts a whole restore. |
 | `The backup before the restore is complete. Restoring snapshot #{n}...` | green | |
-| `The backup before the restore is complete. Restoring environment snapshot #{n}...` | green | |
+| `The backup before the restore is complete. Restoring game folder snapshot #{n}...` | green | |
 | `Restore: {activity}, {percent}%, {time left}.` | yellow | Every so often, only to players whose Minecraft has no bar above the hotbar (before 1.8). |
 | `✓ Restore of world snapshot #{n} is ready.` | green | |
-| `✓ Restore of world snapshot #{n} and environment snapshot #{n} is ready.` | green | |
-| `✓ Restore of environment snapshot #{n} is ready.` | green | |
+| `✓ Restore of world snapshot #{n} and game folder snapshot #{n} is ready.` | green | |
+| `✓ Restore of game folder snapshot #{n} is ready.` | green | |
 | `✓ The world closes now to put it in place, then opens again.` | green | Its second line in singleplayer; `, then opens again` only with `reopenWorldAfterRestore`. |
 | `✓ The server stops now to put it in place; start it again afterwards.` | green | The same on a server. |
-| `✓ Minecraft closes now to finish it (if it stays open, close it yourself); start it again a minute later.` | green | The same with an environment snapshot. |
+| `✓ Minecraft closes now to finish it (if it stays open, close it yourself); start it again a minute later.` | green | The same with a game folder snapshot. |
 | `✓ The server stops now to finish it; start it again a minute later.` | green | The same on a server. |
 | `✓ What it replaces is kept for a while; chat says where at the next start.` | green | Its last line. |
 | `Pre-restore backup #{n} of the chunks is done. The world closes now, and {area} are put back from snapshot #{n} while it is closed; then it opens again.` | yellow | A chunk restore; the last part only with `reopenWorldAfterRestore`. |
@@ -373,24 +373,24 @@ Problems. Nothing has been changed after any of these:
 | `Restore aborted: {reason}` | red | The backups' folder is missing ([where](#where-the-backups-are-kept)), or the world's folder is a link ([Reasons](#reasons-inside-other-messages)). |
 | `Restore aborted: the world's folder was not found.` | red | |
 | `Restore aborted: the world's folder is not inside the game folder; restore the two one at a time.` | red | A restore of both. |
-| `Restore aborted: the backup of {world} before it failed: {reason}` | red | An environment restore backs up every world first (`backupAllWorldsBeforeEnvironmentRestore`). |
+| `Restore aborted: the backup of {world} before it failed: {reason}` | red | A game folder restore backs up every world first (`backupAllWorldsBeforeGameFolderRestore`). |
 | `Restore aborted: the world could not be copied for the backup before it.` | red | |
 | `Restore aborted: the chunks could not be copied for the backup before it.` | red | |
 | `Restore aborted: the backup before it could not start.` | red | |
 | `Restore aborted: the backup before it failed: {reason}` | red | |
 | `Restore aborted: the backup before it failed its check: {reason}` | red | |
 | `Restore of snapshot #{n} failed: {reason}` | red | The engine could not write the restored world. |
-| `Restore of environment snapshot #{n} failed: {reason}` | red | |
+| `Restore of game folder snapshot #{n} failed: {reason}` | red | |
 | `Restore failed: {reason}` | red | Something unexpected. |
-| `Environment restore failed: {reason}` | red | |
+| `Game folder restore failed: {reason}` | red | |
 | `Restore failed: the backup engine is missing.` | red | The jar has no engine. |
 | `Restore failed: the restored world files were not created.` | red | |
 | `Restore failed: the restored world folder is empty.` | red | |
-| `Environment restore failed: the restored files were not created.` | red | |
+| `Game folder restore failed: the restored files were not created.` | red | |
 | `Restore failed while checking the restored files: {reason}` | red | |
-| `Environment restore failed while checking the restored files: {reason}` | red | |
+| `Game folder restore failed while checking the restored files: {reason}` | red | |
 | `Restore failed: the game could not be closed to finish it.` | red | |
-| `Restore failed: the program that finishes it once the game has closed could not start.` | red | An environment restore's helper. |
+| `Restore failed: the program that finishes it once the game has closed could not start.` | red | A game folder restore's helper. |
 | `What was restored so far is in {path}, deleted by the second backup from now. It is not whole: do not put it in place yourself.` | yellow | The line after a restore that failed part way. |
 
 ## After the next start
@@ -401,11 +401,11 @@ online.
 | Message | Color | When |
 | --- | --- | --- |
 | `What the restore replaced in the world is kept at {path} until the second backup from now, in case something went wrong. Move it elsewhere to keep it.` | yellow | A world restore is done. |
-| `What the restore replaced in the game folder is kept at {path} {...}` | yellow | The same after an environment restore. |
+| `What the restore replaced in the game folder is kept at {path} {...}` | yellow | The same after a game folder restore. |
 | `What the restore replaced in the world's region files is kept at {path} {...}` | yellow | The same after a chunk restore. |
 | `What the restore replaced where a link leads is kept at {path} {...}` | yellow | The same for a folder restored through a link (`restoreThroughLinks`). |
 | `{the same} in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it.` | yellow | Any of these with `autoPruneTempCopies` off. |
-| `The restore did not put these back, as they were removed while the game closed (usually by a launcher, which sets them up again itself): {names}. The backup's copies are in {path} until the second backup from now.` | yellow | An environment restore from a launcher that removes files as the game closes. With `autoPruneTempCopies` off: `until you delete them, or run /dragonbackup prune orphaned all.` |
+| `The restore did not put these back, as they were removed while the game closed (usually by a launcher, which sets them up again itself): {names}. The backup's copies are in {path} until the second backup from now.` | yellow | A game folder restore from a launcher that removes files as the game closes. With `autoPruneTempCopies` off: `until you delete them, or run /dragonbackup prune orphaned all.` |
 | `The restore was finished after Minecraft closed (Windows had kept some of the world's files in use).` | yellow | |
 | `The last restore was cut short while it swapped folders (the game or the computer stopped); it was finished at this start.` | yellow | It stopped once the restored world was in place. |
 | `The last restore was cut short while it swapped folders (the game or the computer stopped), so it was undone: {the world or the game folder} is as it was before the restore. Run the restore again to restore it.` | yellow | It stopped before that. |
@@ -415,10 +415,10 @@ online.
 | `They are in {path}, which is kept until you delete it.` | yellow | The line after it. |
 | `Dragon Backup could not finish the last restore, which failed: {reason}` | red | Putting it in place failed. `unknown error.` if nothing was recorded. |
 | `What happened is in {path}.` | yellow | The helper's log. |
-| `Run the restore again to restore the world.` | yellow | The world is as it was. The prepared copy holds only what differs, so it is not named. |
+| `Run the restore again to restore the {world or game folder}.` | yellow | The world or game folder is as it was. The prepared copy holds only what differs, so it is not named. |
 | `The restored world is ready in {path}.` | yellow | The prepared copy is whole. |
 | `Run the restore again, or close Minecraft and put that folder in place of the world yourself.` | yellow | The line after it. |
-| `The restored game folder is ready in {path}.` | yellow | The same for an environment restore. |
+| `The restored game folder is ready in {path}.` | yellow | The same for a game folder restore. |
 | `Run the restore again, or close Minecraft and put those files in place of the current ones yourself.` | yellow | The line after it. |
 | `The world as it was before the restore is in {path}.` | yellow | What was moved aside could not be put back. |
 | `It is kept, since it may be the only copy of what you had: delete {path} once you no longer need it.` | yellow | The line after it. |
@@ -440,12 +440,12 @@ online.
 ## Warnings from the engine
 
 Told to players with level 0 or more after the backup that found them, once each, always in
-yellow, and with `World: ` or `Environment: ` in front. Some name command-line tools
+yellow, and with `World: ` or `Game folder: ` in front. Some name command-line tools
 ([command-line.md](command-line.md)), as only those can do more about them.
 
 | Message | When |
 | --- | --- |
-| `{n} new symbolic link(s) kept as links, not followed: what they point to is not in this backup ({links}). To back that up too, add a rule such as ">/{path}" to world-backup.txt` | Links that were not in the backup before (`environment-backup.txt` for the game folder). |
+| `{n} new symbolic link(s) kept as links, not followed: what they point to is not in this backup ({links}). To back that up too, add a rule such as ">/{path}" to world-backup.txt` | Links that were not in the backup before (`gamefolder-backup.txt` for the game folder). |
 | `{n} symbolic link(s) a rule says to back up through were kept as links: {links}` | A `>` rule leads to something that cannot be followed. |
 | `{n} ">" rule(s) in the folder's own rule file were ignored: only the shared rule files go through links, as a world from someone else brings its own rules: {rules}` | |
 | `{n} rule(s) are not valid patterns and were ignored (a "\" must be followed by the character it stands for): {rules}` | |
@@ -453,7 +453,7 @@ yellow, and with `World: ` or `Environment: ` in front. Some name command-line t
 | `{n} file(s) could not be read and are not in this backup: {files}` | |
 | `{n} damaged region file(s) backed up as they are: {files}. The game makes chunks it cannot read anew; /dragonbackup restore chunks can bring them back from a backup made before the damage` | A region file with a chunk cut off or without a length, as after a crash, that was not damaged in the backup before. For the game folder without the advice. |
 | `{file} ({n} GB) is backed up in parts; if it is a backup or an archive that need not be kept, an ignore rule can leave it out` | A very large file. |
-| `{folder} holds a world (it has a level.dat) that the ignore rules do not leave out; it is backed up with the environment` | An old world copied into the game folder. |
+| `{folder} holds a world (it has a level.dat) that the ignore rules do not leave out; it is backed up with the game folder` | An old world copied into the game folder. |
 | `The snapshot before this one cannot be read, so this one stores everything whole: {reason}` | |
 | `The newest snapshot cannot be read, so what only it holds is stored again if it comes back: {reason}` | The first backup after a restore. |
 | `Snapshot(s) {numbers} of this store are missing: their manifests are gone from snapshots/, but Dragon Backup never deleted them, so what they hold is still in the store. Put the files back (from a mirror, or from where the store was copied), or rebuild them with recover --missing-snapshots; or, to give them up, delete them by number (delete {numbers})` | Files of the store were deleted by hand or lost in a copy. Told at every backup. `Private snapshot(s)` for the private section. `Finishing {edit}, which was cut short, waits until then` may follow. |
@@ -475,8 +475,8 @@ What can stand for `{reason}` above, besides the text of an error from the syste
 | `The backup ran out of memory (Java's default limit, a quarter of this computer's memory). Set engineMemoryMB in Dragon Backup's settings higher, such as 4096. Fewer backupThreads also needs less.` | |
 | `The disk holding {path} is full ({size} free): free some space there, or keep this on a drive with more room. ({the error})` | Of the disks a backup writes to, the one that is full. |
 | `The backup engine is missing from the mod jar (/dragonbackup/dragonbackup-cli.jar)` | |
-| `environment backup failed: {reason}` | The environment half of a backup. |
-| `world validation failed`, `environment validation failed`, `world validation error: {reason}`, `environment validation error: {reason}` | What a check found; the store's log has the files. |
+| `game folder backup failed: {reason}` | The game folder half of a backup. |
+| `world validation failed`, `game folder validation failed`, `world validation error: {reason}`, `game folder validation error: {reason}` | What a check found; the store's log has the files. |
 | `The world folder {name} is a link to {path}, which is backed up only when allowed. If you made that link yourself, set linkedWorlds to "backup" (backups only) or "on" (restores too) in {path}, then restart the game (or server).` | |
 | `The world folder {name} is a link to {path}, so a restore would replace that folder, outside the game folder. If you made that link yourself, set linkedWorlds to "on" in {path}, then restart the game (or server) and ask again.` | |
 | `The world folder {name} is a link to {path}. Restore the world and the game folder one at a time: restoring the game folder would put a folder of its own in the link's place.` | |
@@ -544,22 +544,22 @@ allows it:
 /dragonbackup problems [page]
 /dragonbackup progress [on|off]
 /dragonbackup quiet [on|off]
-/dragonbackup list [environment] [page]
-/dragonbackup info [environment] <snapshot|latest>
+/dragonbackup list [gamefolder] [page]
+/dragonbackup info [gamefolder] <snapshot|latest>
 /dragonbackup mark
 /dragonbackup cancel
 /dragonbackup help [<command>] [page]
-/dragonbackup restore help [page] | <world snapshot> [environment snapshot] [note] | environment
+/dragonbackup restore help [page] | <world snapshot> [game folder snapshot] [note] | gamefolder
     <snapshot> [note] | /dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2>
     [dimension]] [force] [note] | confirm | cancel
 /dragonbackup schedule [off | <hours> [minutes]]
 /dragonbackup prune orphaned <tempcopies|all>
 /dragonbackup status
-/dragonbackup start [environment|all] [note]
+/dragonbackup start [gamefolder|all] [note]
 /dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [force] [note]
 /dragonbackup start chunks mark [force] [note]
-/dragonbackup restore <world snapshot> [environment snapshot] [force] [note]
-/dragonbackup restore environment <snapshot> [force] [note]
+/dragonbackup restore <world snapshot> [game folder snapshot] [force] [note]
+/dragonbackup restore gamefolder <snapshot> [force] [note]
 /dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]
 /dragonbackup restore chunks <snapshot> mark [force] [note]
 /dragonbackup restore confirm | cancel
@@ -578,8 +578,8 @@ allows it:
 
 ```text
 /dragonbackup start [note]: backs up this world and the game folder around it (mods, configs;
-    only the world if the setting backupEnvironment is false). Needs level 2.
-/dragonbackup start environment [note]: only the game folder.
+    only the world if the setting backupGameFolder is false). Needs level 2.
+/dragonbackup start gamefolder [note]: only the game folder.
 /dragonbackup start all [note]: every world in saves/, one after another; run it twice to
     confirm.
 /dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [force] [note]: only the chunks
@@ -590,11 +590,11 @@ allows it:
 Words at the end are a note kept with the backup. Saving pauses only while the world is copied;
     /dragonbackup cancel stops a backup.
 Backups keep 1 GB (or a tenth of the world) free on the disks they write to, so the game can
-    still save. /dragonbackup start [environment|all] force (or force after a chunk range's
+    still save. /dragonbackup start [gamefolder|all] force (or force after a chunk range's
     corners and dimension) backs up anyway: the game may then fail to save if the disk fills.
 Backups keep what players leave behind (names, inventories, logs with chat and addresses) until
-    removed, and environment backups keep mods' configs, which can hold passwords: share a store
-    only without its private folder, and never an environment store.
+    removed, and game folder backups keep mods' configs, which can hold passwords: share a store
+    only without its private folder, and never a game folder store.
 
 /dragonbackup status: what is running, how far along it is and the time left; the last backup;
     the schedule; your level.
@@ -610,13 +610,13 @@ By default the bar shows during restores only; on shows it during backups too, o
     choice is yours alone and is kept.
 
 /dragonbackup list [page]: this world's backups, newest first: number, date and kind.
-/dragonbackup list environment [page]: the environment backups (the game folder).
+/dragonbackup list gamefolder [page]: the backups of the game folder.
 The numbers are what info, note and restore take; info also shows a backup's note.
 
-/dragonbackup info [environment] <snapshot|latest>: one backup's date, size, note and who made
+/dragonbackup info [gamefolder] <snapshot|latest>: one backup's date, size, note and who made
     it.
 
-/dragonbackup note [environment] <snapshot> [note (none: remove it)]: sets or changes a backup's
+/dragonbackup note [gamefolder] <snapshot> [note (none: remove it)]: sets or changes a backup's
     note; with no text, removes it. Needs level 2.
 
 /dragonbackup schedule: the schedule and when the next backup runs.
@@ -673,11 +673,11 @@ Every restore first backs up what it replaces, so restoring that backup undoes i
 Singleplayer: the world closes and opens again, restored. Server: it stops once the restore is
     ready; start it again.
 What a restore replaced is kept until the second backup after it; chat says where.
-Before an environment restore, every world in saves/ is backed up too ({on or off}: setting
-    backupAllWorldsBeforeEnvironmentRestore).
-/dragonbackup restore <world snapshot> [environment snapshot] [force] [note]: the whole world,
-    and the game folder too if you name an environment snapshot.
-/dragonbackup restore environment <snapshot> [force] [note]: only the game folder (mods,
+Before a game folder restore, every world in saves/ is backed up too ({on or off}: setting
+    backupAllWorldsBeforeGameFolderRestore).
+/dragonbackup restore <world snapshot> [game folder snapshot] [force] [note]: the whole world,
+    and the game folder too if you name a game folder snapshot.
+/dragonbackup restore gamefolder <snapshot> [force] [note]: only the game folder (mods,
     configs); the game or server closes to finish it.
 /dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]: only
     the chunks between two corners (block coordinates); the rest of the world stays as it is.

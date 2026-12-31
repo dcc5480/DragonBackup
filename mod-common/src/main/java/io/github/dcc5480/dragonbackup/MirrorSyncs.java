@@ -44,7 +44,7 @@ final class MirrorSyncs {
     /** Told, on the background thread, that the check found damage in the stores. */
     interface Damage {
         /**
-         * world, environment: whose stores; versions: how many stored chunk and file versions
+         * world, game folder: whose stores; versions: how many stored chunk and file versions
          * (0: none not told of before); repaired: how many were repaired from a mirror; left:
          * how many were not.
          */
@@ -188,7 +188,7 @@ final class MirrorSyncs {
                 command.add(store.toString());
             }
             if (environmentStore != null) {
-                command.add("--environment-store-path");
+                command.add("--game-folder-store-path");
                 command.add(environmentStore.toString());
             }
             command.addAll(mirrors);

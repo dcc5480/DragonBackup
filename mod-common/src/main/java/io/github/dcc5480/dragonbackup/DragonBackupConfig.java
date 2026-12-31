@@ -22,9 +22,9 @@ public class DragonBackupConfig {
     // Rule files, in <mod directory>/rules/ (gitignore syntax).
     private static final String RULES_DIRECTORY = "rules";
     private static final String WORLD_POLICY_FILE_NAME = "world-backup.txt";
-    private static final String ENVIRONMENT_POLICY_FILE_NAME = "environment-backup.txt";
+    private static final String ENVIRONMENT_POLICY_FILE_NAME = "gamefolder-backup.txt";
     private static final String WORLD_RESTORE_POLICY_FILE_NAME = "world-restore.txt";
-    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = "environment-restore.txt";
+    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = "gamefolder-restore.txt";
     /** A world's own rules (core's ScanPolicy.FOLDER_RULES, Preserve.FOLDER_RESTORE_RULES). */
     private static final String WORLD_OWN_RULES = "dragonbackup/rules/backup.txt";
     private static final String WORLD_OWN_RESTORE_RULES = "dragonbackup/rules/restore.txt";
@@ -40,7 +40,7 @@ public class DragonBackupConfig {
         "/voxyserver/",
         "dragon_backups/",
         ".temp-copies/",
-        "_environments/",
+        "_gamefolders/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -86,7 +86,7 @@ public class DragonBackupConfig {
         "?/plugins/DragonBackup/",
         "dragon_backups/",
         ".temp-copies/",
-        "_environments/",
+        "_gamefolders/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -133,7 +133,7 @@ public class DragonBackupConfig {
     // Restore rules (see core's Preserve.java): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
         "dragon_backups/",
-        "_environments/",
+        "_gamefolders/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -146,7 +146,7 @@ public class DragonBackupConfig {
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
         "dragon_backups/",
-        "_environments/",
+        "_gamefolders/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -219,18 +219,18 @@ public class DragonBackupConfig {
         SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
             + "#\n"
             + "# Each world also has its own rules, which come after these and can override them:\n"
-            + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Environment backups use\n"
-            + "# environment-backup.txt; what a restore keeps is in the *-restore.txt files.",
+            + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Game folder backups use\n"
+            + "# gamefolder-backup.txt; what a restore keeps is in the *-restore.txt files.",
         DEFAULT_WORLD_PATTERNS,
         "# logs/"
     );
     private static final String ENVIRONMENT_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
+        "# What Dragon Backup leaves out of game folder backups: the folder holding\n"
             + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
             + "# have their own backups).",
         SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
             + "#\n"
-            + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
+            + "# World backups use world-backup.txt; what a restore keeps is in gamefolder-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,
         "# mods/some-large-cache/"
     );
@@ -249,7 +249,7 @@ public class DragonBackupConfig {
         "# data/somemod_settings.dat"
     );
     private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# What persists through a game folder (environment) restore.",
+        "# What persists through a game folder restore.",
         RESTORE_RULES + SYNTAX + NEVER_CARRIED_OVER,
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
         "# config/somemod/accounts.json"
@@ -280,8 +280,8 @@ public class DragonBackupConfig {
     // Backup configuration
     public boolean backupEnabled = true;
     // The game or server folder (mods, configs) is backed up along with every backup of the
-    // world; false: only when asked for (start environment, start all), and before a restore of it.
-    public boolean backupEnvironment = true;
+    // world; false: only when asked for (start gamefolder, start all), and before a restore of it.
+    public boolean backupGameFolder = true;
     public String backupStore = "./dragon_backups";
     public String tempCopyBase = null;
     // Set once the one-time note that backups inside the game folder go with it (a launcher's
@@ -299,7 +299,7 @@ public class DragonBackupConfig {
     public boolean keepCutOffBackups = false;
     // Folders that each hold a mirror of every store: a second, complete copy (another drive,
     // a network share, a synced folder), brought up to date after each backup and restorable
-    // as the store is. Laid out as backupStore (<folder>/<world>, <folder>/_environments/<name>);
+    // as the store is. Laid out as backupStore (<folder>/<world>, <folder>/_gamefolders/<name>);
     // relative to the game folder, or elsewhere in a folder per game as backupStore is. A mirror
     // that cannot be updated (a drive not connected) is a warning; the next backup catches up.
     public java.util.List<String> mirrorFolders = new java.util.ArrayList<String>();
@@ -360,7 +360,7 @@ public class DragonBackupConfig {
     // for links you made yourself.
     public boolean restoreThroughLinks = false;
     public boolean autoPruneTempCopies = true;
-    public boolean backupAllWorldsBeforeEnvironmentRestore = true;
+    public boolean backupAllWorldsBeforeGameFolderRestore = true;
     public boolean allowBackupsInHardcore = false;
     // Singleplayer: open the world again after a world restore (the game stays open either way).
     public boolean reopenWorldAfterRestore = true;
@@ -398,7 +398,9 @@ public class DragonBackupConfig {
         if (Files.exists(configFile)) {
             String problem;
             try (java.io.Reader reader = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-                instance = GSON.fromJson(reader, DragonBackupConfig.class);
+                com.google.gson.JsonObject json = GSON.fromJson(reader, com.google.gson.JsonObject.class);
+                renameSettings(json);
+                instance = GSON.fromJson(json, DragonBackupConfig.class);
                 problem = instance == null ? "it is empty" : null;
             } catch (IOException | RuntimeException e) {  // a mistake in a hand edit is a RuntimeException
                 problem = String.valueOf(e.getMessage());
@@ -437,8 +439,30 @@ public class DragonBackupConfig {
         }
     }
 
+    /** Settings as test builds before 2026-12-31 named them. */
+    private static void renameSettings(com.google.gson.JsonObject json) {
+        String[][] names = {{"backupEnvironment", "backupGameFolder"},
+            {"backupAllWorldsBeforeEnvironmentRestore", "backupAllWorldsBeforeGameFolderRestore"}};
+        for (String[] name : names) {
+            if (json != null && json.has(name[0]) && !json.has(name[1])) {
+                json.add(name[1], json.get(name[0]));
+            }
+        }
+    }
+
+    /** A rule file as test builds before 2026-12-31 named it: its rules go on under the name it has now. */
+    private static void renamePolicyFile(String before, Path now) throws IOException {
+        Path old = now.resolveSibling(before);
+        if (Files.isRegularFile(old) && !Files.exists(now)) {
+            Files.move(old, now);
+            Log.info("Renamed {} to {}", old, now.getFileName());
+        }
+    }
+
     private static void ensureDefaultPolicyFiles() {
         try {
+            renamePolicyFile("environment-backup.txt", getEnvironmentPolicyFile());
+            renamePolicyFile("environment-restore.txt", getEnvironmentRestorePolicyFile());
             writePolicyFileIfMissing(getWorldPolicyFile(), WORLD_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentPolicyFile(), ENVIRONMENT_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getWorldRestorePolicyFile(), WORLD_RESTORE_POLICY_TEMPLATE);

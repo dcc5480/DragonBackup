@@ -45,7 +45,7 @@ def run(world: Path, work: Path, mb: float) -> list:
     work.mkdir(parents=True)
     store, out = work / 'store', work / 'restored'
     rows = []
-    for label, args in [('backup', ('--store', store, 'backup', world, '--no-environment')),
+    for label, args in [('backup', ('--store', store, 'backup', world, '--no-game-folder')),
                         ('verify --deep', ('--store', store, 'verify', 'all', '--deep')),
                         ('restore', ('--store', store, 'restore', '0', out, '--keep-free', '0'))]:
         seconds = timed(label, *args)

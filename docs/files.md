@@ -4,7 +4,7 @@ This page shows where Dragon Backup keeps its settings, rules, backups and logs,
 are looking for a file, moving an install or cleaning up. Paths are relative to the **game folder**: for
 singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`, or an instance's
 folder in a launcher such as Prism or the CurseForge app), and for a server the server
-folder. An **environment** backup, restore or store is that of the game folder itself (mods,
+folder. A **game folder** backup, restore or store is that of the game folder itself (mods,
 configs, resource packs), without its worlds, which have their own. The
 [settings](settings.md) and the [rule files](what-is-backed-up.md#leaving-more-out) each have
 a page of their own.
@@ -22,8 +22,8 @@ a page of their own.
 │   ├── rules/
 │   │   ├── world-backup.txt             what world backups leave out, every world
 │   │   ├── world-restore.txt            what world restores keep, every world
-│   │   ├── environment-backup.txt       what environment backups leave out
-│   │   └── environment-restore.txt      what environment restores keep
+│   │   ├── gamefolder-backup.txt       what game folder backups leave out
+│   │   └── gamefolder-restore.txt      what game folder restores keep
 │   └── cli/dragonbackup-cli-<id>.jar    the backup engine, unpacked from the mod jar
 ├── saves/<world>/
 │   └── dragonbackup/                    backed up with the world, kept as it is by restores
@@ -36,7 +36,7 @@ a page of their own.
 │                                        game folder replaced (see below)
 ├── dragon_backups/                      the backups (setting backupStore)
 │   ├── <world>/                         one store per world, named after its folder
-│   ├── _environments/<game folder>/     the environment store (the game folder: mods, configs)
+│   ├── _gamefolders/<game folder>/     the game folder store (mods, configs)
 │   ├── .temp-copies/                    short-lived copies made during backups and restores (tempCopyBase)
 │   │   ├── dragonbackup_<time>_<n>/     a backup's copy of the world, deleted when the backup ends
 │   │   │   ├── <world>/, worlds/        the copy (worlds/<world>/ for each of a server's world folders)
@@ -86,7 +86,7 @@ The same as singleplayer, with these differences:
 ├── .dragonbackup-restore-sessions/      as for singleplayer, both of them
 └── dragon_backups/
     ├── <main world>/                    the store of all the world folders
-    ├── _environments/<server folder>/   the environment store
+    ├── _gamefolders/<server folder>/   the game folder store
     ├── .temp-copies/                    as for singleplayer
     └── orphaned-data.json
 ```
@@ -97,7 +97,7 @@ main world.
 
 ## Inside a store
 
-Every store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder>`) has the
+Every store (`dragon_backups/<world>`, `dragon_backups/_gamefolders/<game folder>`) has the
 same layout:
 
 ```text
@@ -120,7 +120,7 @@ same layout:
     │                                    runs: one cut short is finished by the next backup or edit
     └── logs/
         ├── dragonbackup-<year>-<month>.log    every command run for this store (a world
-        │                                      backup logs its environment store's run here too)
+        │                                      backup logs its game folder store's run here too)
         ├── lag.log                      a world store's: how the game kept up during each backup
         │                                ([lag](troubleshooting.md#lag))
         └── notify/                      what the engine tells the mod while it runs
@@ -138,7 +138,7 @@ launcher instance), holding what `dragon_backups/` would:
 
 ```text
 <backupStore>/<pack name>/
-├── <world>/, _environments/, .temp-copies/, orphaned-data.json
+├── <world>/, _gamefolders/, .temp-copies/, orphaned-data.json
 └── dragonbackup-game-folder.txt         which game folder this one belongs to
 ```
 
@@ -158,7 +158,7 @@ does:
 ```text
 <mirror folder>/<pack name>/
 ├── <world>/                             the world store's mirror, in the layout above
-├── _environments/<game folder>/         the environment store's
+├── _gamefolders/<game folder>/         the game folder store's
 └── dragonbackup-game-folder.txt         which game folder this one belongs to
 ```
 
@@ -174,7 +174,7 @@ restore runs, and for a while after a restore of the game folder, these files ar
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
 | `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in as the game or server closes; a server started meanwhile waits |
 | `dragonbackup_restore_state_<game folder>.json.game` | held by the running game or server from the moment such a restore is ready, so that the swap can tell when it has closed |
-| `dragonbackup_env_restore_<time>/` | a restore of the game folder being prepared (with the engine copy that swaps it in, and its log) |
+| `dragonbackup_env_restore_<time>/` | a restore of the game folder being prepared (with the lists of the files it leaves in place, the engine copy that swaps it in, and its log) |
 | `dragonbackup_restore_state_<game folder>.json.helper/` | where a restore of the game folder that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
 | `<game folder>__dragonbackup_old_<time>/` | what a restore of the game folder replaced; deleted at the second backup after it |
 | `dragonbackup_restore_<time>/` | a server's world restore, when the backups are on another drive (as in `restore-sessions/`) |

@@ -89,7 +89,7 @@ def swap(tmp_path, state):
 
 def game_folders(tmp_path, world='survival'):
     """A server whose world is not called "world", with a plugin world, before and after:
-    the restored game folder comes from an environment snapshot made while a rule let the
+    the restored game folder comes from a game folder snapshot made while a rule let the
     worlds in, so it holds old copies of them."""
     live, restored = tmp_path / 'server', tmp_path / 'session' / 'server'
     write(live, {
@@ -116,7 +116,7 @@ def game_folders(tmp_path, world='survival'):
 
 
 def test_environment_restore_keeps_every_world_whole(tmp_path):
-    """An environment restore leaves every world as it is, however it is named: the old
+    """A game folder restore leaves every world as it is, however it is named: the old
     copies in the snapshot are not merged into them (a mix of old and new region files)."""
     live, _, state = game_folders(tmp_path)
     swap(tmp_path, dict(state, environment_only_restore=True))
@@ -153,7 +153,7 @@ def test_restores_leave_their_own_files_in_the_game_folder_whatever_the_rules_sa
 
 
 def test_world_and_environment_restore_does_not_leak_current_files_into_the_world(tmp_path):
-    """Restoring a world with its environment: the world is the restored one alone (no
+    """Restoring a world with its game folder: the world is the restored one alone (no
     region file explored since then), and the other worlds are kept whole."""
     live, restored, state = game_folders(tmp_path)
     # The mods restore the world into the restored game folder after taking the old world
@@ -173,7 +173,7 @@ def test_world_and_environment_restore_does_not_leak_current_files_into_the_worl
 def test_what_persists_replaces_the_snapshots_copy_whole(tmp_path):
     """What a user leaves out of backups persists through a restore without a rule of its
     own, and replaces whatever copy an older snapshot held instead of merging with it; the
-    worlds persist even while a rule lets them into environment backups."""
+    worlds persist even while a rule lets them into game folder backups."""
     old, restored = tmp_path / 'old', tmp_path / 'restored'
     rules = tmp_path / 'rules'
     rules.write_text('bluemap/\n!/saves/\n')
@@ -191,22 +191,22 @@ def test_what_persists_replaces_the_snapshots_copy_whole(tmp_path):
 
 @pytest.mark.parametrize('rules_dir', ['config/dragonbackup', 'plugins/DragonBackup'])
 def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, rules_dir):
-    """The swap reads the environment rules the mod names in the state (Bukkit keeps them in
+    """The swap reads the game folder rules the mod names in the state (Bukkit keeps them in
     plugins/DragonBackup), as they were before the restore, not the world rules: what a user
-    leaves out of environment backups persists, and their restore rules apply."""
+    leaves out of game folder backups persists, and their restore rules apply."""
     live, restored, state = game_folders(tmp_path)
     write(live, {
         'bluemap/web/tile.png': 'current', 'logs/latest.log': 'current log',
         f'{rules_dir}/rules/world-backup.txt': 'logs/\n',  # world rules: not for the game folder
-        f'{rules_dir}/rules/environment-backup.txt': 'bluemap/\n',
-        f'{rules_dir}/rules/environment-restore.txt': 'config/mod.cfg\n',
+        f'{rules_dir}/rules/gamefolder-backup.txt': 'bluemap/\n',
+        f'{rules_dir}/rules/gamefolder-restore.txt': 'config/mod.cfg\n',
     })
     write(restored, {'logs/latest.log': 'old log'})
     state.update({key: str(live / rules_dir / name) for key, name in (
         ('world_backup_policy_file', 'rules/world-backup.txt'),
         ('world_restore_policy_file', 'rules/world-restore.txt'),
-        ('environment_backup_policy_file', 'rules/environment-backup.txt'),
-        ('environment_restore_policy_file', 'rules/environment-restore.txt'),
+        ('environment_backup_policy_file', 'rules/gamefolder-backup.txt'),
+        ('environment_restore_policy_file', 'rules/gamefolder-restore.txt'),
     )})
     # A path that would leave the game folder is ignored.
     state['environment_preserve_exclude_relpaths'].append('../outside')
@@ -216,7 +216,7 @@ def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, rules_dir)
     assert result['bluemap/web/tile.png'] == 'current'
     assert result['config/mod.cfg'] == 'current config'
     assert result['logs/latest.log'] == 'old log'
-    assert result[f'{rules_dir}/rules/environment-backup.txt'] == 'bluemap/\n'
+    assert result[f'{rules_dir}/rules/gamefolder-backup.txt'] == 'bluemap/\n'
     assert (tmp_path / 'outside').is_dir()
 
 
@@ -232,12 +232,12 @@ def test_a_restore_leaves_out_what_the_swap_replaces(tmp_path, kind):
     write(live, {'level.dat': 'level', 'data/a.dat': 'a0', 'kept.txt': 'kept0', 'keepdir/b.txt': 'b0',
                  'keepdir/gone.txt': 'gone0', 'keepdir/dropped/d.txt': 'd0', 'keepme/k.txt': 'k0', 'other.txt': 'o0'})
     if kind == 'world':
-        proc = cli('--store', str(store), 'backup', str(live), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(live), '--no-game-folder')
     else:
         world = tmp_path / 'w'
         write(world, {'level.dat': 'w'})
-        proc = cli('--store', str(tmp_path / 'wstore'), 'backup', str(world), '--environment', str(live),
-                   '--environment-store', str(store))
+        proc = cli('--store', str(tmp_path / 'wstore'), 'backup', str(world), '--game-folder', str(live),
+                   '--game-folder-store', str(store))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     write(live, {'data/a.dat': 'a1', 'kept.txt': 'kept1', 'keepdir/new.txt': 'new1', 'keepme/k.txt': 'k1'})
     (live / 'keepdir' / 'gone.txt').unlink()

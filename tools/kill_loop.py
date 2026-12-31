@@ -17,7 +17,7 @@ names, or the one generate_series.py pregenerates for that role, if this machine
 (tools/samples.py), else on a world the server generates.
 Each round writes a new token into the world (a marker block and a file) and into the game
 folder (a file in config/ and one in a folder of its own), then backs up, restores the world
-or restores the environment, and kills at a random moment: the game's JVM alone (its engine
+or restores the game folder, and kills at a random moment: the game's JVM alone (its engine
 goes on as an orphan), the whole process tree, or, once the game has exited, the restore
 helper swapping the folders. The game is then started again (it must open the world, any cut
 short swap finished or put back) and closed, and both stores must pass verify --deep; the
@@ -166,7 +166,7 @@ class Loop:
         op = self.random.choice(choices) if before else 'backup'
         if op == 'backup':
             source = self.worlds[self.next_source % len(self.worlds)]
-            args = ['--store', self.store, 'backup', source, '--no-environment', '--note', source.name, '--keep-free', '0']
+            args = ['--store', self.store, 'backup', source, '--no-game-folder', '--note', source.name, '--keep-free', '0']
         elif op == 'restore':
             out = (self.disk.mount if self.disk else self.work) / 'restore-target'
             shutil.rmtree(out, ignore_errors=True)
@@ -462,7 +462,7 @@ class ClientGame:
 
     def restore_done(self, mark: int, op: str):
         """After a restore left whole: a world restore swaps and reopens the world in the same
-        game; an environment restore quits the game and a helper swaps."""
+        game; a game folder restore quits the game and a helper swaps."""
         if op == 'restore':
             self.game.wait_log(r'Deferred restore swap completed', timeout=900, start=mark)
             self.game.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
@@ -487,12 +487,12 @@ class GameLoop:
     @property
     def stores(self):
         dragon = self.root / 'dragon_backups'
-        envs = sorted((dragon / '_environments').glob('*/store.db')) if (dragon / '_environments').exists() else []
+        envs = sorted((dragon / '_gamefolders').glob('*/store.db')) if (dragon / '_gamefolders').exists() else []
         return dragon / self.game.world.name, envs[0].parent if envs else None
 
     def set_token(self):
         """A new token everywhere: the marker block and a file in the world, a file in config/
-        and one in a folder of its own in the game folder (the environment)."""
+        and one in a file of its own in the game folder."""
         self.token += 1
         x, y, z = MARKER
         self.game.command('forceload add 0 0')
@@ -548,7 +548,7 @@ class GameLoop:
             mark = self.game.command('dragonbackup start')
         else:
             self.target = ('world', self.random.choice(have)) if op == 'restore' else ('env', self.random.choice(env_have))
-            self.game.command(f'dragonbackup restore {"env " if op == "env-restore" else ""}{self.target[1]}')
+            self.game.command(f'dragonbackup restore {"gf " if op == "env-restore" else ""}{self.target[1]}')
             mark = self.game.command('dragonbackup restore confirm')
         if whole:
             if op == 'backup':
@@ -577,7 +577,7 @@ class GameLoop:
 
     def check(self, label: str):
         """After an action: no engine or helper left, the game starts and opens the world, and
-        the world and the environment are each wholly as before or wholly the restored
+        the world and the game folder are each wholly as before or wholly the restored
         snapshot's."""
         if self.game.running():
             self.game.stop()  # after an action that ran whole
@@ -596,7 +596,7 @@ class GameLoop:
             raise AssertionError(f'{label}: the game folder is mixed: config/ says {env[0]}, killdata/ says {env[1]}')
         allowed_env = {self.before} | ({self.env_tokens[self.target[1]]} if self.target and self.target[0] == 'env' else set())
         if env[0] not in allowed_env:
-            raise AssertionError(f'{label}: the environment holds token {env[0]}, expected one of {sorted(allowed_env)}')
+            raise AssertionError(f'{label}: the game folder holds token {env[0]}, expected one of {sorted(allowed_env)}')
         for store in self.stores:
             if store is not None and (store / 'store.db').exists():
                 proc = cli('--store', store, 'verify', 'all', '--deep')

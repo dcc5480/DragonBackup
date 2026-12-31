@@ -1,5 +1,5 @@
 """Mirrors in game (mirrorFolders): after each backup in singleplayer, a mirror of the world
-store and of the environment store in each folder is brought up to date in the background, a
+store and of the game folder store in each folder is brought up to date in the background, a
 restore in game changes nothing there, and the mirrors verify and restore exactly as the
 stores do. A mirror folder that cannot be written is a warning in chat, and the backup still
 succeeds.
@@ -48,7 +48,7 @@ def bytes_tree(root):
 
 def restored(store, version, tmp_path):
     out = Path(tempfile.mkdtemp(dir=tmp_path)) / 'out'
-    confirm = ['--confirm'] if '_environments' in store.parts else []  # an environment restore asks first
+    confirm = ['--confirm'] if '_gamefolders' in store.parts else []  # a game folder restore asks first
     proc = cli('--store', str(store), 'restore', str(version), str(out), *confirm)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return bytes_tree(out)
@@ -132,7 +132,7 @@ def test_backups_in_game_keep_the_mirrors_up_to_date(tmp_path, where):
             client.quit()
         stores = main_stores(root / 'dragon_backups')
         mirrors = main_stores(folder)
-        assert len(stores) == 2 and len(mirrors) == 2, (stores, mirrors)  # the world's and the environment's
+        assert len(stores) == 2 and len(mirrors) == 2, (stores, mirrors)  # the world's and the game folder's
         for store in stores:
             rel = store.relative_to(root / 'dragon_backups')
             mirror = mirrors_folder_for(store, root / 'dragon_backups', folder)

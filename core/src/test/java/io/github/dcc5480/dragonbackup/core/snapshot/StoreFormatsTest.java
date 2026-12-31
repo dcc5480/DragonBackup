@@ -311,7 +311,7 @@ class StoreFormatsTest {
 
     @Test
     void defaultRestoreRulesKeepStoresOtherBackupsAndWorlds() {
-        for (String kept : new String[]{"dragon_backups/", "_environments/", "[Bb]ackup/", "[Bb]ackups/", "dragonbackup-ops.json"}) {
+        for (String kept : new String[]{"dragon_backups/", "_gamefolders/", "[Bb]ackup/", "[Bb]ackups/", "dragonbackup-ops.json"}) {
             assertTrue(Preserve.DEFAULT_RESTORE_PATTERNS.contains(kept), kept);
             assertTrue(Preserve.DEFAULT_ENVIRONMENT_RESTORE_PATTERNS.contains(kept), kept);
             assertFalse(Preserve.DEFAULT_ENVIRONMENT_RESTORE_PATTERNS.contains("!" + kept), kept);

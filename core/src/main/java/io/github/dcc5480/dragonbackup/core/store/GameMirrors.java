@@ -23,7 +23,7 @@ import java.util.Map;
  * backups in that folder. Each mirrorFolders entry is placed as the mods place it
  * (mod-common StoreLocation.mirror, kept the same): in the game folder if relative, else in
  * a folder per game folder named as packName names it; the store's mirror is in it where the
- * store is in its backup folder (world/, _environments/name/).
+ * store is in its backup folder (world/, _gamefolders/name/).
  */
 public final class GameMirrors {
     /** mod-common StoreLocation.GAME_FOLDER_FILE. */
@@ -55,7 +55,7 @@ public final class GameMirrors {
         if (backups == null) {
             return null;
         }
-        if (backups.getFileName() != null && backups.getFileName().toString().equals("_environments") && backups.getParent() != null) {
+        if (PrivateData.isGameFolders(backups) && backups.getParent() != null) {
             backups = backups.getParent();
         }
         List<Path> games = new ArrayList<>();

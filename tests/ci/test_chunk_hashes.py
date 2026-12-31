@@ -15,7 +15,7 @@ from test_end_to_end import write_world
 
 
 def _backup(cli, store, world):
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -127,6 +127,6 @@ def test_store_from_a_newer_format_is_refused(tmp_path):
     conn.execute("UPDATE store_meta SET value = '99' WHERE key = 'format_version'")
     conn.commit()
     conn.close()
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode != 0
     assert 'newer version' in proc.stdout + proc.stderr

@@ -16,13 +16,13 @@ import java.util.regex.Pattern;
  * Which paths a backup skips, using gitignore semantics (as the pathspec library's
  * "gitignore" matcher, whose test vectors CoreFormatsTest checks): the last matching pattern wins and "!" negates. Built from
  * default patterns, rule files, extra patterns and excluded paths (the store itself, world
- * folders inside an environment, ...).
+ * folders inside a game folder, ...).
  */
 public final class ScanPolicy {
     /** A folder's own rules (a world's, or a game folder's), backed up with it. */
     public static final String FOLDER_RULES = "dragonbackup/rules/backup.txt";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
-            "dragon_backups/", ".temp-copies/", "_environments/",
+            "dragon_backups/", ".temp-copies/", "_gamefolders/",
             "[Bb]ackup/", "[Bb]ackups/",
             // Saved logins: folders and files whose name warns against sending them (such as
             // an account-switcher mod's), and the official launcher's account files.
@@ -77,10 +77,10 @@ public final class ScanPolicy {
                 "?/mods/VoxelMods/voxelMap/cache/", "?/voxelmap/cache/",
                 "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/", "?/config/dragonbackup/", "?/plugins/DragonBackup/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
-        // World folders at the top of the environment only: a mod's own "world" folder (for
-        // example config/<mod>/world/) is part of the environment. These names are only the
-        // defaults: the world folders the game or server reports are left out of environment
-        // backups (and kept through environment restores) whatever they are called, such as a
+        // World folders at the top of the game folder only: a mod's own "world" folder (for
+        // example config/<mod>/world/) is part of the game folder. These names are only the
+        // defaults: the world folders the game or server reports are left out of game folder
+        // backups (and kept through game folder restores) whatever they are called, such as a
         // custom level-name, Bukkit's <level>_nether and plugin worlds or modded dimension
         // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
         // Then a launcher's download cache at the top (copies of the pack's mods and of the

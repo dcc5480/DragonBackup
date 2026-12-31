@@ -26,7 +26,7 @@ def test_unchanged_snapshots_store_small_deltas_against_the_last_full_payload(tm
     for index, side in enumerate(sides):
         write_pairs_world(world, side)
         (world / 'note.txt').write_text(str(index))  # (an unchanged world would share the payload file)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     payloads = _payload_files(store)
@@ -57,7 +57,7 @@ def test_a_missing_base_payload_is_reported(tmp_path):
     write_pairs_world(world, 'a')
     for index in range(2):
         (world / 'note.txt').write_text(str(index))
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     base = _payload_files(store)[1][1]['delta_of']
     (store / 'snapshots' / base).unlink()
     proc = cli('--store', str(store), 'restore', '1', str(tmp_path / 'out'))

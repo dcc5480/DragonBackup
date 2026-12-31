@@ -32,8 +32,8 @@ def test_a_backup_and_its_check_end_with_all_their_work_done(tmp_path):
     world, game, store, file = tmp_path / 'world', tmp_path / 'game', tmp_path / 'store', tmp_path / 'progress.json'
     write(world, WORLD)
     write(game, GAME)
-    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--environment-path', str(game),
-               '--environment-name', 'game', '--validate', '--progress-file', str(file))
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--game-folder-path', str(game),
+               '--game-folder-name', 'game', '--validate', '--progress-file', str(file))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     state = progress(file)
     # The world's and the game folder's apart (their speeds differ). Private files (player
@@ -47,7 +47,7 @@ def test_a_backup_and_its_check_end_with_all_their_work_done(tmp_path):
 def test_a_restore_counts_its_private_section(tmp_path):
     world, store = tmp_path / 'world', tmp_path / 'store'
     write(world, WORLD)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     assert (store / 'private' / 'store').is_dir()
     counts = json.loads(cli('--store', str(store), 'snapshot-counts', '0', '--json').stdout)
     length = sum(map(len, WORLD.values()))
@@ -64,7 +64,7 @@ def test_restore_totals_already_in_the_file_are_kept(tmp_path):
     """The mod writes the restore's totals before its pre-restore backup runs."""
     world, store, file = tmp_path / 'world', tmp_path / 'store', tmp_path / 'progress.json'
     write(world, WORLD)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     file.write_text(json.dumps({'restore_region_total': 0, 'restore_non_region_total': 10,
                                 'restore_work_total': 10 ** 9, 'backup_work_total': 5, 'backup_work_completed': 5}))
     assert cli('--store', str(store), 'restore', '0', str(tmp_path / 'out'), '--progress-file', str(file)).returncode == 0
@@ -77,6 +77,6 @@ def test_restore_totals_already_in_the_file_are_kept(tmp_path):
 def test_no_progress_line_when_the_output_is_not_a_terminal(tmp_path):
     world, store = tmp_path / 'world', tmp_path / 'store'
     write(world, WORLD)
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0
     assert '\r' not in proc.stderr and 'Backing up' not in proc.stderr

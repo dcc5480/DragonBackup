@@ -76,8 +76,8 @@ class DragonBackupCommandsTest {
                 versions.add(v);
             }
             List<Integer> seen = new ArrayList<Integer>();
-            String title = "Environment backups (UTC)";
-            String command = "/dragonbackup list environment";
+            String title = "Game folder backups (UTC)";
+            String command = "/dragonbackup list gamefolder";
             int size = ChatPages.pageSize(count, title, command);
             int pages = ChatPages.pageCount(count, size);
             for (int page = 1; page <= pages; page++) {

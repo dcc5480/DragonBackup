@@ -80,10 +80,10 @@ def test_restores_in_a_container(tmp_path, loader, mc_version, image):
 
     try:
         start()
-        for command in ('start', 'start env'):
+        for command in ('start', 'start gf'):
             mark = server.line_count()
             server.command(f'dragonbackup {command}')
-            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Environment backup #\d+ complete|nvironment backup failed',
+            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed|Game folder backup #\d+ complete|ame folder backup failed',
                                          timeout=900, start=mark)
             assert 'fail' not in result, result
         world_note.write_text('gone after the restore\n')
@@ -92,7 +92,7 @@ def test_restores_in_a_container(tmp_path, loader, mc_version, image):
         assert not world_note.exists() and note.read_text() == 'v2\n'
         start()
         world_note.write_text('kept by a restore of the server folder\n')
-        restore('env 0')
+        restore('gf 0')
         assert note.read_text() == 'v1\n' and world_note.exists()
         start()
         assert 'nknown' not in server.command('dragonbackup list')

@@ -44,7 +44,7 @@ def test_every_snapshot_records_what_wrote_it(tmp_path):
     world = tmp_path / 'world'
     world.mkdir()
     (world / 'notes.txt').write_text('a')
-    assert cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-game-folder').returncode == 0
     m = manifest(tmp_path / 'store', 0)
     assert m['dragonbackup_version'] == version and m['store_format'] >= 11, m
 
@@ -79,7 +79,7 @@ def test_a_mistyped_option_is_refused(tmp_path):
     keeping 5 GB free."""
     world = tmp_path / 'world'
     world.mkdir()
-    proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment', '--keepfree', '5GB')
+    proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-game-folder', '--keepfree', '5GB')
     assert proc.returncode == 2 and 'unknown option --keepfree' in proc.stderr, proc.stderr
     assert not (tmp_path / 'store').exists()
 
@@ -100,7 +100,7 @@ def test_reading_commands_create_no_store(tmp_path):
     world = tmp_path / 'world'
     world.mkdir()
     (world / 'notes.txt').write_text('hello')
-    assert cli('--store', str(folder / 'MyWorld'), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(folder / 'MyWorld'), 'backup', str(world), '--no-game-folder').returncode == 0
     for args in (('list',), ('stats',), ('info', 'latest'), ('verify',), ('restore', 'latest', str(tmp_path / 'out'))):
         proc = cli('--store', str(folder), *args)
         assert proc.returncode == 2, (args, proc.stderr)
@@ -112,14 +112,14 @@ def test_reading_commands_create_no_store(tmp_path):
 
 def test_list_shows_chosen_snapshots(tmp_path):
     """list --snapshots reads only those (the mods ask for the page they show), each with its
-    environment snapshot's sizes; one whose manifest is damaged is listed with the error."""
+    game folder snapshot's sizes; one whose manifest is damaged is listed with the error."""
     game, world = tmp_path / 'game', tmp_path / 'game' / 'saves' / 'World'
     world.mkdir(parents=True)
-    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_environments' / 'pack'
+    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_gamefolders' / 'pack'
     for i in range(5):
         (world / 'notes.txt').write_text(f'version {i}')
         (game / 'options.txt').write_text(f'fov:{i}')
-        proc = cli('--store', str(store), 'backup', str(world), '--environment', str(game), '--environment-name', 'pack')
+        proc = cli('--store', str(store), 'backup', str(world), '--game-folder', str(game), '--game-folder-name', 'pack')
         assert proc.returncode == 0, proc.stderr
     assert (env / 'store.db').is_file()
 
@@ -148,7 +148,7 @@ def test_restore_accepts_latest(tmp_path):
     store = tmp_path / 'store'
     for text in ('one', 'two'):
         (world / 'notes.txt').write_text(text)
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     proc = cli('--store', str(store), 'restore', 'latest', str(tmp_path / 'out'))
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / 'out' / 'notes.txt').read_text() == 'two'
@@ -182,7 +182,7 @@ def _small_store(tmp_path):
     world.mkdir()
     (world / 'level.dat').write_bytes(gzip.compress(b'\x0a\x00\x00\x00', mtime=0))
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     return store
 
 

@@ -64,7 +64,7 @@ def test_a_lost_manifest_keeps_its_snapshots_data(tmp_path):
     assert row_counts(store) == before
 
     # The next backup says so, leaves its rows, and takes the number after it.
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0 and 'are missing' in proc.stdout + proc.stderr, proc.stdout + proc.stderr
     assert rows_at(store, 3) == at3

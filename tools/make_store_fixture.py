@@ -62,10 +62,13 @@ def main():
         jar = tree / 'core' / 'build' / 'libs' / 'dragonbackup-cli.jar'
         world, store = work / 'world', work / 'store'
         world.mkdir()
+        # The option's name in commits before 2026-12-31.
+        help_text = (tree / 'core' / 'src' / 'main' / 'resources' / 'dragonbackup' / 'cli-help.txt').read_text(encoding='utf-8')
+        world_only = '--no-game-folder' if '--no-game-folder' in help_text else '--no-environment'
         expected = []
         for index in range(3):
             write_world(world, index)
-            subprocess.run(['java', '-jar', str(jar), '--store', str(store), 'backup', str(world), '--no-environment'],
+            subprocess.run(['java', '-jar', str(jar), '--store', str(store), 'backup', str(world), world_only],
                            check=True, stdout=subprocess.DEVNULL)
             expected.append(hashes(world))
         for db in store.rglob('store.db'):

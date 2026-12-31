@@ -16,7 +16,7 @@ import java.util.Map;
 /** The command-line tool's help pages (resource dragonbackup/cli-help.txt). */
 final class Help {
     /** The commands the mods and the plugin run; they share one page. */
-    static final List<String> MOD_COMMANDS = Arrays.asList("mod-backup", "mod-backup-environment", "mod-mirror", "snapshot-counts",
+    static final List<String> MOD_COMMANDS = Arrays.asList("mod-backup", "mod-backup-game-folder", "mod-mirror", "snapshot-counts",
             "restore-preserve-ignored", "complete-restore-swap", "prune", "advance-tempcopy-queue", "estimate-size");
     private static final String OVERVIEW = "";
     private static Map<String, String> pages;

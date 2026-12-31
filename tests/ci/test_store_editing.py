@@ -80,7 +80,7 @@ def backed_up(tmp_path, steps=2, write=None):
     copies = []
     for step in range(steps):
         (write or write_world)(world, step)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--policy-file', str(rules))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         copies.append(tmp_path / f'step-{step}')
         shutil.copytree(world, copies[-1])
@@ -355,7 +355,7 @@ def test_rewriting_a_players_uuid(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # The world still has the player: the next backup stores it as it is.
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     problems, summary = compare(copies[2], restore(store, tmp_path, 3), exact=True)
@@ -472,7 +472,7 @@ def test_deleting_snapshots(tmp_path):
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
     # The latest goes too; its number is not used again.
     assert cli('--store', str(store), 'delete', 'latest').returncode == 0
-    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 3, 5]
     assert cli('--store', str(store), 'delete', '9').returncode != 0, 'no such snapshot'
@@ -538,7 +538,7 @@ def test_an_edit_cut_short_is_finished_by_the_next_backup_or_edit(tmp_path):
     """Nobody need notice: the next backup finishes a remove cut short before it backs up,
     and says so; the next edit (here a remove of something else) finishes a delete cut short."""
     store, copies, done, player_file = cut_short_remove(tmp_path)
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'Finished a remove of 1 pattern(s) from snapshot(s) [0, 1, 2] first' in proc.stdout + proc.stderr, \
@@ -608,7 +608,7 @@ def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
     assert cli('--store', str(store), 'delete', '9').returncode != 0, 'never a snapshot'
     proc = cli('--store', str(store), 'delete', '4')
     assert proc.returncode == 0 and 'already deleted' in proc.stdout, proc.stdout + proc.stderr
-    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 1, 2, 5]
 
@@ -733,7 +733,7 @@ def test_a_refused_rewrite_leaves_nothing_to_finish(tmp_path):
         proc.stdout + proc.stderr
     assert row_counts(store) == before
     assert not (store / 'private' / 'unfinished-edit.json').exists()
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0 and 'cut short' not in proc.stdout + proc.stderr, proc.stdout + proc.stderr
     remove(store, '--path', 'data/alpha.txt')
@@ -750,7 +750,7 @@ def test_a_rewrite_cut_short_is_finished_by_the_next_backup_with_its_seed(tmp_pa
          'compact': True, 'seed': seed.hex(), 'note_at': '2026-12-14T00:00:00Z'}))
     proc = cli('--store', str(store), 'list')
     assert 'a rewrite of this store was cut short' in proc.stderr, proc.stderr
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0 and 'Finished a rewrite first' in proc.stdout + proc.stderr, proc.stdout + proc.stderr
     assert not (store / 'private' / 'unfinished-edit.json').exists()
@@ -771,9 +771,9 @@ def test_deleting_an_environment_snapshot_a_world_snapshot_needs(tmp_path):
     env.mkdir()
     (env / 'server.properties').write_text('level-name=world\n')
     backups = tmp_path / 'dragon_backups'
-    proc = cli('--store', str(backups / 'world'), 'backup', str(world), '--environment', str(env), '--environment-name', 'server')
+    proc = cli('--store', str(backups / 'world'), 'backup', str(world), '--game-folder', str(env), '--game-folder-name', 'server')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    env_store = backups / '_environments' / 'server'
+    env_store = backups / '_gamefolders' / 'server'
     proc = cli('--store', str(env_store), 'delete', '0')
     assert proc.returncode != 0 and 'world snapshot 0' in proc.stdout + proc.stderr
     assert cli('--store', str(backups / 'world'), 'delete', '0').returncode == 0
@@ -955,7 +955,7 @@ def test_a_placeholder_keeps_its_place_in_the_diff_tree(tmp_path):
     for step in (9, 10):
         write_world(world, step)
         copies.append(tmp_path / f'step-{step}')
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
         shutil.copytree(world, copies[-1])
     assert bases() == {**tree, 5: 0, 9: 8, 10: 8}
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
@@ -1002,7 +1002,7 @@ def test_a_deleted_full_version_keeps_its_place(tmp_path):
     world = tmp_path / 'world'
     write(world, 9)
     copies.append(tmp_path / 'step-9')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment',
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder',
                '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     shutil.copytree(world, copies[-1])
     assert chunk_bases(store) == {**JUMP_TREE, 9: 8}
@@ -1052,7 +1052,7 @@ def _lines(seed, n):
 
 
 def _backup(store, world, *args):
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--keep-free', '0', *args)
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--keep-free', '0', *args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -1134,7 +1134,7 @@ def test_a_backup_that_waited_for_an_edit_writes_to_the_store_it_left(tmp_path):
     (world / 'a.txt').write_text('two')
     with open(store / 'write.lock', 'w') as lock:
         fcntl.lockf(lock, fcntl.LOCK_EX)
-        proc = subprocess.Popen([*java_command(), '--store', str(store), 'backup', str(world), '--no-environment', '--keep-free', '0'],
+        proc = subprocess.Popen([*java_command(), '--store', str(store), 'backup', str(world), '--no-game-folder', '--keep-free', '0'],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=java_env())
         time.sleep(4)  # it has the database open by now, and waits
         assert proc.poll() is None

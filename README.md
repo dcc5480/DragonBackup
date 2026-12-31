@@ -40,7 +40,7 @@ numbers as a rough estimate, not a guarantee
   [repaired where possible](docs/storage.md#damaged-backups) from the world or a second copy.
 - **Restores of a whole world, part of it, or single files.** You can recover the whole
   world, the game folder (mods and configs), a rectangle of chunks (a griefed base, say) or
-  one player's inventory. A restore of the world writes only the files and chunks that differ,
+  one player's inventory. A restore writes only the files and chunks that differ,
   so going back a few hours takes seconds even in a large world. Every restore first backs up what it replaces, so it can be undone.
 - **Copies on another drive or in the cloud.** Dragon Backup can keep a second, complete copy
   of all your backups ([mirrors](docs/storage.md#mirrors)), brought up to date after each one:

@@ -36,7 +36,7 @@ def _world_with_backslash_names(root: Path):
 def test_backslash_names_survive_backup_and_restore(tmp_path):
     world, store = tmp_path / 'world', tmp_path / 'store'
     _world_with_backslash_names(world)
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     proc = cli('--store', str(store), 'validate', '0', str(world))
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -113,7 +113,7 @@ def test_store_from_linux_keeps_working_on_this_system(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     (out / 'config' / 'a.cfg').write_bytes(b'a=2\n')
-    proc = cli('--store', str(store), 'backup', str(out), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(out), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     again = tmp_path / 'restored-again'
     proc = cli('--store', str(store), 'restore', '1', str(again))
@@ -167,7 +167,7 @@ def test_removing_a_folder_keeps_a_name_with_a_backslash(tmp_path):
     _world_with_backslash_names(world)
     (world / 'notes').mkdir()
     (world / 'notes' / 'today.txt').write_bytes(b'folder')
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     proc = cli('--store', str(store), 'remove', '--path', 'notes/')
     assert proc.returncode == 0, proc.stdout + proc.stderr

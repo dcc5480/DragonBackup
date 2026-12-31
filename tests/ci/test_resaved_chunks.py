@@ -105,7 +105,7 @@ def _backup_series(store, tmp_path):
         world = tmp_path / f'world-{index}'
         _write(world, modern, old)
         expected.append(world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         # Validation compares the snapshot with the world it was taken from (as mods do after
         # each backup); --full-validate also skips the quick hash checks.
@@ -188,7 +188,7 @@ def _backups(store, tmp_path, series):
         world = tmp_path / f'world-{index}'
         _write(world, modern, old)
         worlds.append(world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     return worlds, proc
 
@@ -268,7 +268,7 @@ def test_chunks_a_jvm_with_other_zlib_wrote_restore_exactly_on_it(tmp_path):
         world = tmp_path / f'world-{index}'
         _write(world, modern, old_blob)
         worlds.append(world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', jvm_args=OTHER_ZLIB)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', jvm_args=OTHER_ZLIB)
         assert proc.returncode == 0, proc.stdout + proc.stderr
     stats = manifest(store, 1)['stats']
     assert stats['diff_chunks'] == 1 and 'compressed_differently' not in stats['diff_verify'], stats

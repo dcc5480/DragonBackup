@@ -1,8 +1,8 @@
-"""Environment backups and restores in singleplayer, on real Fabric, NeoForge and Forge clients.
+"""Game folder backups and restores in singleplayer, on real Fabric, NeoForge and Forge clients.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_environment_singleplayer.py -v -s
 
-An environment restore replaces files the running game has loaded (mods, configs), so the
+A game folder restore replaces files the running game has loaded (mods, configs), so the
 game closes completely and a helper swaps the files in after the process exits.
 """
 import hashlib
@@ -22,7 +22,7 @@ from test_fabric_singleplayer import fresh_world
 from test_forge_family_singleplayer import client_mods
 
 sys.path.insert(0, str(REPO / 'tests' / 'server'))
-from test_fabric_server import wait_for_restore_state  # noqa: E402
+from test_fabric_server import kept_by_restore, wait_for_restore_state  # noqa: E402
 from java_cli import cli
 
 WORLD = 'SpTest'
@@ -60,24 +60,24 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
         client.open_world(WORLD)
         client.command('forceload add 0 0')
         client.command(f'setblock {X} {Y} {Z} minecraft:gold_block')
-        mark = client.command('dragonbackup start env')
-        result = client.wait_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        mark = client.command('dragonbackup start gamefolder')
+        result = client.wait_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
 
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         contents = tmp_path / 'env-snapshot-0'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
-        assert not (contents / 'saves').exists(), 'the saves folder leaked into the environment snapshot'
-        assert not (contents / 'dragon_backups').exists(), 'the backups leaked into the environment snapshot'
+        assert not (contents / 'saves').exists(), 'the saves folder leaked into the game folder snapshot'
+        assert not (contents / 'dragon_backups').exists(), 'the backups leaked into the game folder snapshot'
 
-        # Change the environment; the restore must undo exactly these changes.
+        # Change the game folder; the restore must undo exactly these changes.
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'mods' / 'extra-notes.txt').unlink()
 
-        client.command('dragonbackup restore env 0')
+        client.command('dragonbackup restore gamefolder 0')
         client.command('dragonbackup restore confirm')
         client.wait_exit(timeout=900)  # the mod closes the whole game
         (root / 'launcher-set.txt').unlink()  # as a launcher removes what it set up for the start
@@ -87,20 +87,21 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
         client.quit()
 
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert any(k.startswith('mods/') and k.endswith('.jar') for k in kept_by_restore(state)), 'the mods were written again'
     assert not (root / 'config' / 'marker_b.txt').exists()
     assert not (root / 'launcher-set.txt').exists() and state['removed_on_close'] == ['launcher-set.txt']
     assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
-    # Worlds and backups are not part of the environment and must survive the swap.
+    # Worlds and backups are not part of the game folder and must survive the swap.
     assert block_at(client.saves / WORLD, X, Y, Z) == 'minecraft:gold_block'
     world_store = root / 'dragon_backups' / WORLD
     for store in (world_store, env_store):
         proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
         assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
-    # backupAllWorldsBeforeEnvironmentRestore: the world was backed up before the swap.
+    # backupAllWorldsBeforeGameFolderRestore: the world was backed up before the swap.
     listing = dragonbackup_cli('--store', str(world_store), 'list').stdout
     assert 'Pre-restore' in listing, listing
 
-    # The game starts again on the restored environment and opens the world.
+    # The game starts again on the restored game folder and opens the world.
     client.start()
     try:
         client.open_world(WORLD)
@@ -148,10 +149,10 @@ def test_jar_recompression_stops_with_the_game_and_goes_on_next_time(tmp_path, l
     client.start()
     try:
         client.open_world(WORLD)
-        mark = client.command('dragonbackup start env')
-        result = client.wait_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        mark = client.command('dragonbackup start gamefolder')
+        result = client.wait_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         deadline = time.time() + 60
         while not recompressing(env_store) and time.time() < deadline:
             time.sleep(0.2)
@@ -171,8 +172,8 @@ def test_jar_recompression_stops_with_the_game_and_goes_on_next_time(tmp_path, l
     client.start()
     try:
         client.open_world(WORLD)
-        mark = client.command('dragonbackup start env')
-        result = client.wait_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        mark = client.command('dragonbackup start gamefolder')
+        result = client.wait_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
         client.wait_log(r'Jars recompressed in .*"groups_left":0', timeout=600, start=mark)
         client.leave_world()

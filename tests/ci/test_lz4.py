@@ -57,7 +57,7 @@ def _back_up_and_restore(tmp_path, compressor=None):
     store = tmp_path / 'store'
     for side in 'ab':
         _write(tmp_path / f'world-{side}', side, compressor)
-        proc = cli('--store', str(store), 'backup', str(tmp_path / f'world-{side}'), '--no-environment', '--name', 'w')
+        proc = cli('--store', str(store), 'backup', str(tmp_path / f'world-{side}'), '--no-game-folder', '--name', 'w')
         assert proc.returncode == 0, proc.stdout + proc.stderr
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     stats = manifest(store, 1)['stats']

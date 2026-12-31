@@ -70,12 +70,12 @@ def last_line(text: str, code: int) -> str:
 def check_store_round_trip(name: str, folder: Path, world: Path, base: Path, checks: Checks, ev: Evictor, wait: float):
     started = time.monotonic()
     store = folder / 'store'
-    code, text = run_cli('--store', store, 'backup', world, '--no-environment', '--keep-free', '0')
+    code, text = run_cli('--store', store, 'backup', world, '--no-game-folder', '--keep-free', '0')
     marker = world / 'cloud-check.txt'
     marker.write_text('changed for the second backup')
     try:
         if code == 0:
-            code, text = run_cli('--store', store, 'backup', world, '--no-environment', '--keep-free', '0')
+            code, text = run_cli('--store', store, 'backup', world, '--no-game-folder', '--keep-free', '0')
         if code != 0:
             checks.add(name, 'store round trip', False, last_line(text, code), started)
             return
@@ -103,13 +103,13 @@ def check_world_online_only(name: str, folder: Path, world: Path, base: Path, ch
     evicted, total, note = ev.evict(there, wait)
     notes = [f'{evicted}/{total} online-only' + (f' ({note})' if note else '')]
     store = base / f'{name}-online-only-store'
-    code, text = run_cli('--store', store, 'backup', there, '--no-environment')
+    code, text = run_cli('--store', store, 'backup', there, '--no-game-folder')
     # Files left out are failures; a region file read as an ordinary one (whole, not by chunk) a note.
     problems = [line for line in text.splitlines() if 'could not be read and are not in this backup' in line]
     notes += [line for line in text.splitlines() if 'could not be read as a region file' in line]
     if code == 0:
         again, _, _ = ev.evict(there, wait)
-        code, text = run_cli('--store', store, 'backup', there, '--no-environment')
+        code, text = run_cli('--store', store, 'backup', there, '--no-game-folder')
         problems += [line for line in text.splitlines() if 'could not be read and are not in this backup' in line]
         notes += [line for line in text.splitlines() if 'could not be read as a region file' in line]
         if code == 0 and again:
@@ -132,7 +132,7 @@ def check_swap(name: str, folder: Path, world: Path, base: Path, checks: Checks)
     live, restored, rollback = folder / 'swap' / 'world', folder / 'swap' / 'world-restored', folder / 'swap' / 'world__old'
     copy_world(world, live)
     store = base / f'{name}-swap-store'
-    code, text = run_cli('--store', store, 'backup', live, '--no-environment')
+    code, text = run_cli('--store', store, 'backup', live, '--no-game-folder')
     (live / 'played-since.txt').write_text('played since')
     if code == 0:
         code, text = run_cli('--store', store, 'restore', '0', restored, '--keep-free', '0')

@@ -61,7 +61,7 @@ sequenceDiagram
     T->>T: createTempWorldCopy (into .temp-copies)
     T->>S: enableWorldSaving: save-on
     T->>E: spawnBackupProcess (from the copy)
-    Note over E: the environment store, then the world store,<br>then the check of each, then the copy indexes
+    Note over E: the game folder store, then the world store,<br>then the check of each, then the copy indexes
     E-->>T: exit code and notify file (waitForBackupProcess)
     T->>S: handleBackupResult: 0 told in chat, 2 the check failed, 1 why
     T->>A: MirrorSyncs.start (after a success)

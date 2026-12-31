@@ -96,7 +96,7 @@ jobs:
         run: |
           JAVA8="$JAVA_HOME_8_X64"
           mkdir -p "$RUNNER_TEMP/world" && echo test > "$RUNNER_TEMP/world/notes.txt"
-          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" backup "$RUNNER_TEMP/world" --no-environment
+          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" backup "$RUNNER_TEMP/world" --no-game-folder
           "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" list
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt

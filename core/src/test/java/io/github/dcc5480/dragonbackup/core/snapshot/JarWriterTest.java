@@ -70,7 +70,7 @@ class JarWriterTest {
         JarWriter.failuresForTests.set(2);
         String store = dir.resolve("store").toString();
         ByteArrayOutputStream said = new ByteArrayOutputStream();
-        assertEquals(0, run(said, "--store", store, "backup", world(dir).toString(), "--no-environment", "--threads", "1"), said.toString());
+        assertEquals(0, run(said, "--store", store, "backup", world(dir).toString(), "--no-game-folder", "--threads", "1"), said.toString());
         assertEquals(0, run(said, "--store", store, "verify", "all", "--deep"), said.toString());
         assertFalse(said.toString().contains("stored whole") || said.toString().contains("in parts"), said.toString());
     }
@@ -81,9 +81,9 @@ class JarWriterTest {
         String store = dir.resolve("store").toString();
         ByteArrayOutputStream said = new ByteArrayOutputStream();
         Path world = world(dir);
-        assertNotEquals(0, run(said, "--store", store, "backup", world.toString(), "--no-environment", "--threads", "1"), said.toString());
+        assertNotEquals(0, run(said, "--store", store, "backup", world.toString(), "--no-game-folder", "--threads", "1"), said.toString());
         JarWriter.failuresForTests.set(0);
-        assertEquals(0, run(said, "--store", store, "backup", world.toString(), "--no-environment", "--threads", "1"), said.toString());
+        assertEquals(0, run(said, "--store", store, "backup", world.toString(), "--no-game-folder", "--threads", "1"), said.toString());
         assertEquals(0, run(said, "--store", store, "verify", "all", "--deep"), said.toString());
     }
 

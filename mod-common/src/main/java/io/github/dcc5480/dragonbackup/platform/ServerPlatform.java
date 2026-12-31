@@ -33,7 +33,7 @@ public interface ServerPlatform {
      */
     List<Path> additionalWorldRoots();
 
-    /** Folders to leave out of environment backups (all world folders the server uses). */
+    /** Folders to leave out of game folder backups (all world folders the server uses). */
     List<Path> worldFoldersToExcludeFromEnvironment();
 
     /** Integrated (singleplayer or LAN) server, as opposed to a dedicated one. */
@@ -67,7 +67,7 @@ public interface ServerPlatform {
     /** Asks the server to stop normally (dedicated servers). False if it cannot. */
     boolean requestServerStop();
 
-    /** Asks the whole game client to close (environment restores in singleplayer). */
+    /** Asks the whole game client to close (game folder restores in singleplayer). */
     boolean requestClientExit();
 
     /**

@@ -68,7 +68,7 @@ public final class SnapshotCreator {
         /** A diff is stored only if smaller than this fraction of the full version. */
         public double diffThreshold = 0.5;
         /**
-         * "world" or "environment" (recorded as snapshot_kind): an environment's snapshot reads
+         * "world" or "environment" (recorded as snapshot_kind): a game folder's snapshot reads
          * no Minecraft version and warns of a world in it the rules keep. Both store region
          * files by chunks.
          */
@@ -656,7 +656,7 @@ public final class SnapshotCreator {
             mcVersion = (String) info[0];
             dataVersion = (Long) info[1];
         }
-        // Environments too: a world left in a server folder keeps chunk-level storage.
+        // Game folders too: a world left in a server folder keeps chunk-level storage.
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
         if (opt.policy != null && !opt.privateSection && (opt.metadata == null || !opt.metadata.containsKey(Manifests.POLICY_RULES_KEY))) {
             if (opt.metadata == null) {
@@ -689,7 +689,7 @@ public final class SnapshotCreator {
                 alerts.add(changed.size() + " new symbolic link(s) kept as links, not followed: what they point to is not in this"
                         + " backup (" + some(changed, 5) + "). To back that up too, add a rule such as \">"
                         + (changed.size() > 5 ? "*" : "/" + changedPath) + "\" to "
-                        + (world ? "world-backup.txt" : "environment-backup.txt"));
+                        + (world ? "world-backup.txt" : "gamefolder-backup.txt"));
             }
         }
         if (!scan.followed.isEmpty()) {
@@ -938,9 +938,9 @@ public final class SnapshotCreator {
                 }
                 if (!world && fr.key.endsWith("level.dat") && (fr.key.equals("level.dat") || fr.key.endsWith("/level.dat"))
                         && !prevFiles.containsKey(fr.key)) {
-                    String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
+                    String dir = fr.key.equals("level.dat") ? "the game folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
                     warn(dir + " holds a world (it has a level.dat) that the ignore rules do not leave out; it is backed up"
-                            + " with the environment");
+                            + " with the game folder");
                 }
                 if (opt.onFileProcessed != null) {
                     opt.onFileProcessed.accept(carried(fr.key) != null ? 0 : fr.sourceBytes);  // left out of the copy: not read

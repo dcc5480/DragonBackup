@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            held_lock, restore_state_file, wait_for_restore_state, wait_until_gone)
+                            held_lock, kept_by_restore, restore_state_file, wait_for_restore_state, wait_until_gone)
 from harness.world import block_at, day_time, entities_in_chunk
 from files_doc import assert_documented
 from java_cli import cli
@@ -144,8 +144,8 @@ def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version
         result = server.wait_for_log(r'All-world backup (complete|finished|aborted|failed)', timeout=900, start=mark)
         assert 'All-world backup complete. Backed up 2 worlds.' in result, result
     dragon = server.root / 'dragon_backups'
-    # One environment snapshot (linked to no world) and one snapshot per world, all named for start all.
-    for store in (dragon / 'world', dragon / 'Other', *(dragon / '_environments').iterdir()):
+    # One game folder snapshot (linked to no world) and one snapshot per world, all named for start all.
+    for store in (dragon / 'world', dragon / 'Other', *(dragon / '_gamefolders').iterdir()):
         proc = dragonbackup_cli('--store', str(store), 'info', '0')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert json.loads(proc.stdout)['name'] == 'All-world backup', (store, proc.stdout[:500])
@@ -153,8 +153,8 @@ def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version):
-    """Restoring a world together with its environment: the world is the restored one alone
-    (a region file written since does not leak into it), the environment comes back, and
+    """Restoring a world together with its game folder: the world is the restored one alone
+    (a region file written since does not leak into it), the game folder comes back, and
     Dragon Backup's own settings stay as they are. Backups run the engine with backupThreads,
     the restore with restoreThreads. The engine an earlier version of the mod unpacked is
     deleted, and the one in use is left out of backups."""
@@ -193,8 +193,12 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
 
     state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
     assert state['status'] == 'swapped', state
-    backups = server.lines_since(0, r'Spawning (environment )?backup process: ')
-    restores = server.lines_since(0, r'Spawning (environment )?restore process: ')
+    assert f'mods/{built_fabric_mod_jar(mc_version).name}' in kept_by_restore(state), 'the mod was written again, not left as it was'
+    # Its few files all changed since, but most chunks in them did not.
+    log = next((Path(state['store_path']) / 'private' / 'logs').glob('dragonbackup-*.log')).read_text(encoding='utf-8')
+    assert re.search(r'chunks taken from the files there: [1-9]', log), 'the world was restored whole'
+    backups = server.lines_since(0, r'Spawning (game folder )?backup process: ')
+    restores = server.lines_since(0, r'Spawning (game folder )?restore process: ')
     assert backups and all(' --threads 1 ' in line for line in backups), backups
     assert restores and all(' --threads 3 ' in line for line in restores), restores
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
@@ -209,7 +213,7 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
 def test_a_store_outside_the_game_folder(tmp_path, mc_version):
     """backupStore set to an absolute path outside the game folder (on another drive when
     DRAGONBACKUP_OTHER_DRIVE names a folder there, where a restore's folders can only be
-    moved by copying them): the backups (the environment's too) go there, in a folder named
+    moved by copying them): the backups (the game folder's too) go there, in a folder named
     after the game folder, a world restore
     works (staged in the store's temporary folder, so on that drive), and the game folder
     gets no dragon_backups. engineMemoryMB reaches the engine, and the world's copy leaves out
@@ -264,12 +268,12 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             'backed up through, restored as a folder'
         assert (server.world / 'linked' / 'notes.txt').read_text() == 'through the link\n'
         assert (tmp_path / 'shared-data' / 'notes.txt').is_file()
-        assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the environment'
+        assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the game folder'
         assert not (root / 'dragon_backups').exists()
         pack = store_root / 'server'  # a folder per game folder, named after it
         assert (pack / 'survival' / 'store.db').is_file()
         assert state['rollback_world_path'].startswith(str(store_root)), state
-        assert any((pack / '_environments').iterdir())
+        assert any((pack / '_gamefolders').iterdir())
         proc = dragonbackup_cli('--store', str(pack / 'survival'), 'verify', 'all', '--deep')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert [p.name for p in store_root.iterdir()] == ['server']
@@ -281,28 +285,28 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_problems_are_listed_and_an_empty_server_is_not_backed_up_again(tmp_path, mc_version):
-    """backupEnvironment false: a backup of the world alone, unless asked for the game folder. A
+    """backupGameFolder false: a backup of the world alone, unless asked for the game folder. A
     failed backup and a mirror that cannot be updated are in /dragonbackup problems (nobody was
     online to see them) until a backup goes well. The first scheduled backup is made, the next is
     not, as nobody has played (skipIfNobodyPlayed)."""
     (tmp_path / 'file').write_text('no folder can be made in a file')
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         properties={'pause-when-empty-seconds': '0'},
-                        dragonbackup_config=TestServer.engine_config(backupEnvironment=False, mirrorFolders=[str(tmp_path / 'file' / 'mirror')]))
+                        dragonbackup_config=TestServer.engine_config(backupGameFolder=False, mirrorFolders=[str(tmp_path / 'file' / 'mirror')]))
     stores = server.root / 'dragon_backups'
     with server:
         assert 'No errors or warnings' in server.command('dragonbackup problems')
         mark = server.line_count()
         assert 'succeeded' in start_backup(server)
-        assert not (stores / '_environments').exists(), 'the game folder was backed up unasked'
+        assert not (stores / '_gamefolders').exists(), 'the game folder was backed up unasked'
         server.wait_for_log(r'\[chat\] .*irror', timeout=120, start=mark)
         listed = server.command('dragonbackup problems')
         assert 'backup warning: ' in listed and 'irror' in listed, listed
         assert 'The latest backup had 1 warning: see /dragonbackup problems' in server.command('dragonbackup status')
         mark = server.line_count()
-        server.command('dragonbackup start environment')
-        server.wait_for_log(r'\[chat\] .*Environment backup #0 complete', timeout=600, start=mark)
-        assert len(list(stores.glob('_environments/*/snapshots/*.json'))) == 1
+        server.command('dragonbackup start gamefolder')
+        server.wait_for_log(r'\[chat\] .*Game folder backup #0 complete', timeout=600, start=mark)
+        assert len(list(stores.glob('_gamefolders/*/snapshots/*.json'))) == 1
 
         mark = server.line_count()
         server.command('dragonbackup schedule 0 1')
@@ -333,7 +337,7 @@ def test_damage_in_the_store_is_an_error_and_a_backup_repairs_it(tmp_path, mc_ve
         assert 'succeeded' in start_backup(server)
         assert 'damaged' not in server.wait_for_log(r'Stores checked: ', timeout=300, start=mark)
         world = stores / server.world.name
-        (environment,) = (stores / '_environments').iterdir()
+        (environment,) = (stores / '_gamefolders').iterdir()
         damage(world)
         damage(environment)
 
@@ -481,7 +485,7 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fabric_api_jar_for(mc_version)
     # A custom level-name: the mod must use the server's real world folder, both to back it
-    # up and to keep it out of environment snapshots.
+    # up and to keep it out of game folder snapshots.
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
                         properties={'level-name': 'survival'}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
@@ -496,24 +500,24 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         server.command('forceload add 0 0')
         server.command(f'setblock {x} {y} {z} minecraft:gold_block')
         mark = server.line_count()
-        server.command('dragonbackup start env')
-        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        server.command('dragonbackup start gamefolder')
+        result = server.wait_for_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        # Operators are told about the old world, which is backed up with the environment.
-        server.wait_for_log(r'Environment: old copy/ holds a world', timeout=30, start=mark)
-        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        # Operators are told about the old world, which is backed up with the game folder.
+        server.wait_for_log(r'Game folder: old copy/ holds a world', timeout=30, start=mark)
+        env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
         env_contents = tmp_path / 'env-snapshot-0'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env_contents / 'config' / 'marker_a.txt').exists()
-        assert not (env_contents / 'survival').exists(), 'the world folder leaked into the environment snapshot'
+        assert not (env_contents / 'survival').exists(), 'the world folder leaked into the game folder snapshot'
 
-        # Change the environment after the snapshot; the world keeps its block.
+        # Change the game folder after the snapshot; the world keeps its block.
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'mods' / 'extra-notes.txt').unlink()
 
-        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore gamefolder 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)  # the mod stops the server; a helper swaps afterwards
         wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
@@ -522,27 +526,28 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
 
     state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
     assert state['status'] == 'swapped', state
+    assert f'mods/{built_fabric_mod_jar(mc_version).name}' in kept_by_restore(state), 'the mod was written again, not left as it was'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert not (root / 'config' / 'marker_b.txt').exists()
     assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
-    # The world and the backups are not part of the environment and must survive.
+    # The world and the backups are not part of the game folder and must survive.
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
     assert any((root / 'dragon_backups').glob('*/store.db'))
     # Both stores survived the swap intact, including the pre-restore backups.
     world_store = root / 'dragon_backups' / 'survival'
-    env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+    env_store = next((root / 'dragon_backups' / '_gamefolders').iterdir())
     for store in (world_store, env_store):
         proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
         assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
     listing = dragonbackup_cli('--store', str(world_store), 'list').stdout
     assert 'Pre-restore' in listing, listing
 
-    # The server starts again on the restored environment.
+    # The server starts again on the restored game folder.
     restarted = TestServer(root, mc_version, properties=dict(server.properties))
     restarted.loader = 'fabric'
     restarted.start()
     try:
-        response = restarted.command('dragonbackup list environment')
+        response = restarted.command('dragonbackup list gamefolder')
         assert 'nknown' not in response, response
         assert 'nknown' not in restarted.command('dbackup list'), 'the /dbackup alias is missing'
     finally:
@@ -647,8 +652,8 @@ def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_ve
         with server:
             assert 'succeeded' in start_backup(server)
             mark = server.line_count()
-            server.command('dragonbackup start env')
-            assert 'fail' not in server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark).lower()
+            server.command('dragonbackup start gamefolder')
+            assert 'fail' not in server.wait_for_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark).lower()
             added.write_text('gone after the restore\n')
             server.command('dragonbackup restore 0')
             server.command('dragonbackup restore confirm')
@@ -660,7 +665,7 @@ def test_a_server_that_can_write_only_in_its_own_folder_restores(tmp_path, mc_ve
             wait_until_gone(state_file)
             wait_until_gone(sessions)  # empty: nothing is kept in it after a world restore
             note.write_text('v2\n')
-            server.command('dragonbackup restore env 0')
+            server.command('dragonbackup restore gamefolder 0')
             server.command('dragonbackup restore confirm')
             server.wait_for_exit(900)
             state = wait_for_restore_state(root, ended, timeout=5)  # the server's process stayed until the swap was done
@@ -697,10 +702,10 @@ def test_a_restore_helper_that_hangs_does_not_keep_the_server_from_starting(tmp_
     try:
         with server:
             mark = server.line_count()
-            server.command('dragonbackup start env')
-            assert 'fail' not in server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark).lower()
+            server.command('dragonbackup start gamefolder')
+            assert 'fail' not in server.wait_for_log(r'Game folder backup #\d+ complete|failed', timeout=900, start=mark).lower()
             note.write_text('v2\n')
-            server.command('dragonbackup restore env 0')
+            server.command('dragonbackup restore gamefolder 0')
             server.command('dragonbackup restore confirm')
             pattern = re.escape(state_file.name) + '.*--wait-pid ' + str(server.process.pid) + ' .*--wait-lock'
             deadline = time.monotonic() + 600

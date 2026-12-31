@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two world (or environment) directories at the byte-exact level restores guarantee.
+"""Compare two world (or game folder) directories at the byte-exact level restores guarantee.
 
 Region files (.mca/.mcr) are compared chunk by chunk on uncompressed NBT bytes plus the
 region timestamp table, because restores rewrite the sector layout (--exact compares the

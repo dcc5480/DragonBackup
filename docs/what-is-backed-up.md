@@ -11,9 +11,9 @@ Dragon Backup makes two kinds of backup, each kept in its own store:
 
 - **World backups** hold the whole world folder: every dimension, player data, maps,
   advancements, and data that mods keep in the world.
-- **Environment backups** hold the game folder (the server folder on a server) without its
+- **Game folder backups** hold the game folder (the server folder on a server) without its
   worlds: `mods/`, `config/`, resource packs, shader packs, scripts, `server.properties`,
-  whitelists and so on. "Environment" is the name for this throughout Dragon Backup.
+  whitelists and so on.
 
 `/dragonbackup start` makes one of each. Their backups are numbered separately, and a world
 restore can bring back the game folder from the same time.
@@ -35,7 +35,7 @@ terrain again as you play, and Voxy's `/voxy import current` command reads it fr
 back these files up anyway, add `!DistantHorizons.sqlite*` or `!/voxy/` to
 `world-backup.txt` ([below](#leaving-more-out)).
 
-Environment backups also leave out what has a backup of its own or is rebuilt:
+Game folder backups also leave out what has a backup of its own or is rebuilt:
 
 - the worlds (`saves/`, and a server's world folders);
 - a launcher's download cache at the top of the game folder (`cache/`: copies of the pack's
@@ -56,7 +56,7 @@ Environment backups also leave out what has a backup of its own or is rebuilt:
 - the terrain that Distant Horizons, Voxy and Bobby keep of servers you play on
   (`Distant_Horizons_server_data/`, `.voxy/` and `.bobby/`): it can take gigabytes, and the mods
   collect it again as you play there. If the server is gone, it cannot be replaced; to back it up,
-  add `!/.bobby/`, for example, to `environment-backup.txt` ([below](#leaving-more-out));
+  add `!/.bobby/`, for example, to `gamefolder-backup.txt` ([below](#leaving-more-out));
 - the mods Fabric Loader unpacks at start (`.fabric/processedMods/`, `.fabric/remappedJars/`),
   and `.mixin.out/`.
 
@@ -83,7 +83,7 @@ recreate), and names starting with `._` (where macOS keeps a file's extended att
 some drives).
 
 A world found anywhere else in the game folder, such as an old copy, is backed up with the
-environment, and operators get a warning naming it, so it can be left out with a rule.
+game folder, and operators get a warning naming it, so it can be left out with a rule.
 
 ## Leaving more out
 
@@ -93,7 +93,7 @@ defaults listed:
 | File | Applies to |
 |---|---|
 | `config/dragonbackup/rules/world-backup.txt` | Every world's backups |
-| `config/dragonbackup/rules/environment-backup.txt` | Environment backups |
+| `config/dragonbackup/rules/gamefolder-backup.txt` | Game folder backups |
 | `<world>/dragonbackup/rules/backup.txt` | That world's backups, after `world-backup.txt` |
 
 On Bukkit servers the first two are in `plugins/DragonBackup/rules/`. A world's own rules are
@@ -147,7 +147,7 @@ does hold a copy of that folder, the current one replaces it, so old and new fil
 mixed.
 
 Restore rules change that, in `config/dragonbackup/rules/world-restore.txt` (and a world's
-own `<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt`:
+own `<world>/dragonbackup/rules/restore.txt`) and `gamefolder-restore.txt`:
 
 - a plain rule keeps the current path even though backups hold it;
 - a `!` rule, such as `!mods/somemod/cache/`, drops a path backups leave out instead of
@@ -158,7 +158,7 @@ world's own `restore.txt`. By default restores drop temporary copies, CoreTweaks
 (built for the mods they came from) and Xaero's World Map's rendered map (which would show
 the worlds as they were), and keep the backup stores, other mods' backup folders, saved
 logins, Dragon Backup's settings and permission levels, a world's `dragonbackup/` folder (its
-rules and levels), and, for environment restores, every world. Dragon Backup's settings are
+rules and levels), and, for game folder restores, every world. Dragon Backup's settings are
 backed up, so older ones can be looked at, but a restore keeps the current ones.
 
 ## The private section
@@ -213,7 +213,7 @@ stays. A world restored together with the game folder (`restore 42 17`) is refus
 either way; restore the two one at a time. Chunk restores are not refused.
 
 **Backing up through a link.** To back up what a link leads to, name the link in a rule
-starting with `>` in `world-backup.txt` or `environment-backup.txt` (not in a world's own
+starting with `>` in `world-backup.txt` or `gamefolder-backup.txt` (not in a world's own
 rules, where it is ignored with a warning, since a world from someone else brings those):
 `>region` for a world whose `region/` is on a faster drive, `>/mods` for a game folder whose
 mods are shared with another. What the link leads to is then backed up as if it were in the
@@ -231,7 +231,7 @@ it holds little until you add rules:
 
 - **Prism Launcher** can copy an instance with links. With symbolic links and "Link files
   recursively", every file is a link, worlds included unless "Don't link saves" is ticked.
-  Add the rule `>*` (every link) to `environment-backup.txt`, and to `world-backup.txt` if
+  Add the rule `>*` (every link) to `gamefolder-backup.txt`, and to `world-backup.txt` if
   the worlds are linked too. Without "Link files recursively" the whole game folder is one
   link, which is backed up without a rule; both instances then share everything, so a
   restore changes both. Copies made with hard links or clones need nothing: they are backed
@@ -241,7 +241,7 @@ it holds little until you add rules:
   are backed up as usual. On Windows, Dawn may show those mods and packs only to the game
   itself. The backup then holds an empty `mods/` folder, no warning appears, and no rule can
   add them. On macOS and Linux they are links while the game runs, so you can add the rules
-  `>/mods`, `>/resourcepacks` and `>/shaderpacks` to `environment-backup.txt`. To have a
+  `>/mods`, `>/resourcepacks` and `>/shaderpacks` to `gamefolder-backup.txt`. To have a
   profile's mods in its backups on any system, turn Auto Sync off for it. Dawn also removes
   `mods/`, `resourcepacks/`, `shaderpacks/`, `options.txt` and `optionsshaders.txt` from the
   shared folder each time the game closes, and keeps the profile's own. A restore of the game
@@ -293,7 +293,7 @@ If you run a server, these backups are personal data you keep, and privacy laws 
 GDPR in Europe) may give players a right to know what you keep and to have it deleted. Tell
 players that the server keeps backups, and for how long. To keep less:
 
-- leave out what you do not need, with rules in `environment-backup.txt`: `logs/` and
+- leave out what you do not need, with rules in `gamefolder-backup.txt`: `logs/` and
   `*.log` leave out the logs (chat, commands and addresses), `crash-reports/` the crash
   reports;
 - when a player asks to be deleted, the [command-line tool](command-line.md#finding-a-players-data-or-a-secret)
@@ -313,7 +313,7 @@ yours to judge:
   names and UUIDs: the owners of pets, what players wrote on signs, in books and on items,
   and mods' own records. A singleplayer world keeps its player (inventory, position) in
   `level.dat`. `rewrite` can replace them before sharing.
-- **Environment backups are not for sharing.** Besides mods and configs, they hold whatever
+- **Game folder backups are not for sharing.** Besides mods and configs, they hold whatever
   mods keep in their configs, such as tokens or passwords, and `server.properties` (with an
   RCON password, if one is set). Saved logins are left out by default, but no rule can
   recognize every secret.
@@ -330,7 +330,7 @@ A restore puts back exactly what was backed up, programs included:
   mod or pack you removed since, for example because it turned out to be unsafe, comes back
   with it. Check `mods/` after such a restore.
 - **Restore someone else's backups as you would install their modpack or world.** An
-  environment backup holds mods and scripts, programs that run with your account's rights
+  game folder backup holds mods and scripts, programs that run with your account's rights
   when the game starts: restore one only from a source you would trust with a modpack. A
   world can hold data packs (which run game commands) and chunks or items made to crash or
   lag the game, and old Minecraft versions have known security flaws in reading such data.

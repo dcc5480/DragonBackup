@@ -44,6 +44,8 @@ public final class Restorer {
         public final List<String> skipped = Collections.synchronizedList(new ArrayList<>());
         /** Regions and files not written because the swap replaces or removes them (see leaveOut). */
         public final AtomicLong leftOut = new AtomicLong();
+        /** Regions and files there already as in the snapshot, not written again (see compare). */
+        public final AtomicLong alreadyThere = new AtomicLong();
         /** Problems that do not fail the restore (the private store missing). */
         public final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
 
@@ -53,6 +55,7 @@ public final class Restorer {
             filesRestored.addAndGet(other.filesRestored.get());
             filesFailed.addAndGet(other.filesFailed.get());
             leftOut.addAndGet(other.leftOut.get());
+            alreadyThere.addAndGet(other.alreadyThere.get());
             errors.addAll(other.errors);
             skipped.addAll(other.skipped);
             warnings.addAll(other.warnings);
@@ -92,6 +95,11 @@ public final class Restorer {
     public java.util.function.Predicate<String> leaveOut;
     /** What the world being replaced has already, which stays there for the swap to move (a restore for a swap), or null. */
     public KeptFiles keep;
+    /**
+     * The folder restored into has files already (a restore from the command line): those that are
+     * as the snapshot has them, by size and hash, are not written again.
+     */
+    public boolean compare;
     /** This restores a snapshot's private section (restorePrivateSection). */
     private boolean privateSection;
     /** What a full restore does with links that point outside the restored folder (see OutsideLinks). */
@@ -249,7 +257,9 @@ public final class Restorer {
                     checkSpace();
                     KeptFiles.Look now = keep == null || writesNothing(e.getValue(), true) ? null
                             : keep.look(reader(), privateSection, e.getKey(), e.getValue(), true);
-                    if (now == null || !now.keep) {
+                    if (now == null && alreadyThere(e.getKey(), e.getValue(), true)) {
+                        result.alreadyThere.incrementAndGet();
+                    } else if (now == null || !now.keep) {
                         restoreRegion(e.getKey(), e.getValue(), output, result, now);
                     }
                     if (onRegionProcessed != null) {
@@ -264,7 +274,9 @@ public final class Restorer {
                     Object info = e.getValue();
                     KeptFiles.Look now = keep == null || writesNothing(info, false) ? null
                             : keep.look(reader(), privateSection, e.getKey(), info, false);
-                    if (now == null && !(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
+                    if (now == null && alreadyThere(e.getKey(), info, false)) {
+                        result.alreadyThere.incrementAndGet();
+                    } else if (now == null && !(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
                         // a deleted file is resolved to no path: its name may not be one this system can hold
                         if (writesNothing(info, false) || restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result, sink)) {
                             result.filesRestored.incrementAndGet();
@@ -555,6 +567,7 @@ public final class Restorer {
             part.spaceGuard = spaceGuard;
             part.leaveOut = leaveOut;
             part.keep = keep;
+            part.compare = compare;
             part.privateSection = true;
             part.outsideLinks = outsideLinks;
             result.add(part.run(((Number) version).intValue(), output, onlyRegions, onlyFiles, sink, null));
@@ -735,6 +748,12 @@ public final class Restorer {
                 byte[] bytes = writer.toBytes();
                 put(regionPath, bytes);
                 keep.written(reader, privateSection, key, entry, true, bytes);
+            } else if (compare && Files.isRegularFile(regionPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                // Laid out another way than the original (restored before), it may still be the same.
+                byte[] bytes = writer.toBytes();
+                if (Files.size(regionPath) != bytes.length || !java.util.Arrays.equals(Files.readAllBytes(regionPath), bytes)) {
+                    put(regionPath, bytes);
+                }
             } else {
                 put(regionPath, writer);
             }
@@ -742,6 +761,41 @@ public final class Restorer {
         } catch (Exception e) {
             result.chunksFailed.addAndGet(Math.max(1, entry.size()));
             result.errors.add("region " + key + ": " + message(e));
+        }
+    }
+
+    /** With compare: whether the file is there as the snapshot has it; its time and mode are then set too. */
+    private boolean alreadyThere(String key, Object entry, boolean region) {
+        if (!compare || sink != null || keep != null || writesNothing(entry, region)
+                || entry instanceof Map && (((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY) || ((Map<?, ?>) entry).containsKey(Manifests.EXTERNAL_KEY))) {
+            return false;
+        }
+        Path file = output.resolve(key);
+        try {
+            if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            Manifests.Ref ref = region ? null : Manifests.parseFileRef(entry);
+            Object size = region ? ((Map<?, ?>) entry).get(Manifests.FILE_SIZE_KEY) : ref.version == null ? null : reader().getFileSize(key, ref.version);
+            if (!(size instanceof Long) || Files.size(file) != (Long) size) {
+                return false;
+            }
+            Object hash = region ? ((Map<?, ?>) entry).get(Manifests.FILE_XXH3_KEY) : reader().getFileHash(key, ref.version);
+            byte[] now = region ? io.github.dcc5480.dragonbackup.core.hash.XXHash.xxh3Digest(Files.readAllBytes(file)) : LargeFiles.fileHash(file);
+            if (hash == null || !(hash instanceof byte[] ? java.util.Arrays.equals((byte[]) hash, now) : hash.equals(SnapshotCreator.hex(now)))) {
+                return false;
+            }
+            Long mtime = Manifests.mtime(entry, region);
+            if (mtime != null && Files.getLastModifiedTime(file).toMillis() != mtime
+                    || !region && entry instanceof Map && ((Map<?, ?>) entry).containsKey(Manifests.ATTRS_KEY)) {
+                applyMeta(file, entry, region);
+            }
+            if (!region && !java.util.Objects.equals(SnapshotCreator.fileMode(file), ref.mode)) {
+                applyMode(file, ref.mode);
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;  // written, which says what is wrong if that fails too
         }
     }
 

@@ -51,7 +51,7 @@ class OrphansTest {
         Path moved = dir.resolve("old-backups/Pack");
         Files.createDirectories(moved.resolve("world"));
         Files.write(moved.resolve("world/store.db"), new byte[0]);
-        Files.createDirectories(moved.resolve("_environments"));
+        Files.createDirectories(moved.resolve("_gamefolders"));
         Files.write(moved.resolve("orphaned-data.json"), new byte[0]);
         Files.write(moved.resolve("dragonbackup-game-folder.txt"), new byte[0]);
         assertNull(Orphans.refusal(entry(Orphans.MOVED_STORE, moved)));

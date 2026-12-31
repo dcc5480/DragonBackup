@@ -34,7 +34,7 @@ class PriorityTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         int exit = Main.run(new String[]{"--store", dir.resolve("store").toString(), "--priority", "lowest", "-q",
-            "backup", world.toString(), "--no-environment"}, new PrintStream(out), new PrintStream(err));
+            "backup", world.toString(), "--no-game-folder"}, new PrintStream(out), new PrintStream(err));
         assertEquals(0, exit, err.toString(StandardCharsets.UTF_8.name()));
         assertEquals(before, Thread.currentThread().getPriority());
 

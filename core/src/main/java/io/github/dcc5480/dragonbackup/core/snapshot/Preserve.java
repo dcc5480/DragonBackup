@@ -35,10 +35,10 @@ public final class Preserve {
     public static final String FOLDER_RESTORE_RULES = "dragonbackup/rules/restore.txt";
     /** Also a folder's own dragonbackup/ folder (its rules and levels): the current one stays. */
     public static final List<String> SHARED_KEPT_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
-            "dragon_backups/", "_environments/", "[Bb]ackup/", "[Bb]ackups/",
+            "dragon_backups/", "_gamefolders/", "[Bb]ackup/", "[Bb]ackups/",
             "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*", "dragonbackup-ops.json", "/dragonbackup/"));
     /**
-     * Also every world (worlds have their own backups, so an environment restore never
+     * Also every world (worlds have their own backups, so a game folder restore never
      * changes one; the folders the server names, whatever they are called, are kept by
      * complete-restore-swap the same way) and Dragon Backup's own settings.
      */
@@ -114,7 +114,7 @@ public final class Preserve {
      * The restore rules, with exact paths (relative, '/'-separated) ahead of the patterns:
      * paths in keep, and inside them, are kept (world folders the server named, whatever
      * their names); paths in skip, and inside them, are neither kept nor removed (a world
-     * restored together with the environment, which its own restore handled).
+     * restored together with the game folder, which its own restore handled).
      */
     static final class Rules {
         final ScanPolicy.Compiled patterns;

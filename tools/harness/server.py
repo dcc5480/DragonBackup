@@ -235,6 +235,11 @@ def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
     raise TimeoutError(f'restore state never reached {statuses}')
 
 
+def kept_by_restore(state: dict, record: str = 'kept_environment_files') -> set:
+    """The files a restore that was swapped in left as they were (KeptFiles): the game folder's, or the world's (kept_files)."""
+    return set(json.loads(Path(state[record]).read_text(encoding='utf-8'))['kept'])
+
+
 def wait_until_gone(path: Path, timeout: float = 60) -> None:
     """Waits until what the mod deletes once the server has started is gone (a server answers
     commands a moment before that)."""
@@ -297,7 +302,7 @@ def print_restore_failure(root: Path, state: dict) -> None:
     print(f"restore ended {state.get('status')}: {state.get('swap_failure_reason') or state.get('ignored_preserve_error')}")
     sessions = root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
     for log in [*root.glob('.dragonbackup-restore-sessions/dragonbackup_env_restore_*/*-restore-helper.log'),
-                *sessions.glob('*/world-restore-helper.log'), *sessions.glob('*/environment-restore-helper.log')]:
+                *sessions.glob('*/world-restore-helper.log'), *sessions.glob('*/gamefolder-restore-helper.log')]:
         print(f'--- {log}, last 40 lines')
         print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]))
     for log in (root / 'dragon_backups').glob('*/private/logs/*.log'):

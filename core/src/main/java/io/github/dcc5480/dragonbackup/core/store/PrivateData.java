@@ -22,7 +22,7 @@ import java.util.Map;
  * where an import came from; and the logs with the mods' status files ({@code private/logs/}).
  *
  * <p>The manifests hold no absolute path. A link to another store in the same backup folder
- * (a world store's environment store) is kept in the manifest relative to that folder as
+ * (a world store's game folder store) is kept in the manifest relative to that folder as
  * well, so a store copied without {@code private/}, to share it or to move it, still
  * restores, links included.
  */
@@ -106,17 +106,49 @@ public final class PrivateData {
         return dir(storeRoot).resolve("logs");
     }
 
+    /** The folder in a backup folder (or a mirror folder) that holds the game folders' stores. */
+    public static final String GAME_FOLDERS = "_gamefolders";
+    /** Its name in test builds before 2026-12-31. */
+    static final String GAME_FOLDERS_BEFORE = "_environments";
+
+    /**
+     * Where the game folders' stores are in a backup folder (or a mirror folder), for a command that
+     * writes them: a folder of the name before is renamed first (and used as it is if it cannot be).
+     */
+    public static Path gameFolders(Path backups) {
+        Path now = backups.resolve(GAME_FOLDERS);
+        Path before = backups.resolve(GAME_FOLDERS_BEFORE);
+        if (Files.isDirectory(before) && !Files.exists(now)) {
+            try {
+                Files.move(before, now);
+            } catch (IOException e) {
+                return Files.isDirectory(now) ? now : before;  // renamed by another process, or in use
+            }
+        }
+        return now;
+    }
+
+    /** Whether folder is one gameFolders names, in either form. */
+    public static boolean isGameFolders(Path folder) {
+        return folder != null && folder.getFileName() != null
+                && (folder.getFileName().toString().equals(GAME_FOLDERS) || folder.getFileName().toString().equals(GAME_FOLDERS_BEFORE));
+    }
+
+    /** A link to a game folder's store recorded before their folder was renamed, as it is now. */
+    private static String renamed(String link) {
+        return link.startsWith(GAME_FOLDERS_BEFORE + "/") ? GAME_FOLDERS + link.substring(GAME_FOLDERS_BEFORE.length()) : link;
+    }
+
     /** The private file of the snapshot whose main manifest is manifestPath. */
     public static Path snapshotFile(Path storeRoot, Path manifestPath) {
         return dir(storeRoot).resolve("snapshots").resolve(manifestPath.getFileName().toString());
     }
 
-    /** The backup folder a store is in: its parent, or for an environment store (in _environments/) the parent of that. */
+    /** The backup folder a store is in: its parent, or for a game folder store (in _gamefolders/) the parent of that. */
     public static Path backupRoot(Path storeRoot) {
         Path resolved = storeRoot.toAbsolutePath().normalize();
         Path parent = resolved.getParent();
-        if (parent != null && parent.getFileName() != null && parent.getFileName().toString().equals("_environments")
-                && parent.getParent() != null) {
+        if (parent != null && isGameFolders(parent) && parent.getParent() != null) {
             return parent.getParent();
         }
         return parent;
@@ -205,6 +237,9 @@ public final class PrivateData {
             if (link instanceof String && !Paths.get((String) link).isAbsolute()) {
                 Path root = backupRoot(storeRoot);
                 resolved = root != null && insideLink((String) link) ? root.resolve((String) link).normalize() : null;
+                if (resolved != null && !isStore(resolved) && isStore(root.resolve(renamed((String) link)))) {
+                    resolved = root.resolve(renamed((String) link)).normalize();
+                }
             }
             if (recorded instanceof String && (resolved == null || !isStore(resolved) || isStore(Paths.get((String) recorded)))) {
                 resolved = Paths.get((String) recorded);

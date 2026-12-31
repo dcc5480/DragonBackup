@@ -559,7 +559,7 @@ public final class BackupStore implements AutoCloseable {
     }
 
     /**
-     * A store key from a path relative to a world or environment: '/'-separated. A backslash
+     * A store key from a path relative to a world or game folder: '/'-separated. A backslash
      * is a separator only on Windows; elsewhere it is part of a name (some mods write
      * folders such as "world\\Mod statistics\\" on Linux servers).
      */

@@ -33,14 +33,14 @@ def backed_up(tmp_path, steps=2, rules=None):
         write(game, {'logs/latest.log': lines, 'crash-reports/crash-1.txt': f'crash {step}\n',
                      'config/mod.cfg': f'step={step}\n', 'mods/m/logs/debug.log': f'debug {step}\n',
                      'keep/a.txt': 'a', 'keep/x.txt': 'x'})
-        args = ['--store', str(stores / 'world'), 'backup', str(world), '--environment', str(game), '--environment-name', 'game']
+        args = ['--store', str(stores / 'world'), 'backup', str(world), '--game-folder', str(game), '--game-folder-name', 'game']
         if rules:
-            args += ['--environment-policy-file', str(rules)]
+            args += ['--game-folder-policy-file', str(rules)]
         proc = cli(*args)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         copies.append(tmp_path / f'game-{step}')
         shutil.copytree(game, copies[-1])
-    return stores / '_environments' / 'game', copies
+    return stores / '_gamefolders' / 'game', copies
 
 
 def restored(store, tmp_path, version, name):
@@ -138,7 +138,7 @@ def test_remove_and_rewrite_reach_the_private_section(tmp_path):
     env, copies = backed_up(tmp_path)
     write(tmp_path / 'game', {'config/names.cfg': f'admin={NAME}\n'})
     proc = cli('--store', str(tmp_path / 'dragon_backups' / 'world'), 'backup', str(tmp_path / 'world'),
-               '--environment', str(tmp_path / 'game'), '--environment-name', 'game')
+               '--game-folder', str(tmp_path / 'game'), '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     result = json.loads(cli('--store', str(env), 'rewrite', NAME, '--random', '--json').stdout)
     assert result['file_versions_rewritten'] >= 3, result
@@ -184,9 +184,9 @@ def test_player_files_and_server_lists_are_private_by_default(tmp_path):
                   'data/raids.dat': 'raids', 'mods-own.log': 'log'})
     write(game, {'hs_err_pid4242.log': 'PATH=/Users/someone', 'config/mod/debug.log': 'debug', 'usercache.json': f'[{UUID}]',
                  'servers.dat': 'play.example.net', 'screenshots/a.png': 'png', 'options.txt': 'fov:70', 'mods/a.jar': 'jar'})
-    proc = cli('--store', str(stores / 'world'), 'backup', str(world), '--environment', str(game), '--environment-name', 'game')
+    proc = cli('--store', str(stores / 'world'), 'backup', str(world), '--game-folder', str(game), '--game-folder-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    world_store, env = stores / 'world', stores / '_environments' / 'game'
+    world_store, env = stores / 'world', stores / '_gamefolders' / 'game'
     assert private_keys(world_store) == {f'playerdata/{UUID}.dat', f'advancements/{UUID}.json', f'stats/{UUID}.json', 'mods-own.log'}
     assert private_keys(env) == {'hs_err_pid4242.log', 'config/mod/debug.log', 'usercache.json', 'servers.dat', 'screenshots/a.png'}
     found = json.loads(cli('--store', str(env), 'find', UUID, '--json').stdout)['matches']
@@ -213,7 +213,7 @@ def test_a_rule_can_take_back_a_path_inside_a_left_out_folder(tmp_path):
     rules = tmp_path / 'rules.txt'
     rules.write_text('\n'.join(['?*.log', '?/playerdata/', 'cache/', '?cache/keep.txt', '!accounts_DO_NOT_SEND/token.txt']) + '\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--policy-file', str(rules))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert private_keys(store) == {'cache/keep.txt'}
     out = tmp_path / 'out'
@@ -244,7 +244,7 @@ def test_chunk_range_backups_and_chunk_restores_of_a_private_dimension(tmp_path)
         write(path, {'dragonbackup/rules/backup.txt': '?DIM1/\n'})
     reference = tmp_path / 'reference'
     shutil.copytree(world, reference)
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     assert {'DIM1/region/r.0.0.mca', 'DIM1/region/r.1.0.mca'} <= private_keys(store)
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
@@ -358,7 +358,7 @@ def test_a_private_section_belongs_to_its_store(tmp_path):
         (fresh / name).unlink(missing_ok=True)
     shutil.rmtree(fresh / 'snapshots')
     before = bytes_tree(fresh / 'private' / 'store')
-    proc = cli('--store', str(fresh), 'backup', str(tmp_path / 'game'), '--no-environment')
+    proc = cli('--store', str(fresh), 'backup', str(tmp_path / 'game'), '--no-game-folder')
     assert proc.returncode != 0 and 'belongs to another store' in proc.stdout + proc.stderr
     assert not list((fresh / 'snapshots').glob('*.json'))
     after = bytes_tree(fresh / 'private' / 'store')

@@ -90,7 +90,7 @@ def test_a_restore_disconnects_players_without_a_level(tmp_path, mc_version):
             mark = server.line_count()
             server.command('dragonbackup start')
             assert 'succeeded' in server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
-            store_lock = next(p for p in server.root.glob('dragon_backups/*/write.lock') if p.parent.name != '_environments')
+            store_lock = next(p for p in server.root.glob('dragon_backups/*/write.lock') if p.parent.name != '_gamefolders')
 
             def restore_held(check):
                 with held_lock(store_lock):

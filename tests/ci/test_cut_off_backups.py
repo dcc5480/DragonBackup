@@ -18,7 +18,7 @@ VERSION = '1.21.11'  # has chunks that change between its two sides
 
 def backup(store, world, *extra):
     """Backs up, returning the store's log (where the backup says what it did with a cut-off one)."""
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', *extra)
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', *extra)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return ''.join(p.read_text() for p in (store / 'private' / 'logs').glob('*.log'))
 

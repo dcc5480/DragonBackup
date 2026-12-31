@@ -151,15 +151,15 @@ public final class Main {
 
     private static final List<String> VALUE_OPTIONS = Arrays.asList(
             "--store", "--threads", "--name", "-n", "--diff-threshold", "--exclude", "--include", "--seconds",
-            "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
-            "--environment-include", "--environment-policy-file", "--from", "--to", "--dimension",
+            "--policy-file", "--game-folder", "--game-folder-store", "--game-folder-name", "--game-folder-exclude",
+            "--game-folder-include", "--game-folder-policy-file", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
-            "--environment-path", "--environment-store-path", "--mod-loader",
-            "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output",
+            "--game-folder-path", "--game-folder-store-path", "--mod-loader",
+            "--mod-version", "--mod-minecraft-version", "--progress-file", "--game-folder-output",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--wait-lock", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
-            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--keep-unchanged", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
+            "--game-folder-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
+            "--swap-into", "--keep-unchanged", "--private", "--game-folder-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
             "--mirror", "--check-every", "--check-store-every", "--priority");
     /**
      * Options without a value. Any other option is refused, so that a mistyped one (say
@@ -168,14 +168,14 @@ public final class Main {
     private static final List<String> FLAG_OPTIONS = Arrays.asList(
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
             "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
-            "--no-environment", "--no-incremental", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
-            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable-sources", "--trust-times", "--undo", "--verbose", "-v",
+            "--no-game-folder", "--no-incremental", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--or-when-told", "--validate", "--quiet", "-q", "--random",
+            "--read-all", "--regex", "--restore-check", "--restore-game-folder", "--skip-unreadable-sources", "--trust-times", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
-            "--environment-exclude", "--environment-include", "--environment-private");
+            "--game-folder-exclude", "--game-folder-include", "--game-folder-private");
     /** Options taking every following value up to the next option ("-" and "" are values). */
-    private static final List<String> LIST_OPTIONS = Arrays.asList("--environments", "--incremental");
+    private static final List<String> LIST_OPTIONS = Arrays.asList("--game-folders", "--incremental");
 
     private static Args parse(List<String> argv) {
         Args a = new Args();
@@ -333,6 +333,10 @@ public final class Main {
         if (EDIT_COMMANDS.contains(command)) {
             noteEditingAMirror();
         }
+        Log.commandLine(version(), command, argv);
+        if (LOGGED_COMMANDS.contains(command)) {
+            Log.setupIfPresent(storePath, command);
+        }
         ModCommands mod = new ModCommands(out, err, quiet, threads);
         int code = run(a, mod);
         if (code == 0 && EDIT_COMMANDS.contains(command) && !a.flag("--dry-run") && !a.flag("--no-mirror")) {
@@ -357,7 +361,7 @@ public final class Main {
         boolean environment = isEnvironmentStore(storePath);
         for (String dir : dirs) {
             Path folder = Paths.get(dir).toAbsolutePath().normalize();
-            mirrors.add(environment ? folder.resolve("_environments").resolve(storePath.getFileName().toString())
+            mirrors.add(environment ? PrivateData.gameFolders(folder).resolve(storePath.getFileName().toString())
                     : folder.resolve(storePath.getFileName().toString()));
         }
         io.github.dcc5480.dragonbackup.core.store.GameMirrors.Found found = io.github.dcc5480.dragonbackup.core.store.GameMirrors.find(storePath);
@@ -390,7 +394,7 @@ public final class Main {
         }
     }
 
-    /** Whether a store holds a game folder's backups (its latest snapshot's kind), as backup --mirror places those in _environments/. */
+    /** Whether a store holds a game folder's backups (its latest snapshot's kind), as backup --mirror places those in _gamefolders/. */
     private static boolean isEnvironmentStore(Path root) {
         try (BackupStore store = BackupStore.openReadOnly(root)) {
             java.util.TreeMap<Integer, Path> manifests = store.manifestFiles();
@@ -401,8 +405,7 @@ public final class Main {
         } catch (IOException | RuntimeException e) {
             // unreadable: as its folder says
         }
-        return root.getParent() != null && root.getParent().getFileName() != null
-                && root.getParent().getFileName().toString().equals("_environments");
+        return PrivateData.isGameFolders(root.getParent());
     }
 
     /**
@@ -425,7 +428,7 @@ public final class Main {
         switch (command) {
             case "mod-backup":
                 return mod.modBackup(a);
-            case "mod-backup-environment":
+            case "mod-backup-game-folder":
                 return mod.modBackupEnvironment(a);
             case "mod-mirror":
                 return mod.modMirror(a);
@@ -486,6 +489,13 @@ public final class Main {
         }
     }
 
+    /**
+     * Commands the store's log names though they write nothing else there (the others set it up
+     * themselves; list, info, stats, find and snapshot-counts, which the mods run at any time, are in no log).
+     */
+    private static final List<String> LOGGED_COMMANDS = Arrays.asList("note", "verify", "validate", "restore-files", "restore-chunks",
+            "recompress-jars", "recover");
+
     /** Commands that only read a store: they say if an edit of it was cut short, which they leave to the next backup or edit. */
     private static final List<String> READ_ONLY_COMMANDS = Arrays.asList("list", "info", "stats", "verify", "validate", "restore",
             "restore-files", "restore-chunks", "find");
@@ -542,7 +552,7 @@ public final class Main {
             try (java.util.stream.Stream<Path> children = Files.list(path)) {
                 children.sorted().forEach(candidates::add);
             }
-            Path environments = path.resolve("_environments");
+            Path environments = path.resolve(PrivateData.GAME_FOLDERS);
             if (Files.isDirectory(environments)) {
                 try (java.util.stream.Stream<Path> children = Files.list(environments)) {
                     children.sorted().forEach(candidates::add);
@@ -604,7 +614,7 @@ public final class Main {
         for (char c : name.trim().toCharArray()) {
             sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
         }
-        return sb.length() == 0 ? "environment" : sb.toString();
+        return sb.length() == 0 ? "gamefolder" : sb.toString();
     }
 
     /**
@@ -659,9 +669,9 @@ public final class Main {
             throw new UsageException("backup needs a world directory");
         }
         Path world = Paths.get(a.positional.get(0)).toRealPath();
-        boolean noEnvironment = a.flag("--no-environment");
-        if (a.one("--from") != null && a.one("--environment") != null) {
-            throw new UsageException("a chunk range backup (--from, --to) backs up no environment");
+        boolean noEnvironment = a.flag("--no-game-folder");
+        if (a.one("--from") != null && a.one("--game-folder") != null) {
+            throw new UsageException("a chunk range backup (--from, --to) backs up no game folder");
         }
         if ((a.one("--from") == null) != (a.one("--to") == null)) {
             throw new UsageException("--from and --to go together");
@@ -669,17 +679,17 @@ public final class Main {
         if (a.one("--from") != null) {
             noEnvironment = true;
         }
-        Path environment = a.one("--environment") == null ? null : Paths.get(a.one("--environment"));
+        Path environment = a.one("--game-folder") == null ? null : Paths.get(a.one("--game-folder"));
         if (!noEnvironment && environment == null) {
-            throw new UsageException("--environment is required unless --no-environment is set");
+            throw new UsageException("--game-folder is required unless --no-game-folder is set");
         }
         if (environment != null) {
             if (!Files.exists(environment)) {
-                throw new IOException("environment path does not exist: " + environment);
+                throw new IOException("game folder path does not exist: " + environment);
             }
             environment = environment.toRealPath();
             if (environment.equals(world)) {
-                throw new IOException("environment path must be separate from the world path");
+                throw new IOException("game folder path must be separate from the world path");
             }
         }
         SnapshotCreator.Options base = new SnapshotCreator.Options();
@@ -706,20 +716,20 @@ public final class Main {
         TerminalProgress meter = TerminalProgress.start(err, quiet, "Backing up");
         try (BackupStore store = BackupStore.open(storeReal)) {
             if (environment != null) {
-                environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environment.getFileName().toString();
-                environmentStorePath = a.one("--environment-store") != null
-                        ? Paths.get(a.one("--environment-store")).toAbsolutePath().normalize()
-                        : storeReal.getParent().resolve("_environments").resolve(sanitizeStoreName(environmentName));
+                environmentName = a.one("--game-folder-name") != null ? a.one("--game-folder-name") : environment.getFileName().toString();
+                environmentStorePath = a.one("--game-folder-store") != null
+                        ? Paths.get(a.one("--game-folder-store")).toAbsolutePath().normalize()
+                        : PrivateData.gameFolders(storeReal.getParent()).resolve(sanitizeStoreName(environmentName));
                 if (environmentStorePath.equals(storeReal)) {
-                    throw new IOException("environment store must be separate from the world store");
+                    throw new IOException("game folder store must be separate from the world store");
                 }
                 environmentStore = BackupStore.open(environmentStorePath);
                 List<Path> excludes = new ArrayList<>();
                 excludes.add(world);
                 excludes.add(storeReal);
                 ScanPolicy envPolicy = ScanPolicy.build(environment, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS,
-                        environmentStorePath, a.all("--environment-exclude"), a.all("--environment-include"),
-                        a.all("--environment-private"), a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
+                        environmentStorePath, a.all("--game-folder-exclude"), a.all("--game-folder-include"),
+                        a.all("--game-folder-private"), a.one("--game-folder-policy-file") == null ? null : Paths.get(a.one("--game-folder-policy-file")), excludes);
                 SnapshotCreator.Options env = copy(base);
                 env.snapshotKind = "environment";
                 env.name = name;
@@ -743,9 +753,9 @@ public final class Main {
                 }
                 SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                 environmentVersion = envCreator.create(environment);
-                log("Environment snapshot version " + environmentVersion + " (" + environmentStorePath + ")");
+                log("Game folder snapshot version " + environmentVersion + " (" + environmentStorePath + ")");
                 for (String warning : envCreator.warnings) {
-                    err.println("Warning: environment: " + warning);
+                    err.println("Warning: game folder: " + warning);
                 }
             }
             ScanPolicy worldPolicy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, storeReal,
@@ -821,8 +831,8 @@ public final class Main {
 
     /**
      * Brings the mirrors of a backup's stores up to date (MirrorSync): in each folder of dirs,
-     * the world store's at DIR/<its folder name> and the environment store's (if any) at
-     * DIR/_environments/<its folder name>, as in the backup folder (store null: an environment
+     * the world store's at DIR/<its folder name> and the game folder store's (if any) at
+     * DIR/_gamefolders/<its folder name>, as in the backup folder (store null: a game folder
      * backup alone). Secondary to the backup: a mirror that cannot be synced is reported, not
      * thrown, and the next backup syncs it again.
      * Returns one {path, ok, message} per mirror, each also logged.
@@ -855,7 +865,7 @@ public final class Main {
     /** Where a store's mirror is in a mirror folder. */
     static Path mirrorOf(String folder, Path store, boolean environment) {
         Path mirrors = Paths.get(folder).toAbsolutePath().normalize();
-        return (environment ? mirrors.resolve("_environments") : mirrors).resolve(store.getFileName().toString());
+        return (environment ? PrivateData.gameFolders(mirrors) : mirrors).resolve(store.getFileName().toString());
     }
 
     private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads, String done,
@@ -1393,9 +1403,9 @@ public final class Main {
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search(store, query, pattern, a.flag("--ignore-case"),
                     a.flag("--json"));
-            Path privatePath = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(storePath);
+            Path privatePath = PrivateData.store(storePath);
             if (Files.isDirectory(privatePath)) {
-                try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
+                try (BackupStore priv = PrivateData.openReadOnly(store)) {
                     io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result p = search(priv, query, pattern, a.flag("--ignore-case"), a.flag("--json"));
                     for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : p.matches) {
                         match.privateSection = true;
@@ -1762,7 +1772,7 @@ public final class Main {
                     meter.finish();
                 }
             }
-            Log.info((dryRun ? "Would replace " : "Replaced ") + a.positional().get(0) + " by " + r.replacement);
+            Log.info((dryRun ? "Would replace" : "Replaced") + " what was asked by " + (random ? r.replacement : "the text given"));
             if (a.flag("--json")) {
                 out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
             } else {

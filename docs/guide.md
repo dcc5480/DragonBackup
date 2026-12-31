@@ -20,10 +20,10 @@ checking and editing backups, importing backups made with other tools.
 ## Words used here
 
 - **World backup:** a copy of one world (every dimension, player data, mods' data in the
-  world). **Environment backup:** a copy of the game folder (mods, configs, resource packs),
+  world). **Game folder backup:** a copy of the game folder (mods, configs, resource packs),
   without its worlds. `/dragonbackup start` makes one of each, unless the setting
-  `backupEnvironment` is `false`.
-- **Snapshot:** one backup, with a number. World and environment snapshots are numbered
+  `backupGameFolder` is `false`.
+- **Snapshot:** one backup, with a number. World and game folder snapshots are numbered
   separately; `/dragonbackup list` shows the numbers.
 - **Store:** the folder that holds every backup of one world (or one game folder), in
   `dragon_backups/` by default ([where backups are kept](storage.md)).
@@ -43,21 +43,21 @@ command.
 | `status` | 0 | What is running (how far along, and the time left), the last backup, the schedule, your level |
 | `problems [page]` | 0 | The errors and warnings of recent backups and restores ([errors and warnings](#errors-and-warnings)) |
 | `progress [on\|off]` | 0 | Whether you see a progress bar above the hotbar ([progress](#progress)) |
-| `list [environment] [page]` | 0 | Backups, newest first ([listing backups](#listing-backups)) |
-| `info [environment] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
+| `list [gamefolder] [page]` | 0 | Backups, newest first ([listing backups](#listing-backups)) |
+| `info [gamefolder] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
 | `schedule` | 0 | The schedule and when the next backup runs |
 | `quiet` | 0 | Whether scheduled backups announce themselves |
 | `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([part of a world](#backing-up-part-of-a-world)) |
 | `start chunks mark`, `mark` | 1 | The same, with corners marked where you stand ([marking corners](#marking-corners)) |
 | `cancel` | as what it stops | Stop the running backup or restore, or drop what waits for confirmation ([cancelling](#cancelling)) |
-| `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([backing up](#backing-up)) |
-| `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
+| `start [gamefolder\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([backing up](#backing-up)) |
+| `note [gamefolder] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
 | `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([scheduled backups](#scheduled-backups)) |
 | `quiet on\|off` | 3 | Scheduled backups without messages, except problems |
 | `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]]`, `restore chunks <n> mark` | 3 | Restore part of the world ([part of a world](#restoring-part-of-a-world)) |
 | `restore help [page]` | 0 | Explain restores |
 | `restore confirm`, `restore cancel` | as the restore | Confirm or cancel the restore just asked for ([restoring](#restoring)) |
-| `restore <n> [<environment n>]`, `restore environment <n>` | 4 | Restore a whole world, and the game folder ([restoring](#restoring)) |
+| `restore <n> [<game folder n>]`, `restore gamefolder <n>` | 4 | Restore a whole world, and the game folder ([restoring](#restoring)) |
 | `prune orphaned <tempcopies\|all>` | 4 | Delete what interrupted backups left behind ([deleting backups](storage.md#deleting-backups)) |
 | `op <player> [level\|default]`, `deop <player> [level\|default]`, `op list` | 1+ | Give or take levels ([giving and taking levels](#giving-and-taking-levels)) |
 
@@ -139,14 +139,14 @@ number and how much it added:
 ```text
 [DragonBackup] ✓ Backup #42 complete (14 seconds).
 World source: 8.50 GiB. Added: 441.6 KiB. Store total: 6.91 GiB.
-Environment #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
+Game folder #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
 ```
 
 "Store total" is the space all of that world's (or game folder's) backups take now;
 `/dragonbackup info` shows it as it was after each backup. Mod jars are compressed further in
 the background after a backup, which lowers it a little more.
 
-To back up the game folder only when you ask for it, set `backupEnvironment` to `false` in the
+To back up the game folder only when you ask for it, set `backupGameFolder` to `false` in the
 [settings](settings.md). `/dragonbackup start` and scheduled backups then back up only the
 world.
 
@@ -157,7 +157,7 @@ before it counts as done, so a backup that reports success restores exactly.
 | Command | What it does |
 |---|---|
 | `/dragonbackup start` | Backs up this world and the game folder |
-| `/dragonbackup start environment` | Backs up only the game folder |
+| `/dragonbackup start gamefolder` | Backs up only the game folder |
 | `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
 | `/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension]` | Backs up only the chunks between two corners (below) |
 | `/dragonbackup start force` | Backs up even with less space free than backups keep ([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)) |
@@ -297,7 +297,7 @@ cannot start during a restore.
 
 ```text
 /dragonbackup list [page]
-/dragonbackup list environment [page]
+/dragonbackup list gamefolder [page]
 ```
 
 Each line shows a snapshot's number, when it was made and what kind of backup it is, such as
@@ -308,7 +308,7 @@ each snapshot added.
 
 ```text
 /dragonbackup info 42                    everything about world snapshot 42 ("latest" works too)
-/dragonbackup info environment 17
+/dragonbackup info gamefolder 17
 /dragonbackup note 42 before the raid    set the note of world snapshot 42
 /dragonbackup note 42                    remove it
 ```
@@ -323,9 +323,9 @@ schedule made each backup.
 
 ```text
 /dragonbackup restore 42                 restore world snapshot 42
-/dragonbackup restore 42 17              world snapshot 42 and environment snapshot 17
-                                         (or: restore 42 environment 17)
-/dragonbackup restore environment 17     only the game folder
+/dragonbackup restore 42 17              world snapshot 42 and game folder snapshot 17
+                                         (or: restore 42 gamefolder 17)
+/dragonbackup restore gamefolder 17     only the game folder
 /dragonbackup restore confirm            run the restore you asked for (within 10 minutes)
 ```
 
@@ -335,12 +335,11 @@ forgotten if not confirmed within 10 minutes, or when the world closes or the se
 restarts, so it is never confirmed by accident later. `/dragonbackup restore help` sums up
 restores in game.
 
-Every restore first backs up the world as it is now (a **pre-restore backup**), so a restore
+Every restore first backs up what it replaces as it is now (a **pre-restore backup**), so a restore
 can be undone by restoring that one. Words after the snapshot numbers are a note for it.
-A restore of the world then writes only the files and chunks that differ from the snapshot. It
+A restore then writes only the files and chunks that differ from the snapshot. It
 takes longer the more has changed since, not the larger the world is. Files that are already
-right are still checked, so a damaged one is replaced. A restore of the game folder writes
-everything. Then:
+right are still checked, so a damaged one is replaced. Then:
 
 - **Singleplayer:** a screen covers the world from the moment you confirm, since nothing done
   in the world until the restore is done would be kept. It shows what the restore is doing,
@@ -352,12 +351,12 @@ everything. Then:
   what they did would not be kept. Players with a level stay to follow it, and are told that
   nothing done meanwhile is kept. Once the restore is ready, the server stops and the
   restored world is put in place as it shuts down. Start it again as usual.
-- **Environment restores** replace mods and configs the game has loaded, so the game or
+- **Game folder restores** replace mods and configs the game has loaded, so the game or
   server closes completely and the files are swapped after it exits (on Bukkit, world
   restores too). Start it again afterwards; a server started again at once, by a script,
   waits for the swap to finish. Before such a restore, every other world in `saves/` is
-  backed up too (setting `backupAllWorldsBeforeEnvironmentRestore`), in case the older mods
-  change them. An environment restore leaves every world as it is; restore a world together
+  backed up too (setting `backupAllWorldsBeforeGameFolderRestore`), in case the older mods
+  change them. A game folder restore leaves every world as it is; restore a world together
   with the game folder (`restore 42 17`) to bring back both.
 
 ### What a restore replaces

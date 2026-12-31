@@ -354,7 +354,7 @@ def main():
             # Every file read, as an import does: on Windows a mod's file written through a
             # memory map keeps its time, and the copies can be months apart,
             # and each must restore exactly (a backup finds such a change in the file's turn).
-            backup_seconds = cli('backup', str(world), '--no-environment', '--read-all')
+            backup_seconds = cli('backup', str(world), '--no-game-folder', '--read-all')
             stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
             added = added_bytes(stats)
             validate_seconds = cli('validate', str(index), str(world))

@@ -34,7 +34,7 @@ import java.util.TreeSet;
  * manifest names (an interrupted run's, or a failed backup's). Snapshot numbers are not used again: deleting the latest snapshot
  * leaves the next backup a number above it, recorded before any manifest goes.
  *
- * <p>An environment snapshot that a remaining world snapshot links to is not deleted unless
+ * <p>A game folder snapshot that a remaining world snapshot links to is not deleted unless
  * forced: that world snapshot would restore without its game folder.
  *
  * <p>The private store's snapshots that no remaining snapshot names (the deleted ones'
@@ -253,7 +253,7 @@ public final class SnapshotDeleter {
     }
 
     /**
-     * Refuses (unless forced) to delete an environment snapshot that a remaining world
+     * Refuses (unless forced) to delete a game folder snapshot that a remaining world
      * snapshot links to.
      */
     private void checkLinks(int version, Map<String, Object> main) throws IOException {
@@ -278,7 +278,7 @@ public final class SnapshotDeleter {
             Object linked = ((Map<?, ?>) Manifests.loadMain(world, wv).getOrDefault("metadata", new LinkedHashMap<>()))
                     .get("linked_environment_snapshot_version");
             if (linked instanceof Number && ((Number) linked).intValue() == version) {
-                throw new IOException("Environment snapshot " + version + " belongs to world snapshot " + wv + " in " + worldRoot
+                throw new IOException("Game folder snapshot " + version + " belongs to world snapshot " + wv + " in " + worldRoot
                         + ", which would then restore without its game folder; delete that one too, or add --force");
             }
         }

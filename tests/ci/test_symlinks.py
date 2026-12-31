@@ -52,7 +52,7 @@ def _private_snapshot(store):
 
 def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, linked_world):
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert '4 symbolic link(s) kept as links' in proc.stdout + proc.stderr
     # In the private data only: the targets name folders on this machine.
@@ -95,7 +95,7 @@ def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, 
 ])
 def test_a_crafted_store_makes_no_link_that_leads_outside(tmp_path, linked_world, links):
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder').returncode == 0
     private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
     data = json.loads(private.read_text())
     data['symlinks'] = links
@@ -114,7 +114,7 @@ def test_a_crafted_store_makes_no_link_that_leads_outside(tmp_path, linked_world
 def test_a_store_copied_without_private_restores_without_its_links(tmp_path, linked_world):
     import shutil
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder').returncode == 0
     shutil.rmtree(store / 'private')
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
@@ -132,7 +132,7 @@ def test_a_folder_that_cannot_be_read_is_named(tmp_path):
     (locked / 'secret.dat').write_bytes(b'1')
     locked.chmod(0)
     try:
-        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-game-folder')
     finally:
         locked.chmod(0o755)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -149,7 +149,7 @@ def test_a_file_that_cannot_be_read_is_named(tmp_path):
     locked.write_bytes(b'1')
     locked.chmod(0)
     try:
-        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-game-folder')
     finally:
         locked.chmod(0o644)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -161,7 +161,7 @@ def test_a_file_that_cannot_be_read_is_named(tmp_path):
 
 def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder').returncode == 0
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'on')
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -193,7 +193,7 @@ def test_a_windows_junction_is_kept_as_a_link_and_never_followed(tmp_path):
     # mklink /J needs no special rights, unlike symbolic links.
     subprocess.run(['cmd', '/c', 'mklink', '/J', str(world / 'linked'), str(outside)], check=True, capture_output=True)
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert '1 symbolic link(s) kept as links' in proc.stdout + proc.stderr
     assert 'big.dat' not in json.dumps(json.loads(sorted((store / 'snapshots').glob('*.json'))[-1].read_text()))
@@ -209,7 +209,7 @@ def test_a_windows_junction_is_kept_as_a_link_and_never_followed(tmp_path):
 
 def test_an_unknown_outside_links_mode_is_a_usage_error(tmp_path, linked_world):
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder').returncode == 0
     proc = cli('--store', str(store), 'restore', '0', str(tmp_path / 'out'), '--outside-links', 'yes')
     assert proc.returncode != 0 and 'not off, ignore or on' in proc.stderr
 
@@ -239,7 +239,7 @@ def test_a_worlds_own_rules_never_go_through_links(tmp_path, linked_world):
     (linked_world / 'dragonbackup' / 'rules').mkdir(parents=True)
     (linked_world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>up-link\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not any(f.startswith('up-link/') for f in payload(store, 0)['other_files'])
     assert 'up-link' in _private_snapshot(store)['symlinks']
@@ -253,7 +253,7 @@ def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_pa
     shared = tmp_path / 'world-backup.txt'
     shared.write_text('>up-link\n>absolute-link.dat\n>loop\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment', '--policy-file', str(shared))
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-game-folder', '--policy-file', str(shared))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = set(payload(store, 0)['other_files'])
     assert {'up-link/big.dat', 'absolute-link.dat'} <= files, proc.stdout + proc.stderr
@@ -307,7 +307,7 @@ def test_a_world_of_linked_files_is_backed_up_through_a_rule(tmp_path):
     rules = tmp_path / 'world-backup.txt'
     rules.write_text('>*\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--policy-file', str(rules))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
@@ -324,7 +324,7 @@ def test_a_restore_into_hard_linked_files_leaves_the_original_alone(tmp_path):
     world = tmp_path / 'copy' / 'world'
     _copy_with(os.link, original, world)
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     write_world(tmp_path / 'later', VERSION, 'b')
     region = world / 'region' / 'r.0.0.mca'
     region.write_bytes((tmp_path / 'later' / 'region' / 'r.0.0.mca').read_bytes())  # in place, as the game writes
@@ -335,7 +335,7 @@ def test_a_restore_into_hard_linked_files_leaves_the_original_alone(tmp_path):
     assert _tree(original) == before
 
 
-@pytest.mark.parametrize('command', ['mod-backup', 'mod-backup-environment'])
+@pytest.mark.parametrize('command', ['mod-backup', 'mod-backup-game-folder'])
 def test_a_game_folder_that_is_a_link_is_backed_up(tmp_path, command):
     """An instance whose whole game folder is a link to another's: the folder asked for is backed
     up, not the link."""
@@ -349,8 +349,8 @@ def test_a_game_folder_that_is_a_link_is_backed_up(tmp_path, command):
     linked = tmp_path / 'copy' / '.minecraft'
     linked.parent.mkdir()
     os.symlink(game, linked, target_is_directory=True)
-    environment = linked / 'dragon_backups' / '_environments' / 'g'
-    args = ['--environment-path', str(linked), '--environment-name', 'g']
+    environment = linked / 'dragon_backups' / '_gamefolders' / 'g'
+    args = ['--game-folder-path', str(linked), '--game-folder-name', 'g']
     if command == 'mod-backup':
         args += ['--world-path', str(linked / 'saves' / 'w'), '--store-path', str(linked / 'dragon_backups' / 'w')]
     else:

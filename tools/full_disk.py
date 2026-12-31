@@ -163,7 +163,7 @@ def main():
         try:
             store, world = volume / 'store', work / 'world'
             sensitive.copy_tree(args.small.resolve(), world)
-            first = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+            first = cli('--store', store, '-q', 'backup', world, '--no-game-folder', '--keep-free', '0')
             if first.returncode != 0:
                 sys.exit(f'the first backup failed: {first.stdout}{first.stderr}')
             good = {0: work / 'source-0'}
@@ -175,7 +175,7 @@ def main():
                 before = snapshots(store)
                 free_before = free_bytes(volume)
                 started = time.monotonic()
-                proc = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+                proc = cli('--store', store, '-q', 'backup', world, '--no-game-folder', '--keep-free', '0')
                 row = {'free_mb': free_mb, 'free_at_start': free_before, 'free_at_end': free_bytes(volume),
                        'backup_exit': proc.returncode,
                        'seconds': round(time.monotonic() - started, 1),
@@ -201,13 +201,13 @@ def main():
             world.rename(large)
             sensitive.copy_tree(good[0], world)
             for seeded_store in (guard, measure):
-                seeded = cli('--store', seeded_store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+                seeded = cli('--store', seeded_store, '-q', 'backup', world, '--no-game-folder', '--keep-free', '0')
                 if seeded.returncode != 0:
                     sys.exit(f'seeding {seeded_store.name} failed: {seeded.stdout}{seeded.stderr}')
             shutil.rmtree(world)
             large.rename(world)
             seeded_size = dir_size(measure)
-            measured = cli('--store', measure, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+            measured = cli('--store', measure, '-q', 'backup', world, '--no-game-folder', '--keep-free', '0')
             if measured.returncode != 0:
                 sys.exit(f'measuring the large backup failed: {measured.stdout}{measured.stderr}')
             large_adds_mb = (dir_size(measure) - seeded_size) / 1e6
@@ -222,7 +222,7 @@ def main():
                 fill_to(volume, int(fill_mb * 1e6))
                 before = snapshots(guard)
                 free_before = free_bytes(volume)
-                proc = cli('--store', guard, '-q', 'backup', world, '--no-environment',
+                proc = cli('--store', guard, '-q', 'backup', world, '--no-game-folder',
                            *(['--keep-free', f'{keep_mb}MB'] if keep_mb else []))
                 settle(volume)
                 left = free_bytes(volume)
@@ -235,7 +235,7 @@ def main():
                                 and snapshots(guard) == before and left >= min((keep_mb or 0) * 1e6, free_before) - 40e6,
                                 'verify_deep_ok': cli('--store', guard, '-q', 'verify', 'all', '--deep').returncode == 0})
                 print(json.dumps(guarded[-1]), flush=True)
-            final = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+            final = cli('--store', store, '-q', 'backup', world, '--no-game-folder', '--keep-free', '0')
             newest = snapshots(store)[-1]
             final_row = {'free_mb': None, 'backup_exit': final.returncode,
                          'verify_deep_ok': cli('--store', store, '-q', 'verify', 'all', '--deep').returncode == 0,

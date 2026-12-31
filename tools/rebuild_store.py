@@ -80,7 +80,7 @@ def main():
                     shutil.rmtree(d)
             restore_old = cli('--store', source, '-q', 'restore', n, original, command=old)
             before = size(store)
-            backup = cli('--store', store, '-q', 'backup', original, '--no-environment')
+            backup = cli('--store', store, '-q', 'backup', original, '--no-game-folder')
             restore_new = cli('--store', store, '-q', 'restore', i, again)
             stored = stored_paths(store, i)
             left_out = {p.relative_to(original).as_posix() for p in sensitive.files(original)

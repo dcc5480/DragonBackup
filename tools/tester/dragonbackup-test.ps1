@@ -265,8 +265,8 @@ if ($free -and $free -lt $need) {
 
 $store = Join-Path $stores 'world'
 $common = @('-jar', $Jar, '--threads', [string]$threads, '--store', $store)
-$backup = $common + @('backup', $worldDir.FullName, '--environment', $script:Game, '--environment-name', 'game',
-                      '--environment-exclude', '/dragonbackup-test/')
+$backup = $common + @('backup', $worldDir.FullName, '--game-folder', $script:Game, '--game-folder-name', 'game',
+                      '--game-folder-exclude', '/dragonbackup-test/')
 
 $script:StepNumber = 0
 function Step([string]$label, [string]$name, [string[]]$arguments) {
@@ -289,7 +289,7 @@ if ($first.Code -eq 0) {
     }
     Step 'List' 'list' ($common + @('list')) | Out-Null
     Step 'World store sizes' 'stats' ($common + @('stats')) | Out-Null
-    Step 'Game folder store sizes' 'stats-env' (@('-jar', $Jar, '--store', (Join-Path $stores '_environments/game'), 'stats')) | Out-Null
+    Step 'Game folder store sizes' 'stats-env' (@('-jar', $Jar, '--store', (Join-Path $stores '_gamefolders/game'), 'stats')) | Out-Null
     $s = FolderSize $stores
     Note ''
     Note ("Test stores on disk: {0} in {1:N0} files" -f (Size $s[1]), $s[0])

@@ -49,7 +49,7 @@ def test_an_older_store_is_read_and_upgraded_without_loss(tmp_path, fixture):
     world = tmp_path / 'world'
     world.mkdir()
     (world / 'level.dat').write_bytes(b'a new world version')
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _format(store) > before, 'the backup upgraded the store'
 
@@ -64,13 +64,13 @@ def test_a_store_created_before_format_9_is_refused_unchanged(tmp_path):
     world.mkdir()
     (world / 'level.dat').write_bytes(b'level')
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     with sqlite3.connect(store / 'store.db') as db:
         db.execute("UPDATE store_meta SET value = '8' WHERE key = 'created_format_version'")
         db.execute("UPDATE store_meta SET value = '8' WHERE key = 'format_version'")
     db.close()
     before = {p: p.read_bytes() for p in store.rglob('*') if p.is_file() and not p.name.startswith('store.db-') and 'logs' not in p.parts}
-    for args in (['list'], ['verify', 'all'], ['restore', '0', str(tmp_path / 'out')], ['backup', str(world), '--no-environment']):
+    for args in (['list'], ['verify', 'all'], ['restore', '0', str(tmp_path / 'out')], ['backup', str(world), '--no-game-folder']):
         proc = cli('--store', str(store), *args)
         assert proc.returncode != 0, args
         assert 'early pre-release' in proc.stdout + proc.stderr and 'store format 8' in proc.stdout + proc.stderr, (args, proc.stderr)
@@ -89,13 +89,13 @@ def test_a_private_section_a_killed_command_only_began_is_read_as_empty(tmp_path
     world.mkdir()
     (world / 'level.dat').write_bytes(b'level')
     store = tmp_path / 'store'
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     private = store / 'private' / 'store'
     private.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(private / 'store.db') as db:
         if made == 'store_meta':
             db.execute('CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     db.close()
-    for args in (['verify', 'all', '--deep'], ['list'], ['backup', str(world), '--no-environment']):
+    for args in (['verify', 'all', '--deep'], ['list'], ['backup', str(world), '--no-game-folder']):
         proc = cli('--store', str(store), *args)
         assert proc.returncode == 0, (args, proc.stdout + proc.stderr)

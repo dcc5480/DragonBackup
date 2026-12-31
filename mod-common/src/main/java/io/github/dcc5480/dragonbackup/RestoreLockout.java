@@ -4,7 +4,7 @@ import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 
 /**
- * While a world or environment restore runs on a server, nothing players do would be kept:
+ * While a world or game folder restore runs on a server, nothing players do would be kept:
  * players without a Dragon Backup level are disconnected, and so is anyone without one who
  * joins until the restore is done (checked every second, so no loader needs a join hook).
  * Players with a level stay, to follow the restore and cancel it. A singleplayer host always

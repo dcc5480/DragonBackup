@@ -29,7 +29,7 @@ import java.util.zip.ZipFile;
 
 /**
  * What ordering an import needs from a source, read without extracting it: the world's
- * LastPlayed (null for an environment), and for breaking ties the newest chunk save time
+ * LastPlayed (null for a game folder), and for breaking ties the newest chunk save time
  * in its region files' timestamp tables and its newest file time (milliseconds; 0 when
  * unknown). Reads folders, .zip files, .tar and .tar.gz files, and .zip URLs from servers
  * that send byte ranges (only the zip's directory and level.dat are fetched).
@@ -45,7 +45,7 @@ final class SourceTimes {
         this.newestFile = newestFile;
     }
 
-    /** The time a source sorts by: LastPlayed for a world, the newest file time for an environment. */
+    /** The time a source sorts by: LastPlayed for a world, the newest file time for a game folder. */
     long sortTime() {
         return lastPlayed != null ? lastPlayed : newestFile;
     }
@@ -78,7 +78,7 @@ final class SourceTimes {
     static final java.util.concurrent.atomic.AtomicLong cutOffPasses = new java.util.concurrent.atomic.AtomicLong();
 
     /**
-     * Reads source. world: whether it holds a world (else an environment); worldPath: the
+     * Reads source. world: whether it holds a world (else a game folder); worldPath: the
      * world folder inside it, if given; content: also read chunk save times (for ties).
      */
     static SourceTimes read(String source, boolean world, String worldPath, boolean content) throws IOException {

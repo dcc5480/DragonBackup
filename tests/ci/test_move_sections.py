@@ -95,7 +95,7 @@ def test_a_path_whose_history_alternates_between_the_parts(tmp_path):
     copies = []
     for step in range(5):
         write_world(world, step)
-        args = ['--store', str(store), 'backup', str(world), '--no-environment']
+        args = ['--store', str(store), 'backup', str(world), '--no-game-folder']
         if step % 2 == 0:
             args += ['--policy-file', str(public)]
         assert cli(*args).returncode == 0
@@ -129,7 +129,7 @@ def test_a_snapshot_sharing_a_private_section_gets_its_own(tmp_path):
     (world / 'logs').mkdir()
     (world / 'logs' / 'latest.log').write_text('private\n')
     (world / 'notes.txt').write_text('first\n')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world / 'region')
     write_chunks(world, VERSION, 'b')
     proc = cli('--store', str(store), 'backup', str(world), '--from', '0,0', '--to', '1,1')
@@ -174,7 +174,7 @@ def test_two_moves_within_a_second(tmp_path):
     (world / 'logs').mkdir()
     (world / 'logs' / 'latest.log').write_text('private\n')
     (world / 'notes.txt').write_text('first\n')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
     shutil.rmtree(world / 'region')
     write_chunks(world, VERSION, 'b')
     assert cli('--store', str(store), 'backup', str(world), '--from', '0,0', '--to', '1,1').returncode == 0
@@ -269,7 +269,7 @@ def test_an_interrupted_move_is_finished_by_moving_again(tmp_path):
     copies = []
     for step in range(3):
         write_nether(world, step)
-        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        assert cli('--store', str(store), 'backup', str(world), '--no-game-folder').returncode == 0
         copies.append(tmp_path / f'step-{step}')
         shutil.copytree(world, copies[-1])
     done = tmp_path / 'done'
@@ -323,9 +323,9 @@ def test_rule_file_marks_are_refused_in_command_patterns(tmp_path):
     for args in (['move-private', '--path', '?logs/'], ['move-main', '--path', '!?logs/'],
                  ['remove', '--path', '>logs/'], ['apply-private-rules', '--private', '?logs/'],
                  ['apply-private-rules', '--private', '!logs/'],
-                 ['backup', str(world), '--no-environment', '--exclude', '?logs/'],
-                 ['backup', str(world), '--no-environment', '--include', '>link'],
-                 ['backup', str(world), '--environment', str(tmp_path), '--environment-private', '?x']):
+                 ['backup', str(world), '--no-game-folder', '--exclude', '?logs/'],
+                 ['backup', str(world), '--no-game-folder', '--include', '>link'],
+                 ['backup', str(world), '--game-folder', str(tmp_path), '--game-folder-private', '?x']):
         proc = cli('--store', str(store), *args)
         assert proc.returncode == 2 and 'rule file' in proc.stderr, (args, proc.stderr)
     if os.name == 'nt':
@@ -335,7 +335,7 @@ def test_rule_file_marks_are_refused_in_command_patterns(tmp_path):
     before = store_state(store)
     assert move(store, 'remove', '--path', '\\?odd', '--dry-run')['removed'] == {}
     assert store_state(store) == before
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment', '--exclude', '\\?odd').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-game-folder', '--exclude', '\\?odd').returncode == 0
     latest = max(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json'))
     files = payload(store, latest)['other_files']
     assert '?odd' not in files and 'xodd' in files, sorted(files)
@@ -375,7 +375,7 @@ def test_apply_private_rules(tmp_path):
     copies = []
     for step in range(3):
         write_world(world, step)
-        args = ['--store', str(store), 'backup', str(world), '--no-environment'] + (['--policy-file', str(public)] if step < 2 else [])
+        args = ['--store', str(store), 'backup', str(world), '--no-game-folder'] + (['--policy-file', str(public)] if step < 2 else [])
         assert cli(*args).returncode == 0
         copies.append(tmp_path / f'step-{step}')
         shutil.copytree(world, copies[-1])
