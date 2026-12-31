@@ -82,7 +82,7 @@ Each loader adds an entry class and a few hooks:
 | NeoForge | `DragonBackupNeoForge` | `NeoForgeCommands` | `NeoForgeClient`, `NeoForgeClientTicks` | `NeoForgeServerPlatform`, `NeoForgeTicks` |
 | Forge 1.14.4-26.x | `DragonBackupForge` | `ForgeCommands` | `ForgeClient` | `ForgeServerPlatform`, `ForgeServerEvents`, `ForgeTicks` |
 | Forge 1.5.2-1.12.2 | `DragonBackupMod` | `BackupCommand` | `ForgeClientHooks`, `RestoreScreen`, `RestoreLoadingScreen` (1.7.10-1.12.2) | `ForgeServerPlatform`, `ForgeTicks`, `VersionCalls` and `ClientCalls` (1.8.9-1.12.2) |
-| Bukkit | `DragonBackupPlugin` | (the plugin's command) | | `BukkitServerPlatform`, `VanillaStorage`, `UnforcedRegionFiles`, `WatchdogKeepAlive` |
+| Bukkit | `DragonBackupPlugin` | (the plugin's command) | | `BukkitServerPlatform`, `VanillaStorage`, `PaperUnloads`, `UnforcedRegionFiles`, `WatchdogKeepAlive` |
 
 Fabric's and the Mojang-name builds' version-specific calls are in classes named
 `*Compat` (`ChatCompat`, `SaveCompat`, `SingleplayerCompat`, `VersionCompat`, ...), one
@@ -292,13 +292,20 @@ the disk flush").
 | Spigot 1.16-1.17 | `save-all flush`; open region files' channels wrapped to skip `force()` and write without `DSYNC` (`UnforcedRegionFiles`) | the writes, not the disk | left out (files first opened by the save excepted) |
 | Spigot 1.18+ | chunks being worked on waited for and unloading ones saved (`VanillaStorage.settle`), save cooldowns cleared, `save-all`, each `IOWorker`'s `synchronize(false)` waited for off the thread (`VanillaStorage`) | queued chunks only | not asked |
 | Paper 1.16.5-1.19.3 | `save-all flush` | the writes | no, unless Paper's `flush-regions-on-save` |
-| Paper 1.19.4+, Purpur | `save-all`, Paper's storage thread waited for off the thread (`paperStorageWait`) | queued chunks only | not asked |
+| Paper 1.19.4+, Purpur | `save-all`; off the thread, the chunks being unloaded (`PaperUnloads`), then Paper's storage thread (`paperStorageWait`) waited for | queued chunks only | not asked |
 
 Without `flush`, the game's save skips two kinds of changed chunks: those it is still working on
 (in recent versions, every chunk near one being generated, as when a player explores) and those it is
 unloading. A full save waits for both, running the game's own tasks meanwhile. On Spigot 1.18+
 `VanillaStorage.settle` does the same before `save-all`, with everything found by type; if a part
 is not found, or the wait takes more than 60 s, the save is `save-all flush`.
+
+Paper 1.19.4 and later write a chunk they are unloading themselves, outside any save, and wait for
+it in none: other threads turn it into data first, and only then is it queued for the storage
+thread. On a busy server that took longer than the save and the copy, and a chunk a player had
+just left was missing from the backup (the next one had it). `PaperUnloads` notes, right after the
+save, the chunks whose holder (`NewChunkHolder`) still names such work, and the backup waits on its
+own thread until each is queued, 30 s at most.
 
 Dedicated servers open region files for synchronous writes (`sync-chunk-writes`, on by
 default), so where the server thread waits for the writes, each write already waits for

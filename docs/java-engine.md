@@ -183,8 +183,9 @@ made.
   flushed.
 - Manifests, payloads and private data are written to a temporary file, flushed, renamed
   over the old one, and the folder flushed (`FileOps.replaceDurably`). A new store's
-  folders are flushed as it is created. Deleting snapshots flushes their manifests'
-  removal before their data goes.
+  folders are flushed as it is created. Deleting snapshots flushes the record that the store
+  no longer holds them before their manifests go, and their manifests' removal before their
+  data goes.
 - On macOS a flush goes through the drive's cache: SQLite's `fullfsync` and
   `checkpoint_fullfsync`, and `FileChannel.force` (with Java 8 a plain fsync, which the
   database flush after it carries to the disk for good, as F_FULLFSYNC empties the
@@ -962,7 +963,10 @@ A store records the snapshots it holds (`store_meta` `snapshots`, as ranges such
 `0-5,7`, `BackupStore.heldSnapshots`): a backup adds its snapshot once its manifest is
 written (with every manifest there is, so one a run cut short wrote is held too), and a
 delete takes its snapshots out, after its record (`UnfinishedEdit`) and before their
-manifests go; a store from an earlier version starts with the manifests it has. A held
+manifests go, flushed to the disk for good in between. Snapshots that a recorded delete was
+deleting never count as missing (`EditGuard.beingDeleted`), so the next backup or edit
+finishes that delete even in a store from a test build, which did not flush them there and
+could come out of a power cut still holding them. A store from an earlier version starts with the manifests it has. A held
 snapshot without a manifest (`missingSnapshots`) was not deleted by Dragon Backup: deleted
 by hand, lost, or left behind in a copy. Its rows are still there, and only it may name
 some of them, so:

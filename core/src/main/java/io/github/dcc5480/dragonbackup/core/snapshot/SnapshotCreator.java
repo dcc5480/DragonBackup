@@ -546,7 +546,7 @@ public final class SnapshotCreator {
             // Private snapshots are missing (their manifests lost): only this one's files go, and
             // its rows stay, as a delete would erase theirs too; a delete takes them once they are back.
             priv.releaseSnapshots(java.util.Collections.singleton(version));
-            priv.flush();
+            priv.durable();  // before its manifest goes
             Files.deleteIfExists(io.github.dcc5480.dragonbackup.core.store.PrivateData.snapshotFile(priv.root, manifest));
             Files.delete(manifest);
             return;

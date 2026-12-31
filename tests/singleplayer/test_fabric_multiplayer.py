@@ -113,7 +113,9 @@ def test_a_restore_disconnects_players_without_a_level(tmp_path, mc_version):
 
             def kicked_twice(mark):
                 server.wait_for_log(rf'Disconnecting {client.username} for the restore', timeout=60, start=mark)
-                client.wait_log(r'disconnected with reason: This server is restoring a backup', timeout=60)
+                # The server sent the reason (its log says so); the game now and then shows only
+                # "Disconnected", when it notices the closed connection before it has read it.
+                client.wait_log(r'disconnected with reason: (This server is restoring a backup|Disconnected)', timeout=60)
                 client.quit()
                 again = server.line_count()
                 # Kicked as it joins, 1.21.11 sometimes shows only "Disconnected".

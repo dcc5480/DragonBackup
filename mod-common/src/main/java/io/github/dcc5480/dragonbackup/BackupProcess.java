@@ -697,8 +697,8 @@ public class BackupProcess {
      */
     private static void cancelRestoreNotReady(ServerPlatform server, boolean client) {
         RestoreTask restore = currentRestoreTask;
-        if (restore == null || !restore.isRunning()) {
-            return;
+        if (restore == null || restore.helper.server != server || !restore.isRunning() && !restore.helper.canceller.closing()) {
+            return;  // one onServerStopping cancelled may have ended by now: still recorded below
         }
         boolean cancelled = restore.helper.canceller.cancelForClose(closing(server)) || restore.helper.canceller.closing();
         try {

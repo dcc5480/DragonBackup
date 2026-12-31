@@ -7,6 +7,7 @@ Windows, and keep a record of the results.
     python3 tools/long_run.py soak server           # only these groups or steps
     python3 tools/long_run.py my-own-steps          # every step, and these opt-in ones too
     python3 tools/long_run.py --skip client         # all but these (no display: no game windows)
+    python3 tools/long_run.py --quick               # about a third of the time (see below)
     python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200
                                                     # only what failed there, or was stopped
                                                     # or never reached (the in-game test
@@ -14,6 +15,15 @@ Windows, and keep a record of the results.
 
 A rerun or a chosen set of steps starts with the build steps (the CLI jar, the generated
 series) unless --skip build leaves them out, so it tests the engine of the current checkout.
+
+--quick is for when there is no time for everything, on three machines at once (Linux, macOS and
+Windows). It leaves out what GitHub's CI runs on each push (ci, unit), what measures sizes and
+time estimates (thresholds, progress-check), the modpacks, and this machine's own steps
+(--steps-file) but those with "quick"; the soak runs for half an hour and the kill loops for a
+third of their rounds. Of the in-game tests, each machine takes a third of the versions, a
+different one by its system (--share N/M for another split), so the three together restore a world
+on every version (tools/harness/share.py). Steps named with it run too. A full run still finds
+more: do one when there is time.
 
 Steps run one at a time (never two test sessions at once) and the run goes on after a
 failure. A failed in-game test step (server, client) is rerun once at the end of the step
@@ -44,7 +54,7 @@ gitignored) if it exists. It defines STEPS, a list of dicts with "name", "group"
 "env", "platforms" (sys.platform values it runs on), "disk_gb" (GB it writes of its own at
 once, beyond the free space kept; skipped without them) and "optional" (run only when named:
 naming only such steps or their groups runs them after all the others, while naming any
-other step or group runs just what is named).
+other step or group runs just what is named) and "quick" (--quick runs it too).
 The groups "rebuild" and "ingest" have their places in the order for such steps.
 """
 from __future__ import annotations
@@ -64,7 +74,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
-from harness import lean  # noqa: E402
+from harness import lean, share  # noqa: E402
 import samples  # noqa: E402
 
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
@@ -72,6 +82,8 @@ LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
 GROUP_ORDER = ['build', 'ci', 'unit', 'os', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'kill', 'soak', 'server',
                'client', 'ingest']
 WINDOWS = os.name == 'nt'
+QUICK_LEAVES_OUT = {'ci', 'unit', 'upgrade-own-12111', 'thresholds-gen-12111', 'thresholds-gen-1710', 'generate-large', 'progress-check'}
+QUICK_SHARES = {'win32': '1/3', 'darwin': '2/3', 'linux': '3/3'}  # the last is the smallest
 GRADLE = REPO / 'core' / ('gradlew.bat' if WINDOWS else 'gradlew')  # a full path: Windows looks up commands elsewhere
 
 
@@ -89,6 +101,8 @@ def builtin_steps(args) -> list:
                         cmd=[py, 'tools/harness/generate_series.py', *samples.generate_command(role)])]
                   if samples.first(role)[0] == samples.generated(role) else []
             for role, group, gb in (('medium-1.21.11', 'build', 1), ('large', 'large', 5))}
+    rounds = {name: str(n // 3 if args.quick else n) for name, n in
+              (('engine', 150), ('power', 150), ('server', 30), ('singleplayer', 12))}
     soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak',
             '--lag-log', '{out}/soak-lag.log']  # beside summary.txt: soak/ is large
     return [
@@ -150,11 +164,11 @@ def builtin_steps(args) -> list:
                cmd=[py, 'tools/progress_check.py', world, *(['--game-folder', env] if env else []),
                     '--work', '{out}/progress-check']) for world, env in large],
         dict(name='kill-loop-engine', group='kill', inputs=[gen12111[0]],
-             cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', '150', '--work', '{out}/kill-loop-engine']),
+             cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', rounds['engine'], '--work', '{out}/kill-loop-engine']),
         dict(name='power-loss', group='kill', platforms=['darwin'], inputs=[gen12111[0]],
-             cmd=[py, 'tools/kill_loop.py', 'engine', '--power', '--rounds', '150', '--work', '{out}/power-loss']),
+             cmd=[py, 'tools/kill_loop.py', 'engine', '--power', '--rounds', rounds['power'], '--work', '{out}/power-loss']),
         dict(name='kill-loop-server', group='kill',
-             cmd=[py, 'tools/kill_loop.py', 'server', '--rounds', '30', '--work', '{out}/kill-loop-server']),
+             cmd=[py, 'tools/kill_loop.py', 'server', '--rounds', rounds['server'], '--work', '{out}/kill-loop-server']),
         dict(name='soak', group='soak', cmd=soak),
         dict(name='server', group='server', cmd=[py, '-m', 'pytest', 'tests/server', '-q', '-rs'], pytest=True,
              env={'DRAGONBACKUP_SERVER_TESTS': '1'}),
@@ -162,7 +176,7 @@ def builtin_steps(args) -> list:
              env={'DRAGONBACKUP_CLIENT_TESTS': '1'}),
         # A game window, like the client tests: in their group, so --skip client leaves it out too.
         dict(name='kill-loop-singleplayer', group='client',
-             cmd=[py, 'tools/kill_loop.py', 'singleplayer', '--rounds', '12', '--work', '{out}/kill-loop-singleplayer']),
+             cmd=[py, 'tools/kill_loop.py', 'singleplayer', '--rounds', rounds['singleplayer'], '--work', '{out}/kill-loop-singleplayer']),
     ]
 
 
@@ -368,7 +382,10 @@ def main():
     parser.add_argument('--skip', nargs='+', default=[], metavar='STEP', help='groups or steps to leave out')
     parser.add_argument('--list', action='store_true', help='list the steps (or those the other arguments choose) and exit')
     parser.add_argument('--rerun-failed', type=Path, metavar='RUN', help="rerun what failed in an earlier run's folder")
-    parser.add_argument('--soak-hours', type=float, default=2)
+    parser.add_argument('--quick', action='store_true', help='the most telling tests in about a third of the time (see above)')
+    parser.add_argument('--share', metavar='N/M', help='with --quick: which part of the versions this machine tests (default: '
+                        + ', '.join(f'{s} on {p}' for p, s in QUICK_SHARES.items()) + ')')
+    parser.add_argument('--soak-hours', type=float, help='default: 2, or 0.5 with --quick')
     parser.add_argument('--soak-players', type=int, default=3, help='fake players in the soak (0: none)')
     parser.add_argument('--pytest-args', default='', help='extra arguments for the test steps, e.g. "-k forge"')
     parser.add_argument('--out', type=Path)
@@ -381,9 +398,24 @@ def main():
     parser.add_argument('--steps-file', type=Path, default=LOCAL_STEPS, help='extra steps for this machine (see above)')
     args = parser.parse_args()
 
+    if args.share and not args.quick:
+        parser.error('--share goes with --quick')
+    if args.quick:
+        args.share = args.share or QUICK_SHARES.get(sys.platform, '1/1')
+        try:
+            share.parse(args.share)
+        except ValueError as e:
+            parser.error(str(e))
+    if args.soak_hours is None:
+        args.soak_hours = 0.5 if args.quick else 2
     if args.steps_file != LOCAL_STEPS and not args.steps_file.exists():
         parser.error(f'no such steps file: {args.steps_file}')
-    steps = ordered(builtin_steps(args) + local_steps(args.steps_file))
+    local = local_steps(args.steps_file)
+    steps = ordered(builtin_steps(args) + local)
+    if args.quick:
+        named = set(args.only)
+        steps = [s for s in steps if s['name'] in named or s['group'] in named or s.get('optional')
+                 or (s.get('quick') if s in local else s['name'] not in QUICK_LEAVES_OUT and not s['name'].startswith('series-'))]
     previous = {}
     if args.rerun_failed:
         previous = {r['name']: r for r in previous_results(args.rerun_failed)
@@ -395,8 +427,9 @@ def main():
         if unknown:
             parser.error(f'unknown steps or groups: {", ".join(sorted(unknown))} (see --list)')
         named = [s for s in steps if s['name'] in names or s['group'] in names]
-        if all(s.get('optional') for s in named) and not args.rerun_failed:
-            steps = [s for s in steps if not s.get('optional') or s in named]  # opt-in steps alone: added to the rest
+        if (args.quick or all(s.get('optional') for s in named)) and not args.rerun_failed:
+            # Opt-in steps alone, or with --quick any: added to the rest.
+            steps = [s for s in steps if not s.get('optional') or s in named]
         else:
             steps = named
     elif not args.rerun_failed:
@@ -414,8 +447,8 @@ def main():
     if args.list:  # what this command would run (with no names: the opt-in steps too, marked)
         shown = steps
         if not args.only and not args.rerun_failed:
-            shown = [s for s in ordered(builtin_steps(args) + local_steps(args.steps_file))
-                     if s in steps or (s.get('optional') and s['name'] not in args.skip and s['group'] not in args.skip)]
+            shown = [s for s in ordered(builtin_steps(args) + local)
+                     if s in steps or (not args.quick and s.get('optional') and s['name'] not in args.skip and s['group'] not in args.skip)]
         for s in shown:
             print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
         return
@@ -442,6 +475,8 @@ def main():
             f.write(line + '\n')
 
     note(f'Long run {time.strftime("%Y-%m-%d %H:%M")} on {sys.platform}, steps: {" ".join(s["name"] for s in steps)}')
+    if args.quick:
+        note(f'Quick: about a third of the full run; this machine takes share {args.share} of the versions in the in-game tests')
     keep_free = args.keep_free_gb * GB
     free, folder = least_free()
     note(f'{free / GB:.1f} GB free on the fullest disk the steps write to ({folder}); the run keeps {args.keep_free_gb:g} GB free'
@@ -494,7 +529,8 @@ def main():
                 continue
             fill = {'python': sys.executable, 'out': str(out), 'repo': str(REPO)}
             cmd = [str(c).format(**fill) if isinstance(c, str) else c for c in step['cmd']]
-            env = {**os.environ, **step.get('env', {}), **({'DRAGONBACKUP_LEAN_CACHE': '1'} if args.lean else {})}
+            env = {**os.environ, **step.get('env', {}), **({'DRAGONBACKUP_LEAN_CACHE': '1'} if args.lean else {}),
+                   **({'DRAGONBACKUP_TEST_SHARE': args.share} if args.quick else {})}
             started = time.monotonic()
             status = 'failed'
             # Test steps get their own temporary folders (deleted after the step; failed tests' logs

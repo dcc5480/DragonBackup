@@ -42,7 +42,7 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
    thread with saving paused. The copy reads the files through the operating system, which
    already has every write; the force only matters for a power cut, which changes nothing
    for a backup. On Paper 1.19.4+ and Spigot 1.18+ the plugin runs `save-all` and waits for the storage
-   threads the same way (Paper's own from 1.19.4; Minecraft's on Spigot from 1.18, first
+   threads the same way (Paper's own from 1.19.4, after the chunks it is unloading; Minecraft's on Spigot from 1.18, first
    clearing the 10 s within which a save without flush skips a chunk it saved); Spigot
    1.16-1.17 keep `save-all flush` with the force left out of their region files, and older
    Paper forces none by default (see mod-architecture.md, "The save before a backup, by

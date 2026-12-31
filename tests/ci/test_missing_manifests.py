@@ -10,6 +10,8 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from conftest import cli, manifest
 
 from compare_worlds import compare
@@ -118,3 +120,30 @@ def test_a_lost_snapshot_is_given_up_by_deleting_it_by_number(tmp_path):
         assert not problems, f'snapshot {index}: {summary}'
     # Edits run again.
     assert cli('--store', str(store), 'remove', '--path', 'notes.txt').returncode == 0
+
+
+@pytest.mark.parametrize('command', [
+    ('remove', '--path', 'level.dat'),
+    ('rewrite', 'no such text', 'x'),
+    ('move-private', '--path', 'level.dat'),
+    ('delete', '0'),
+    ('backup',),
+])
+def test_a_delete_cut_short_is_finished_though_its_snapshot_is_still_held(tmp_path, command):
+    """After a power cut the store could still say it holds a snapshot whose files a delete had
+    deleted: every edit but that delete refused to run, and backups did not finish it."""
+    store, copies = backed_up(tmp_path, steps=4)
+    at1 = rows_at(store, 1)
+    assert at1 > 0
+    lose(store, 1)
+    (store / 'private').mkdir(exist_ok=True)
+    (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
+        {'command': 'delete', 'snapshots': [1], 'compact': True, 'force': False, 'started': '2026-12-30T15:04:52Z'}))
+    assert 'are missing' not in cli('--store', str(store), 'list').stderr
+    args = (*command, str(copies[-1]), '--no-game-folder') if command == ('backup',) else command
+    proc = cli('--store', str(store), *args)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    assert 'missing' not in cli('--store', str(store), 'list').stderr
+    assert 1 not in versions(store) and rows_at(store, 1) < at1
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0

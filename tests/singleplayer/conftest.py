@@ -31,6 +31,8 @@ def pytest_runtest_makereport(item, call):
 
 
 def pytest_collection_modifyitems(config, items):
+    from harness import share
+    share.apply(config, items)  # long_run.py --quick
     if os.environ.get('DRAGONBACKUP_CLIENT_TESTS'):
         check_portablemc()
         return

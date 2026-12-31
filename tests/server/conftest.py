@@ -35,6 +35,8 @@ def pytest_runtest_makereport(item, call):
 
 
 def pytest_collection_modifyitems(config, items):
+    from harness import share
+    share.apply(config, items)  # long_run.py --quick
     if os.environ.get('DRAGONBACKUP_SERVER_TESTS'):
         return
     skip = pytest.mark.skip(reason='set DRAGONBACKUP_SERVER_TESTS=1 to run headless server tests')

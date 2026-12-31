@@ -78,8 +78,8 @@ The same as singleplayer, with these differences:
 ```text
 <server folder>/
 ├── plugins/DragonBackup/                in place of config/dragonbackup/, the same files
-│   ├── dragonbackup.json, store-location.json, dragonbackup-worlds.json, dragonbackup-players.json,
-│   │   dragonbackup-problems.json, session.lock
+│   ├── dragonbackup.json, store-location.json, dragonbackup-worlds.json
+│   ├── dragonbackup-players.json, dragonbackup-problems.json, session.lock
 │   ├── dragonbackup-ops.json            permission levels
 │   ├── rules/                           the four rule files
 │   └── cli/dragonbackup-cli-<id>.jar

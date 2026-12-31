@@ -26,6 +26,8 @@ public final class EditGuard {
      */
     public static String missing(BackupStore store, Set<Integer> allowed) throws IOException {
         TreeSet<Integer> main = store.missingSnapshots();
+        allowed = new TreeSet<>(allowed);
+        allowed.addAll(beingDeleted(store));
         main.removeAll(allowed);
         TreeSet<Integer> privateMissing = new TreeSet<>();
         if (!PrivateData.isPrivateStore(store.root) && Files.isRegularFile(PrivateData.store(store.root).resolve(BackupStore.DB_FILENAME))) {
@@ -47,6 +49,18 @@ public final class EditGuard {
                 + "snapshots/, but Dragon Backup never deleted them, so what they hold is still in the store. Put the files back"
                 + " (from a mirror, or from where the store was copied), or rebuild them with recover --missing-snapshots;"
                 + " or, to give them up, delete them by number (delete " + BackupStore.formatRanges(all) + ")";
+    }
+
+    /**
+     * The snapshots of a delete cut short, which the next backup or edit finishes. Their
+     * manifests are gone because Dragon Backup deleted them, though the store may still say it
+     * holds them (versions before 2026-12-31 did not flush that before they deleted the files, so
+     * a power cut could lose it).
+     */
+    private static Set<Integer> beingDeleted(BackupStore store) {
+        java.nio.file.Path root = PrivateData.isPrivateStore(store.root) ? store.root.getParent().getParent() : store.root;
+        java.util.Map<String, Object> edit = UnfinishedEdit.read(root);
+        return edit != null && UnfinishedEdit.DELETE.equals(edit.get("command")) ? UnfinishedEdit.snapshots(edit) : Collections.<Integer>emptySet();
     }
 
     /** Refuses an edit (doing: "delete", ...) while snapshots are missing, but allowed. */

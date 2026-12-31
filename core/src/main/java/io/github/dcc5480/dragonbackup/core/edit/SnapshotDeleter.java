@@ -204,9 +204,10 @@ public final class SnapshotDeleter {
             store.reserveVersionsBelow(lastSnapshot + 1);
             store.flush();
         }
-        // No longer held: from here on a missing manifest of theirs is one this delete took.
+        // No longer held: from here on a missing manifest of theirs is one this delete took. On the
+        // disk for good first: after a power cut the store would else miss the snapshots.
         store.releaseSnapshots(letGo);
-        store.flush();
+        store.durable();
         for (int v : chosen) {
             Files.deleteIfExists(PrivateData.snapshotFile(store.root, manifests.get(v)));
             Files.delete(manifests.get(v));

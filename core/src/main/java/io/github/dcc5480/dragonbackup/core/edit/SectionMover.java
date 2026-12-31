@@ -685,7 +685,7 @@ public final class SectionMover {
         Map<String, Object> main = Manifests.loadMain(priv, version);
         Object file = main.get("payload_file");
         priv.releaseSnapshots(java.util.Collections.singleton(version));
-        priv.flush();
+        priv.durable();  // before its manifest goes
         Files.deleteIfExists(PrivateData.snapshotFile(priv.root, manifest));
         Files.delete(manifest);
         if (file instanceof String) {
