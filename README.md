@@ -1,3 +1,5 @@
+<img src="docs/images/logo.png" width="128" alt="Dragon Backup's logo: a purple dragon on a hoard of gold">
+
 # Dragon Backup
 
 Dragon Backup is a Minecraft Java Edition mod that backs up your worlds while you play. It

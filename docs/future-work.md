@@ -216,11 +216,16 @@ format 12). Worth keeping, with care:
 - **Encrypted backups.** Backups are not encrypted: whoever can read the backup folder can
   read what is in it. Encryption would help most for a mirror in a synced folder or on a drive
   you carry around. The store itself is next to the world, which is not encrypted either, so
-  encrypting only the mirror may be enough. To settle: where the password is
-  kept so that scheduled backups can run without asking for it; that a lost password means lost
-  backups; how checks and repairs work on an encrypted mirror; and that Java 8's own ciphers
-  should be used, not our own. Until then, an encrypted drive or a sync service that encrypts
-  the files can do this.
+  encrypting only the mirror may be enough. Each stored version of a chunk or file would be
+  encrypted on its own, after it is hashed and compressed: a backup then encrypts only what it
+  adds, a restore decrypts only what it needs, and damage stays in one version and the diffs
+  built on it. The names, sizes and hashes in the database say a lot about the contents, so
+  they need encrypting too. A second hash, of the encrypted bytes, would let a mirror be
+  checked without the password. To settle: how to encrypt the lists; where the password is kept
+  so that scheduled backups can run without asking for it; that a lost password means lost
+  backups; and the space it takes (about 30 bytes a version, next to diffs of a few hundred).
+  Java's own ciphers should be used, not our own. Until then, an encrypted drive or a sync
+  service that encrypts the files can do this.
 - **A report of paths whose names suggest secrets.** Names with `token`, `secret`,
   `password`, `credential`, `account` or `auth` in a backup, listed at backup time or by
   `info`, so people can add rules before sharing a store. A report rather than a rule:

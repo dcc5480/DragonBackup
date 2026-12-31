@@ -6375,7 +6375,7 @@ public class BackupProcess {
 
             if (environmentVersion != null || environmentAddedSizeBytes > 0L || environmentStoreTotalBytes > 0L) {
                 String envVersionLabel = environmentVersion != null ? environmentVersion : "unknown";
-                message.append("\nEnvironment #").append(envVersionLabel)
+                message.append("\nGame folder #").append(envVersionLabel)
                     .append(". Source: ").append(formatBytes(environmentSourceSizeBytes))
                     .append(". Added: ").append(formatBytes(environmentAddedSizeBytes))
                     .append(". Store total: ").append(formatBytes(environmentStoreTotalBytes))
