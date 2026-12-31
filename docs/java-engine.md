@@ -1038,7 +1038,9 @@ restore (the mods back it up first), so a restore for a swap writes only the res
   one restored name the same version: for a region file, the same version of every chunk,
   the same re-saved values and the same timestamps. No other list is needed, as each
   snapshot's payload lists every file and chunk with the version that holds it. Reading two
-  payloads takes about 0.1 s however far apart the snapshots are.
+  payloads takes about 0.1 s however far apart the snapshots are. The files the rolling read
+  marked for the next backup are not in the copy index; their size and time are taken from the
+  snapshot it names (`KeptFiles.marked`), so they stay too.
 - **Checked by its hash.** Each file that would stay is read whole and compared with its
   recorded hash, so a file damaged (or changed keeping its size and time) is restored. A
   restore is often run because something is damaged.

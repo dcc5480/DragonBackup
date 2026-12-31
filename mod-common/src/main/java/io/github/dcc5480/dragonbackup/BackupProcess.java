@@ -663,7 +663,7 @@ public class BackupProcess {
     }
 
     private static void finishAfterShutdown(ServerPlatform server, boolean client) {
-        cancelRestoreNotReady(server, client);
+        cancelRestoreNotReady(server);
         boolean swapped = false;
         boolean later = false;
         try {
@@ -695,34 +695,47 @@ public class BackupProcess {
      * prepared just before is given a moment to record that, and is swapped in as usual. The
      * cancel is recorded in the restore state ("cancelled"), told at the next start.
      */
-    private static void cancelRestoreNotReady(ServerPlatform server, boolean client) {
+    private static void cancelRestoreNotReady(ServerPlatform server) {
         RestoreTask restore = currentRestoreTask;
-        if (restore == null || restore.helper.server != server || !restore.isRunning() && !restore.helper.canceller.closing()) {
-            return;  // one onServerStopping cancelled may have ended by now: still recorded below
+        if (restore == null || restore.helper.server != server || !restore.isRunning()) {
+            return;  // one onServerStopping cancelled may have ended by now: it recorded that itself
         }
-        boolean cancelled = restore.helper.canceller.cancelForClose(closing(server)) || restore.helper.canceller.closing();
+        restore.helper.canceller.cancelForClose(closing(server));
         try {
             restore.join(TimeUnit.SECONDS.toMillis(30));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        if (cancelled) {
-            Log.warn("The world closed before the restore was ready: the restore is cancelled");
-            try {
-                if (readRestoreState(server) == null) {
-                    JsonObject state = new JsonObject();
-                    state.addProperty("status", "cancelled");
-                    state.addProperty("cancelled_at", Instant.now().toString());
-                    state.addProperty("cancelled_because", client ? "the world closed" : "the server stopped");
-                    Path world = restore.helper.resolveWorldRoot();
-                    if (world != null) {
-                        state.addProperty("live_world_path", world.toString());
-                    }
-                    writeRestoreState(server, state);
+        recordCancelledByClose(restore);  // it may still be ending
+    }
+
+    /**
+     * Records in the restore state that the world closing cancelled this restore, once. The restore
+     * does so as it ends, which can be before the worlds are closed or after, and
+     * cancelRestoreNotReady for one that takes long to end.
+     */
+    private static synchronized void recordCancelledByClose(RestoreTask restore) {
+        if (!restore.helper.canceller.closing() || restore.closeRecorded) {
+            return;
+        }
+        restore.closeRecorded = true;
+        ServerPlatform server = restore.helper.server;
+        Log.warn("The world closed before the restore was ready: the restore is cancelled");
+        try {
+            if (readRestoreState(server) == null) {
+                boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
+                JsonObject state = new JsonObject();
+                state.addProperty("status", "cancelled");
+                state.addProperty("cancelled_at", Instant.now().toString());
+                state.addProperty("cancelled_because", client ? "the world closed" : "the server stopped");
+                Path world = restore.helper.resolveWorldRoot();
+                if (world != null) {
+                    state.addProperty("live_world_path", world.toString());
                 }
-            } catch (IOException e) {
-                Log.warn("Could not record that the restore was cancelled: {}", e.getMessage());
+                writeRestoreState(server, state);
             }
+        } catch (IOException | RuntimeException e) {
+            Log.warn("Could not record that the restore was cancelled: {}", e.getMessage());
         }
     }
 
@@ -842,7 +855,7 @@ public class BackupProcess {
      */
     public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
         onServerStopping(server);
-        cancelRestoreNotReady(server, false);
+        cancelRestoreNotReady(server);
         try {
             JsonObject state = readRestoreState(server);
             if (state == null || !("prepared".equals(jsonString(state, "status")) || "prepared_chunks".equals(jsonString(state, "status")))) {
@@ -3329,6 +3342,8 @@ public class BackupProcess {
         private ProgressTracker tracker;
         /** The restore is prepared and the world closes for the swap. */
         private boolean prepared;
+        /** The restore state says that the world closing cancelled it (recordCancelledByClose). */
+        private boolean closeRecorded;
         /** Set for a chunk restore: the rest of the prepared world is the world as it is now. */
         ChunkRestoreRequest chunks;
         /** What the restore writes (the engine's snapshot-counts), once seedRestoreProgressTotals has run. */
@@ -3593,6 +3608,7 @@ public class BackupProcess {
                     }
                     helper.finishCancelled((chunks != null ? "Chunk restore" : "Restore") + " cancelled by " + helper.canceller.by()
                         + "; the world was not changed.");
+                    recordCancelledByClose(this);
                 }
                 if (screen && !prepared) {
                     SingleplayerRestoreFlow.ended();  // back to the world, with what happened in chat

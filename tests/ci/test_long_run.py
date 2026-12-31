@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 
 import long_run
 import pytest
@@ -90,6 +91,17 @@ def test_the_shares_of_a_quick_run_cover_every_version(of):
         assert len(mine) <= len(ids) / of + 5
     few = [i for mine in shares for i in mine if 'few' in i]
     assert len(few) == len(set(few)) == 5, 'each on one machine'
+
+
+@pytest.mark.parametrize('rerun', [False, True])
+def test_the_rerun_of_what_failed_in_a_quick_run_leaves_none_out(monkeypatch, rerun):
+    """--last-failed leaves only this machine's failed tests: they are not shared out again."""
+    monkeypatch.setenv('DRAGONBACKUP_TEST_SHARE', '1/3')
+    items = [types.SimpleNamespace(nodeid=f'test_a.py::test_x[1.{n}.1]') for n in range(9)]
+    config = types.SimpleNamespace(getoption=lambda name, default=None: rerun if name == 'lf' else default,
+                                   hook=types.SimpleNamespace(pytest_deselected=lambda items: None))
+    share.apply(config, items)
+    assert len(items) == (9 if rerun else 3)
 
 
 def test_a_share_is_checked():

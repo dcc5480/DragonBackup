@@ -52,7 +52,7 @@ def versions(test_id: str) -> tuple:
 def apply(config, items: list) -> None:
     """pytest_collection_modifyitems: deselects what is not this machine's."""
     text = os.environ.get('DRAGONBACKUP_TEST_SHARE')
-    if not text:
+    if not text or config.getoption('lf', False):  # a rerun of what failed: this machine's already
         return
     keep = chosen([i.nodeid for i in items], *parse(text))
     left = [i for i in items if i.nodeid not in keep]

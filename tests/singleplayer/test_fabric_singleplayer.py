@@ -4,6 +4,7 @@
 
 A game window opens during each test. The first run downloads the client (cached).
 """
+import os
 import re
 import time
 
@@ -44,6 +45,12 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
     client.prepare()
     install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
     world = client.saves / WORLD
+    # A file nothing changes, for the restore to leave as it is and the backup after it not to copy:
+    # older than the first backup, and last by name, so that this does not mark it for the rolling read.
+    old = world / 'zz' / 'old.dat'
+    old.parent.mkdir()
+    old.write_bytes(b'not changed since')
+    os.utime(old, (time.time() - 3600,) * 2)
 
     client.start()
     try:

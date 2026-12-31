@@ -177,14 +177,16 @@ public final class KeptFiles {
     /** Looks at the file a restore is about to write: see Look; null if it has to write it all. */
     @SuppressWarnings("unchecked")
     Look look(BackupStore reader, boolean privateSection, String key, Object entry, boolean region) {
-        CopyIndex.Entry e = index == null ? null : index.files.get(key);
         Map<String, Object> from = privateSection ? privateBase : base;
-        if (e == null || from == null || e.region != region || e.privateSection != privateSection || region && e.diskSize() > MAX_SIZE
-                || key.equals("level.dat") || key.endsWith("/level.dat")) {  // what tells a world's folder from others
+        if (index == null || from == null || key.equals("level.dat") || key.endsWith("/level.dat")) {  // what tells a world's folder from others
             return null;
         }
         Object before = ((Map<String, Object>) from.get(region ? "regions" : "other_files")).get(key);
-        if (before == null) {
+        CopyIndex.Entry e = before == null ? null : index.files.get(key);
+        if (e == null && before != null) {
+            e = marked(reader, privateSection, key, before, region);
+        }
+        if (e == null || e.region != region || e.privateSection != privateSection || region && e.diskSize() > MAX_SIZE) {
             return null;
         }
         boolean same = region ? sameRegion(entry, before) : sameFile(entry, before);
@@ -232,6 +234,32 @@ public final class KeptFiles {
         } catch (IOException | RuntimeException ex) {
             return null;  // gone or unreadable: restored
         }
+    }
+
+    /**
+     * A file the copy index leaves out only because the rolling read marked it for the next backup to
+     * read (SnapshotCreator.markRollingRead), as its snapshot recorded it; else null. It is read here
+     * too, so it can stay like the others.
+     */
+    private static CopyIndex.Entry marked(BackupStore reader, boolean privateSection, String key, Object before, boolean region) {
+        Long mtime = Manifests.mtime(before, region);
+        if (mtime == null || !Manifests.reread(before, region) || region && !usable(before)) {
+            return null;
+        }
+        Object size;
+        Integer mode = null;
+        if (region) {
+            size = ((Map<?, ?>) before).get(Manifests.FILE_SIZE_KEY);
+        } else {
+            Manifests.Ref ref = Manifests.parseFileRef(before);
+            mode = ref.mode;
+            size = ref.version == null || ref.removed ? null : reader.getFileSize(key, ref.version);
+        }
+        if (!(size instanceof Long)) {
+            return null;
+        }
+        CopyIndex.Entry e = new CopyIndex.Entry((Long) size, mtime, Manifests.sample(before, region), mode, region);
+        return privateSection ? e.inPrivateSection() : e;
     }
 
     /** For the next copy index: a file as it is in the restored world (bytes: a region file's, else null). */

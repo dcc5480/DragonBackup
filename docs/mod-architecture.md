@@ -130,7 +130,9 @@ on `ServerPlatform.execute` refuses tasks (`IllegalStateException`), since a sto
 would run them on the caller's thread.
    Deferred restore swaps run there, and a restore still being prepared is cancelled there
    (`cancelRestoreNotReady`; Bukkit's `onDisable` does the same), as it could no longer
-   close the world. The hook must fire after the worlds are closed: Fabric uses a mixin at
+   close the world. The restore records that in the restore state as it ends
+   (`recordCancelledByClose`), before the worlds are closed or after, and operators are told
+   at the next start. The hook must fire after the worlds are closed: Fabric uses a mixin at
    the end of `MinecraftServer.shutdown()`, Forge `FMLServerStoppedEvent` (from Forge 38
    `ServerStoppedEvent`), NeoForge `ServerStoppedEvent`;
 5. on clients, calls `SingleplayerRestoreFlow.takeLeaveRequest` and `takeWorldToReopen`

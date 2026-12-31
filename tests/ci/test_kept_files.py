@@ -141,6 +141,33 @@ def test_a_restore_writes_only_what_differs(tmp_path, played):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+@pytest.fixture
+def all_marked(monkeypatch):
+    """Every backup marks all it may for the next to read again (the rolling read, a 24th of it by default)."""
+    monkeypatch.setattr(java_cli, 'DEFAULT_JVM_ARGS', ['-Ddragonbackup.rereadEvery=1'])
+
+
+def test_files_marked_to_be_read_again_stay_too(tmp_path, all_marked, played):
+    """The copy index leaves out what the rolling read marked, so that the next backup reads it;
+    a restore reads what it keeps anyway, so it does not write those files again."""
+    world, store = played
+    want = fully_restored(tmp_path, store, 0)
+    assert not index(store)['files']  # all marked
+    inode = (world / 'data' / 'big.bin').stat().st_ino
+    damaged = world / 'poi' / 'r.5.5.mca'  # as it was by size and time, but not by its hash
+    st, data = damaged.stat(), bytearray(damaged.read_bytes())
+    data[-1] ^= 1
+    damaged.write_bytes(bytes(data))
+    os.utime(damaged, ns=(st.st_atime_ns, st.st_mtime_ns))
+    state, path = prepare(tmp_path, store, 0, world)
+    kept = json.loads((tmp_path / 'session' / 'kept-files.json').read_text())['kept']
+    assert {'data/big.bin', 'playerdata/someone.dat', REGION} <= set(kept), sorted(kept)
+    assert not {'poi/r.5.5.mca', 'data/scores.dat', 'region/r.0.0.mca', 'level.dat'} & set(kept), sorted(kept)
+    assert swap(path)['status'] == 'swapped'
+    assert files(world) == want
+    assert (world / 'data' / 'big.bin').stat().st_ino == inode
+
+
 def test_chunks_and_files_that_come_back_after_a_restore_are_not_stored_again(tmp_path, played):
     world, store = played
     shutil.copytree(world, tmp_path / 'was')

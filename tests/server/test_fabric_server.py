@@ -743,7 +743,8 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
     waiting for the store, held here by another program): the restore is cancelled, rather
     than prepared after the world closed and swapped in, unasked, when the server next stops.
     The operators are told at the next start."""
-    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+    mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
+    server = TestServer(tmp_path / 'server', mc_version, mods=[mod, fabric_api_jar_for(mc_version)],
                         dragonbackup_config=TestServer.engine_config())
     with server:
         assert 'succeeded' in start_backup(server)
@@ -754,6 +755,10 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
             server.command('dragonbackup restore 0')
             server.command('dragonbackup restore confirm')
             server.wait_for_log(r'Spawning backup process', timeout=120, start=mark)
+            # Many chunks to save, so that the cancelled restore ends before the worlds are closed
+            # (with few, on a fast disk, it ends after): it is recorded either way.
+            for x in range(0, 1024, 256):
+                server.command(f'forceload add {x} 0 {x + 255} 255')
             time.sleep(2)
             try:
                 server.command('stop')
