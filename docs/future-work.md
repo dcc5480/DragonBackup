@@ -397,6 +397,12 @@ restores need the merge.
   the copy of the defaults in an existing file's comments goes stale. A settings version
   with one-time migrations, a note in chat for what changed, and upgrade tests from each
   released jar (an old store, settings and rules, then the new jar) would cover it.
+- **Removing the support for test builds' names.** Builds before the first release called the game
+  folder the "environment", also in a folder, two rule files and two settings, which are
+  renamed when they are found (about 60 lines: `PrivateData.gameFolders`, `isGameFolders` and
+  `renamed`, `BackupProcess.defaultEnvironmentStorePath`, `DragonBackupConfig.renameSettings` and
+  `renamePolicyFile`). No released version needs this, so it can be deleted once nobody uses
+  stores from those builds.
 
 ## Damaged stores
 

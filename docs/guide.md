@@ -1,4 +1,4 @@
-# Using Dragon Backup
+# Using Dragon Backup: a guide
 
 Dragon Backup backs up your Minecraft worlds while you play, keeps every backup, and can
 restore any of them to exactly the state it was in. It takes so little space that you can
@@ -17,12 +17,14 @@ see [settings](settings.md) and [what is backed up](what-is-backed-up.md). The
 [command-line tool](command-line.md) does more without the game: restoring single files,
 checking and editing backups, importing backups made with other tools.
 
-## Words used here
+## Terminology
 
 - **World backup:** a copy of one world (every dimension, player data, mods' data in the
-  world). **Game folder backup:** a copy of the game folder (mods, configs, resource packs),
-  without its worlds. `/dragonbackup start` makes one of each, unless the setting
-  `backupGameFolder` is `false`.
+  world). `/dragonbackup start` makes one.
+- **Game folder:** the folder Minecraft runs in, with your mods, configs, resource packs and
+  worlds. On a server, it is the server's folder. Players know the default one as `.minecraft`.
+- **Game folder backup:** a copy of the game folder without its worlds. `/dragonbackup start`
+  makes one together with the world backup, unless the setting `backupGameFolder` is `false`.
 - **Snapshot:** one backup, with a number. World and game folder snapshots are numbered
   separately; `/dragonbackup list` shows the numbers.
 - **Store:** the folder that holds every backup of one world (or one game folder), in
@@ -49,15 +51,15 @@ command.
 | `quiet` | 0 | Whether scheduled backups announce themselves |
 | `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([part of a world](#backing-up-part-of-a-world)) |
 | `start chunks mark`, `mark` | 1 | The same, with corners marked where you stand ([marking corners](#marking-corners)) |
-| `cancel` | as what it stops | Stop the running backup or restore, or drop what waits for confirmation ([cancelling](#cancelling)) |
+| `cancel` | as what it stops | Stop the running backup or restore, or withdraw a request that is waiting for confirmation ([cancelling](#cancelling)) |
 | `start [gamefolder\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([backing up](#backing-up)) |
 | `note [gamefolder] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
 | `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([scheduled backups](#scheduled-backups)) |
 | `quiet on\|off` | 3 | Scheduled backups without messages, except problems |
-| `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]]`, `restore chunks <n> mark` | 3 | Restore part of the world ([part of a world](#restoring-part-of-a-world)) |
+| `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]]`, `restore chunks <n> mark` | 3 | Restore part of the world; nothing happens until you enter `restore confirm` ([part of a world](#restoring-part-of-a-world)) |
 | `restore help [page]` | 0 | Explain restores |
 | `restore confirm`, `restore cancel` | as the restore | Confirm or cancel the restore just asked for ([restoring](#restoring)) |
-| `restore <n> [<game folder n>]`, `restore gamefolder <n>` | 4 | Restore a whole world, and the game folder ([restoring](#restoring)) |
+| `restore <n> [<game folder n>]`, `restore gamefolder <n>` | 4 | Restore a whole world, or the game folder, or both; nothing happens until you enter `restore confirm` ([restoring](#restoring)) |
 | `prune orphaned <tempcopies\|all>` | 4 | Delete what interrupted backups left behind ([deleting backups](storage.md#deleting-backups)) |
 | `op <player> [level\|default]`, `deop <player> [level\|default]`, `op list` | 1+ | Give or take levels ([giving and taking levels](#giving-and-taking-levels)) |
 
@@ -139,12 +141,17 @@ number and how much it added:
 ```text
 [DragonBackup] ✓ Backup #42 complete (14 seconds).
 World source: 8.50 GiB. Added: 441.6 KiB. Store total: 6.91 GiB.
-Game folder #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
+Game folder #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 712.4 MiB.
 ```
 
-"Store total" is the space all of that world's (or game folder's) backups take now;
-`/dragonbackup info` shows it as it was after each backup. Mod jars are compressed further in
-the background after a backup, which lowers it a little more.
+- **Source** is the size of what was backed up: the world, or the game folder without its worlds.
+- **Added** is how much this backup added to the store.
+- **Store total** is the space that all backups of this world (or of the game folder) take now. The
+  world and the game folder have separate stores, so add the two totals to get the space used by
+  both: in this example 6.91 GiB + 712.4 MiB, about 7.6 GiB.
+
+`/dragonbackup info` shows the store total as it was after each backup. Mod jars are compressed
+further in the background after a backup, which lowers the total a little more.
 
 To back up the game folder only when you ask for it, set `backupGameFolder` to `false` in the
 [settings](settings.md). `/dragonbackup start` and scheduled backups then back up only the
@@ -158,7 +165,7 @@ before it counts as done, so a backup that reports success restores exactly.
 |---|---|
 | `/dragonbackup start` | Backs up this world and the game folder |
 | `/dragonbackup start gamefolder` | Backs up only the game folder |
-| `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
+| `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another. This can take long and use a lot of space, so nothing starts until you confirm it by entering the same command again within 60 seconds |
 | `/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension]` | Backs up only the chunks between two corners (below) |
 | `/dragonbackup start force` | Backs up even with less space free than backups keep ([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)) |
 
@@ -169,30 +176,41 @@ before it counts as done, so a backup that reports success restores exactly.
 /dragonbackup start chunks -50 -50 50 50 the_nether portal rebuild
 ```
 
-backs up only the chunks between two corners, given as block coordinates (x and z, as on the
-F3 screen), in either order. The dimension is the overworld unless named: `the_nether`,
-`the_end` or a modded dimension's id. Every chunk the area touches is included whole, so the
-area is rounded out to chunk borders (16-block steps); the reply shows the blocks it covers.
+The `start chunks` command backs up only the chunks between two corners, given as block
+coordinates (x and z, as on the F3 screen), in either order. The dimension is the overworld unless
+named: `the_nether`, `the_end` or a modded dimension's id. Every chunk the area touches is
+included whole, so the area is rounded out to chunk borders (16-block steps); the reply shows the
+blocks it covers. So the area is never empty: from (20, 20) to (20, 20) is the one chunk around
+that block, and from (20, 20) to (20, 200) is the row of 12 chunks that the line crosses.
 Saving pauses only while those chunks are copied, a few milliseconds for a small area.
 
-The rest of the world in this snapshot is as the snapshot before it had it: restoring the
-whole snapshot gives that world with these chunks as they were when you backed them up, and
-`/dragonbackup restore chunks <snapshot>` puts back only these chunks.
+There are two ways to restore such a backup. Suppose backup 42 is of the whole world, and backup 43
+is a chunk backup of your base, made an hour later:
+
+- **Only the chunks:** `/dragonbackup restore chunks 43` puts your base back as it was in backup
+  43, and leaves the rest of the world as it is now. This is usually what you want.
+- **The whole world:** `/dragonbackup restore 43` replaces the entire world. Your base comes from
+  backup 43. Backup 43 has nothing newer for the rest of the world, so the rest comes from backup 42,
+  and what you did outside your base since backup 42 is undone.
 
 ### Marking corners
 
-Instead of typing coordinates, stand at the corners:
+Instead of typing coordinates, you can mark the two corners by standing at them. This takes three
+commands:
 
 ```text
-/dragonbackup start chunks mark            (or: /dragonbackup restore chunks 42 mark)
-/dragonbackup mark                         at one corner
-/dragonbackup mark                         at the opposite corner: the command runs
+/dragonbackup start chunks mark            1. begin (or: /dragonbackup restore chunks 42 mark)
+/dragonbackup mark                         2. stand at one corner
+/dragonbackup mark                         3. stand at the opposite corner; the command runs
 ```
 
-The second mark runs the command with both corners and the dimension you are in (both marks
-must be in the same dimension). Words after `mark` are the note (`force` may come first).
-Marks are kept only for that one command: starting another chunk command with `mark`
-replaces them, `/dragonbackup cancel` drops them, and they are forgotten when the world
+The first command does not mark a corner yet. It only says what to do with the area, so you can
+enter it anywhere and then walk to the first corner. When you mark the second corner, the backup
+starts (or, for a restore, Dragon Backup shows what it would change and asks you to confirm it).
+
+Both corners must be in the same dimension. Words after `start chunks mark` are the note (`force`
+may come first). Marks are kept only for that one command: starting another chunk command with
+`mark` replaces them, `/dragonbackup cancel` discards them, and they are forgotten when the world
 closes.
 
 ### Scheduled backups
@@ -247,8 +265,8 @@ find out about them:
 /dragonbackup problems            the newest first
 ```
 
-Red lines are errors and yellow lines are warnings. Gray lines are over: a later backup or
-restore of the same kind did not have that problem.
+Red lines are errors and yellow lines are warnings. Gray lines are errors and warnings from the
+past that are resolved: a later backup or restore of the same kind did not have that problem.
 
 When a player with a Dragon Backup level joins, chat tells them if the latest backup had errors
 or warnings, and how many. An error of the latest backup is repeated each time they join, until a
@@ -278,17 +296,19 @@ once a minute.
 ### Cancelling
 
 ```text
-/dragonbackup cancel              stop the running backup or restore, or drop what waits
-/dragonbackup restore cancel      stop a restore, or drop the one waiting for confirmation
+/dragonbackup cancel              stop the running backup or restore
+/dragonbackup restore cancel      stop only a restore, not a backup
 ```
 
 A cancelled backup stops at once and leaves no snapshot; what it had stored is reused by the
 next backup. A cancelled restore leaves the world as it is (its pre-restore backup, if it
-had finished, stays). With nothing running, `/dragonbackup cancel` drops a restore or a
-`start all` waiting for confirmation, or stops marking corners.
+had finished, stays). If nothing is running, both commands
+withdraw a restore that you asked for but have not confirmed yet, so that it can no longer be
+confirmed. `/dragonbackup cancel` also withdraws an unconfirmed `start all`, and stops marking
+corners.
 
 Cancelling needs the level that starting the operation needs (3 for a scheduled backup, as
-for the schedule); the player who asked for a restore can always drop it before confirming.
+for the schedule); the player who asked for a restore can always withdraw it before confirming.
 Once a restore is prepared and the world is closing to put it in place, it can no longer be
 cancelled. A restore cannot be asked for or confirmed while a backup runs, and a backup
 cannot start during a restore.

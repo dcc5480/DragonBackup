@@ -701,6 +701,11 @@ public final class Main {
             base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
         }
         String name = a.one("--name") != null ? a.one("--name") : a.one("-n");
+        boolean open = OpenWorld.in(world) != null;
+        if (open) {
+            log("Note: Minecraft has this world open. The backup is good only if nothing is saved meanwhile: use save-off and"
+                    + " save-all flush first, and save-on after.");
+        }
         Files.createDirectories(storePath);
         Path storeReal = storePath.toRealPath();
         Log.setup(storeReal, "backup");
@@ -787,6 +792,10 @@ public final class Main {
             int version = creator.create(world);
             if (meter != null) {
                 meter.finish();
+            }
+            if (!open && OpenWorld.in(world) != null) {
+                err.println("Warning: Minecraft opened this world while it was being backed up, so this backup may hold some files from"
+                        + " before a save and some from after it. Back it up again.");
             }
             for (String warning : creator.warnings) {
                 err.println("Warning: " + warning);
@@ -1067,6 +1076,7 @@ public final class Main {
     }
 
     private int restoreChunks(Args a) throws IOException {
+        java.io.Closeable held = null;  // the world, against the game and other restores
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             int version = snapshotArg(a, 0, store);
             if (a.positional.size() < 2) {
@@ -1076,6 +1086,7 @@ public final class Main {
                 throw new UsageException("--from and --to are required");
             }
             Path world = Paths.get(a.positional.get(1)).toAbsolutePath().normalize();
+            held = a.flag("--dry-run") ? null : OpenWorld.hold(world);
             int[] c1 = corner(a.one("--from"));
             int[] c2 = corner(a.one("--to"));
             if (a.flag("--blocks")) {
@@ -1126,6 +1137,10 @@ public final class Main {
             out.println(verb + " " + report.chunksRestored + " chunk(s) and remove " + report.chunksRemoved + " chunk(s)"
                     + (report.backupDir != null ? "; original region files saved in " + report.backupDir : ""));
             return 0;
+        } finally {
+            if (held != null) {
+                held.close();
+            }
         }
     }
 

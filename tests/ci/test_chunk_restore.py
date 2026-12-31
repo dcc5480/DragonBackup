@@ -1,4 +1,5 @@
 """restore-chunks: restore a chunk rectangle from a snapshot into an existing world."""
+import json
 import random
 import shutil
 
@@ -327,3 +328,26 @@ def test_an_empty_region_file_is_not_a_damaged_one(tmp_path):
     proc = cli('--store', str(store), 'restore-chunks', '0', str(live), '--from', f'{x},{z}', '--to', f'{x},{z}')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert set(_blobs(live / 'poi' / 'r.0.0.mca')) == there - {(x, z)}
+
+
+def test_a_line_or_a_point_takes_every_chunk_it_touches(tmp_path):
+    """Corners given as blocks are rounded out to whole chunks, so an area without a width is not
+    empty: a point is the chunk around it, a line every chunk it crosses."""
+    store, world, _ = backed_up_worlds(tmp_path)
+    for start, end, chunks in (((20, 20), (20, 20), 1), ((200, 200), (200, 210), 2), ((20, 20), (20, 200), 12),
+                               ((200, 20), (20, 20), 12), ((-1, -1), (-1, 0), 2)):
+        blocks = ['--blocks', '--from', '%d,%d' % start, '--to', '%d,%d' % end]
+        proc = cli('--store', str(store), 'backup', str(world), '--no-game-folder', *blocks)
+        assert proc.returncode == 0, proc.stderr
+        entry = json.loads(cli('--store', str(store), 'list', '--json').stdout)[-1]['chunk_range']
+        (x1, z1), (x2, z2) = entry['from'], entry['to']
+        assert (x2 - x1 + 1) * (z2 - z1 + 1) == chunks, (start, end, entry)
+        assert (x1, z1) == (min(start[0], end[0]) >> 4, min(start[1], end[1]) >> 4)
+    # restore-chunks takes the same chunks: the whole one around a point, and no other.
+    before = _chunks(world / 'region' / 'r.0.0.mca')
+    old = _chunks(tmp_path / 'old' / 'region' / 'r.0.0.mca')
+    proc = cli('--store', str(store), 'restore-chunks', '0', str(world), '--blocks', '--from', '20,20', '--to', '20,20')
+    assert proc.returncode == 0, proc.stderr
+    after = _chunks(world / 'region' / 'r.0.0.mca')
+    assert after.get((1, 1)) == old.get((1, 1))
+    assert {c for c in set(before) | set(after) if before.get(c) != after.get(c)} <= {(1, 1)}

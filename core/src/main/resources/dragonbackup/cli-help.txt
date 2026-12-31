@@ -9,7 +9,7 @@ Usage: PROG [--store FOLDER] [-q] [--threads N] [--priority P] COMMAND [ARGUMENT
        PROG help [COMMAND]
        PROG --version
 
-A store is the folder holding one world's backups (store.db and snapshots/). The mods
+A store is the folder holding one world's backups (store.db and snapshots/). The mod
 and the plugin keep one per world in dragon_backups/<world>, and each world's
 game folder backups (mods, configs, server files) in dragon_backups/_gamefolders/<name>.
 
@@ -48,11 +48,11 @@ Options for every command:
   --threads N      Worker threads (default: the number of CPU cores, at most 8)
   --priority P     normal, below-normal or lowest: the priority of the engine's threads,
                    where the system honors Java thread priorities (Windows; elsewhere,
-                   start the engine under nice). The mods run backups below normal and
+                   start the engine under nice). The mod runs backups below normal and
                    their background work (jar recompression, mirrors) lowest
 
 Run "PROG help COMMAND" or "PROG COMMAND --help" for a command's options and examples.
-The commands the mods run themselves (mod-backup and others) are described in
+The commands the mod runs itself (mod-backup and others) are described in
 docs/mod-interface.md.
 
 @@ list
@@ -319,7 +319,7 @@ A backup keeps the entries of jars the store had no older version of as the jar 
 which is fast to back up and restore. This stores their content instead, which takes less
 room (about 15% of a first backup of a large modpack): each entry is decompressed and
 checked, as a backup would, and its group put in place of the old one in one transaction,
-so it can be stopped at any time and goes on where it stopped next time. The mods run it
+so it can be stopped at any time and goes on where it stopped next time. The mod runs it
 in the background, at low priority, after backups. It steps aside (stops) when a backup
 or an edit needs the store.
 
@@ -327,7 +327,7 @@ Restoring recompressed jars takes longer: each entry is compressed again (about 
 instead of 3-6 s for a large modpack's game folder). --undo goes back: every entry stored
 whole is compressed again once, here, and kept as the jar has it, in the same safe steps.
 Entries stored as a diff of an older version stay diffs, which saves the most. To keep it
-that way, turn the mods' background step off (recompressJars false in dragonbackup.json):
+that way, turn the mod's background step off (recompressJars false in dragonbackup.json):
 otherwise the next backup recompresses them again.
 
 Options:
@@ -354,8 +354,8 @@ Example:
 Usage: PROG --store STORE note SNAPSHOT [TEXT... | --note TEXT]
 
 Sets the note of a snapshot (what it was for, what to look out for), replacing any note
-it had; without TEXT, removes it. list --json and the mods' info command show it. A note
-can also be given when a backup is made (backup --note, or at the end of the mods'
+it had; without TEXT, removes it. list --json and the mod's info command show it. A note
+can also be given when a backup is made (backup --note, or at the end of the mod's
 /dragonbackup start). Refused while a backup or an edit is writing to the store.
 
 Examples:
@@ -424,9 +424,13 @@ new or empty folder: files already in OUTPUT that the snapshot does not hold are
 place. Every chunk and file comes back byte for byte as it was backed up. SNAPSHOT is a
 snapshot number or "latest".
 
-To put a restored world into use, close the game (or stop the server), then replace the
-world folder with OUTPUT. In-game restores (/dragonbackup restore) do this for you and
-back up the current world first.
+To put a restored world into use, close the world (or stop the server), then replace the
+world folder with OUTPUT. This command backs up nothing first, as your world stays as it is
+until you replace it. In-game restores (/dragonbackup restore) back up the current world
+and then replace it for you.
+
+A restore into the folder of a world that Minecraft has open is refused, as is one into a
+folder that another restore is writing to.
 
 Options:
   --restore-game-folder    Also restore the linked game folder snapshot
@@ -442,9 +446,9 @@ Options:
                            link from someone else could point the game at any file)
   --keep-free SIZE         Space to keep free on OUTPUT's disk besides what is restored,
                            such as 2GB (default auto: 1 GB, or a tenth of what is
-                           restored if more; 0: none). A restore without room for the
-                           snapshot and that is refused, writing nothing; one that would
-                           leave less stops before it does
+                           restored if more; 0: none). A restore that has no room for
+                           this is refused before it writes anything. If other programs
+                           fill the disk while it runs, it stops
   --allow-partial          Restore a partial snapshot: imported from a zip cut off before
                            its end ("Partial: cut-off zip"), or a backup cut off before it
                            finished, kept with --keep-cut-off ("Partial: cut-off backup").
@@ -472,6 +476,9 @@ everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot nu
   --keep-free SIZE As for restore: space to keep free on OUTPUT's disk besides what is
                    restored (default auto; 0: none)
 
+Restore into a folder of its own and copy the files into the world once it is closed. As
+for restore, the folder of a world that Minecraft has open is refused.
+
 Use the world's store for world files, and the game folder store
 (dragon_backups/_gamefolders/<name>) for mods, configs and other game files.
 
@@ -488,7 +495,8 @@ Usage: PROG --store STORE restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [opt
 
 Puts back the chunks between two corners from a snapshot into the existing world folder
 WORLD, in place, and leaves the rest of the world as it is now. Close the world (or stop
-the server) first. Matching entity and point-of-interest data (1.17+) is restored with the
+the server) first: a world that Minecraft has open is refused, except with --dry-run.
+Matching entity and point-of-interest data (1.17+) is restored with the
 blocks, and the region files it changes are copied to
 <WORLD>.chunk-restore-backup-<time>/ first. SNAPSHOT is a snapshot number or "latest".
 A dimension the rules made private is restored from the store's private section.
@@ -501,7 +509,8 @@ them when it loads them.
 Options:
   --from X,Z, --to X,Z   Opposite corners, in chunk coordinates (or blocks with --blocks)
   --blocks               The corners are block coordinates, as on the F3 screen; every
-                         chunk the area touches is restored whole
+                         chunk the area touches is restored whole (so 20,20 to 20,20
+                         is one chunk, and 20,20 to 20,200 is a row of 12)
   --dimension D          overworld (default), the_nether, the_end, a dimension id such
                          as mymod:mining, or a region folder such as DIM7/region
   --no-related           Restore only the block data, not the entity and POI chunks
@@ -521,8 +530,9 @@ Usage: PROG --store STORE backup WORLD (--game-folder DIR | --no-game-folder) [o
 
 Backs up the world folder WORLD as a new snapshot. Only chunks and files that changed
 since the store's previous snapshot are stored, mostly as small diffs. Back up a world
-that nothing is writing to: a closed world, a stopped server, or a copy. (The mods pause
-saving and copy the world before backing it up.)
+that nothing is writing to: a closed world, a stopped server, or a copy. If Minecraft has
+the world open, the backup says so: it is good only with saving off (save-off, then
+save-all flush; save-on afterwards). The mod does this by itself, and backs up a copy.
 
 With --game-folder, the game folder around the world (mods, configs, scripts, server
 files) is backed up too, as a snapshot in a separate game folder store, linked to the
@@ -597,6 +607,10 @@ failure, and at the end the whole store is verified. Sources are only read; down
 and extracted copies are deleted once their snapshot is valid. Running the same command
 again resumes an interrupted import.
 
+Give each world a store of its own: snapshots are added after those the store holds, even
+if they are of another world. Import only what you trust: a world or game folder from
+someone else can hold data packs, mods and scripts that run once you restore and open it.
+
 Sources and order:
   --sources-file F         Read more sources from F, one per line (# starts a comment)
   --world PATH             When a source holds several worlds, the one to import (the
@@ -664,8 +678,8 @@ Examples:
 @@ validate
 Usage: PROG --store STORE validate SNAPSHOT WORLD [--full-validate]
 
-Checks that a snapshot reproduces the world folder WORLD exactly (what the mods run after
-every backup, against the copy they backed up). SNAPSHOT is a snapshot number or "latest".
+Checks that a snapshot reproduces the world folder WORLD exactly (what the mod runs after
+every backup, against the copy it backed up). SNAPSHOT is a snapshot number or "latest".
 Exits with status 1 and lists the differences if it does not. A file WORLD has and the
 snapshot does not is not reported: backups leave out what the rules say.
 
@@ -681,6 +695,6 @@ Usage: PROG COMMAND [ARGUMENTS]
 
 mod-backup, mod-backup-game-folder, mod-mirror, snapshot-counts,
 restore-preserve-ignored, complete-restore-swap, prune, advance-tempcopy-queue and
-estimate-size are run by the mods and the plugin, which pass their arguments and read
+estimate-size are run by the mod and the plugin, which pass their arguments and read
 their output and progress files. They are described in docs/mod-interface.md. Use the commands listed by
 "PROG help" instead.

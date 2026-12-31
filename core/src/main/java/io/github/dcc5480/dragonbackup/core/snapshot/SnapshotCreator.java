@@ -295,9 +295,18 @@ public final class SnapshotCreator {
         }
     }
 
+    private java.io.Closeable writeLock() throws IOException {
+        java.io.Closeable lock = store.writeLock(false);
+        if (lock == null) {
+            opt.log.accept("Another backup or an edit is writing to this store: waiting until it is done");
+            lock = store.writeLock(true);
+        }
+        return lock;
+    }
+
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
-        try (java.io.Closeable lock = store.writeLock(true)) {
+        try (java.io.Closeable lock = writeLock()) {
             finishCutShortEdit();
             if (opt.carried != null && !opt.carried.files.isEmpty()) {
                 if (opt.scan == null) {

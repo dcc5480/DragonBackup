@@ -8,8 +8,8 @@ undoing.
 
 Backup tools that copy or zip the whole world need that much space again for every backup,
 so most people can keep only a few. Dragon Backup stores only the chunks and files that
-changed since the backup before, mostly as small differences. Any backup still restores the
-world exactly as it was, byte for byte.
+changed since the most recent backup, mostly as small differences. Any backup can still be used
+to restore the world exactly as it was, byte for byte.
 
 As an example, we imported six and a half years of a modded 1.7.10 server's backups of its
 world: 147 distinct copies, plus repeats of them that take no extra space. Dragon Backup
@@ -75,7 +75,7 @@ Backups are kept in `dragon_backups/` in the game or server folder.
 For players and server operators:
 
 - [Installing](docs/install.md): which jar you need, and where to put it
-- [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
+- [Using Dragon Backup: a guide](docs/guide.md): commands, backing up, scheduling, restoring
 - [Settings](docs/settings.md): what you can change, and the defaults
 - [What is backed up](docs/what-is-backed-up.md): rules, the private section, sharing backups
 - [Where backups are kept](docs/storage.md): space, other drives, copies in the cloud, a full disk

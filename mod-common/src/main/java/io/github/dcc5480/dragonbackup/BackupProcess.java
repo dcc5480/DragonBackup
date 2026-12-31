@@ -511,6 +511,11 @@ public class BackupProcess {
         DragonBackupCommands.forgetPendingConfirmations();
         BackupScheduler.onServerStarted();
         try {
+            WorldOpenLock.take(server);
+        } catch (RuntimeException e) {
+            Log.warn("Could not record that the world is open: {}", e.getMessage());
+        }
+        try {
             finalizeDeferredRestoreCleanup(server);
         } catch (Exception e) {
             Log.error("Failed to finalize deferred restore cleanup", e);
@@ -607,6 +612,7 @@ public class BackupProcess {
      */
     public static void onServerShutdownComplete(ServerPlatform server) {
         onServerStopping(server);  // if the server never said it was stopping (a crash)
+        WorldOpenLock.release();
         boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
         if (client && SingleplayerRestoreFlow.waiting()) {
             final long stopped = System.currentTimeMillis();

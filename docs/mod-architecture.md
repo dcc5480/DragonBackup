@@ -245,6 +245,7 @@ mod keeps everything slow off it. Each slow part is a thread of its own, named
 | `StoreMove` | Moves the backups when `backupStore` changes; backups and restores wait for it. |
 | `RestoreLockout` | Disconnects players without a level every second during a restore. |
 | `RestoreSwap` | The swap after a singleplayer world closed ([above](#singleplayer-restores)), and the retries of a swap Windows refused. |
+| `WorldOpenLock` | Tells the command-line tool which world is open, so that it does not restore into it ([worlds that are open](java-engine.md#worlds-that-are-open)). Taken in `BackupProcess.onServerStarted`, released in `onServerShutdownComplete` (on Bukkit, when the process ends). |
 | `SaveKeepAlive`, `WatchdogKeepAlive` | Keep a watchdog from stopping the server during a long save ([Watchdogs](#watchdogs)). |
 | `RegionForce` | Forces to the disk the region files a Bukkit 1.16-1.17 save wrote without `DSYNC`. |
 | `Shutdown`, `StopRecompression`, `WorldRestoreShutdownHook` | Shutdown hooks: stop a running backup, kill a recompression (a group is replaced whole or not at all), start the restore helper once the game exits. |

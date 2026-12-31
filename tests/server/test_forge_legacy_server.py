@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from harness.server import TestServer, built_forge_legacy_mod_jar
+from harness.server import TestServer, built_forge_legacy_mod_jar, refuses_restore_while_open
 from harness.world import day_time
 from java_cli import cli
 
@@ -37,8 +37,9 @@ def test_legacy_forge_backup_captures_unsaved_changes(tmp_path, mc_version):
                                      timeout=900, start=mark)
         assert 'complete' in result, result
         server.command('time set 20000')
+        store = server.root / 'dragon_backups' / 'survival'
+        refuses_restore_while_open(server, store)
 
-    store = server.root / 'dragon_backups' / 'survival'
     assert (store / 'store.db').exists(), sorted(p.name for p in (server.root / 'dragon_backups').iterdir())
     restored = tmp_path / 'restored'
     proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))

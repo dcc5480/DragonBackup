@@ -1318,16 +1318,30 @@ final class ModCommands {
     /** How to restore anyway, after a restore refused for space (the mods name their own way). */
     static final String RESTORE_ANYWAY = "(--keep-free 0 restores anyway, if you accept that the disk may fill up.)";
 
-    @SuppressWarnings("unchecked")
     int restore(Main.ArgsView a, Path storePath) throws IOException {
         if (a.positional().size() < 2) {
             throw new Main.UsageException("restore needs SNAPSHOT and OUTPUT");
         }
         int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
+        if (a.one("--swap-into") != null) {
+            // The mods restore into a folder of their own, and swap it in once the world is closed.
+            return restoreInto(a, storePath, version, output, false);
+        }
+        Path gameFolder = path(a.one("--game-folder-output"));
+        Path open = a.flag("--restore-game-folder") && gameFolder != null ? OpenWorld.in(gameFolder) : null;
+        if (open != null) {
+            throw new IOException(OpenWorld.refusal(open));  // before the world is restored too
+        }
+        try (java.io.Closeable held = OpenWorld.hold(output)) {
+            return restoreInto(a, storePath, version, output, true);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private int restoreInto(Main.ArgsView a, Path storePath, int version, Path output, boolean commandLine) throws IOException {
         // From the command line, a restore that fails sets aside what it wrote into a new folder (the mods,
         // with --swap-into, clean up after their own); writing: the folder being written, while it is new.
-        boolean commandLine = a.one("--swap-into") == null;
         Path writing = commandLine && emptyOrMissing(output) ? output : null;
         Path progressFile = path(a.one("--progress-file"));
         boolean restoreEnvironment = a.flag("--restore-game-folder");
@@ -1449,8 +1463,9 @@ final class ModCommands {
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
-                writing = commandLine && emptyOrMissing(envOutput) ? envOutput : null;
-                try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
+                try (java.io.Closeable held = commandLine ? OpenWorld.hold(envOutput) : null;
+                     BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
+                    writing = commandLine && emptyOrMissing(envOutput) ? envOutput : null;
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
                     envRestorer.onFileProcessed = restoreProgress(progress, meter, false);
@@ -1750,13 +1765,19 @@ final class ModCommands {
         return v instanceof Number ? ((Number) v).longValue() : 0;
     }
 
-    @SuppressWarnings("unchecked")
     int restoreFiles(Main.ArgsView a, Path storePath) throws IOException {
         if (a.positional().size() < 2) {
             throw new Main.UsageException("restore-files needs SNAPSHOT and OUTPUT");
         }
         int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
+        try (java.io.Closeable held = OpenWorld.hold(output)) {
+            return restoreFilesInto(a, storePath, version, output);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private int restoreFilesInto(Main.ArgsView a, Path storePath, int version, Path output) throws IOException {
         Path writing = emptyOrMissing(output) ? output : null;  // set aside if the restore fails (restore)
         List<String> patterns = a.all("--path");
         if (patterns.isEmpty()) {

@@ -217,6 +217,17 @@ def restore_state_file(root: Path) -> Path:
     return root / '.dragonbackup-restore-sessions' / f'dragonbackup_restore_state_{root.name}.json'
 
 
+def refuses_restore_while_open(server, store, snapshot=0) -> None:
+    """The command line does not restore into the world this server has open, and changes nothing
+    beside it: Minecraft's own lock says it is open from 1.16 on, the mod's before (WorldOpenLock)."""
+    from java_cli import cli
+    for command in (['restore-chunks', snapshot, server.world, '--from', '0,0', '--to', '0,0', '--force'],
+                    ['restore', snapshot, server.world]):
+        proc = cli('--store', store, *command)
+        assert proc.returncode == 1 and 'Minecraft has the world' in proc.stderr, (command, proc.stdout + proc.stderr)
+    assert not list(server.world.parent.glob(server.world.name + '.*')), 'something was moved aside or copied'
+
+
 def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
     """The restore state the mod writes (restore_state_file), once its status is one of statuses. Any end but "swapped" is printed with why and the restore helper's log (pytest
     shows a failed test's output)."""

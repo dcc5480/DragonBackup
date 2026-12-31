@@ -19,6 +19,8 @@ a page of their own.
 │   ├── dragonbackup-worlds.json         each world's schedule, last backup and progress history
 │   ├── dragonbackup-players.json        each player's choices (whether they see the progress bar)
 │   ├── dragonbackup-problems.json       the last errors and warnings (/dragonbackup problems)
+│   ├── session.lock                     locked while a world is open, and names it, so that the
+│   │                                    command-line tool does not restore into it
 │   ├── rules/
 │   │   ├── world-backup.txt             what world backups leave out, every world
 │   │   ├── world-restore.txt            what world restores keep, every world
@@ -77,7 +79,7 @@ The same as singleplayer, with these differences:
 <server folder>/
 ├── plugins/DragonBackup/                in place of config/dragonbackup/, the same files
 │   ├── dragonbackup.json, store-location.json, dragonbackup-worlds.json, dragonbackup-players.json,
-│   │   dragonbackup-problems.json
+│   │   dragonbackup-problems.json, session.lock
 │   ├── dragonbackup-ops.json            permission levels
 │   ├── rules/                           the four rule files
 │   └── cli/dragonbackup-cli-<id>.jar

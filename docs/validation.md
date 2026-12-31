@@ -104,7 +104,7 @@ rebuilt from, so the damaged rows can be found:
 chunk region/r.0.0.mca:3,7 v12: rebuilt from full v4 + diffs v8, v12 does not match the hash recorded for v12
 ```
 
-Restores and `verify` print the first 20 such problems. `restore` (as the mods run it) also
+Restores and `verify` print the first 20 such problems. `restore` (as the mod runs it) also
 lists them all, up to 10,000, in the store's log (`private/logs/`).
 
 ## Checking a snapshot against the world: `validate`
@@ -113,8 +113,8 @@ lists them all, up to 10,000, in the store's log (`private/logs/`).
 dragonbackup --store <store> validate <snapshot> <world> [--full-validate]
 ```
 
-`validate` answers one question: does this snapshot reproduce this world? The mods run it after
-every backup (setting `validate`), against the temporary copy of the world they just backed up.
+`validate` answers one question: does this snapshot reproduce this world? The mod runs it after
+every backup (setting `validate`), against the temporary copy of the world it just backed up.
 
 - **New versions** (everything the snapshot itself stored) are read back from the store and
   compared with the world: chunks stored whole byte for byte, diff chains by rebuilding the
@@ -136,8 +136,8 @@ every backup (setting `validate`), against the temporary copy of the world they 
   hash is the one stored, was compared then and is not read a second time.
 - `--full-validate` rebuilds the versions taken over too, and reads every file.
 
-A snapshot that does not validate fails the backup. After a world backup the mods keep the
-temporary copy for a look, and say where in chat ([troubleshooting](troubleshooting.md)).
+A snapshot that does not validate fails the backup. After a world backup the mod keeps the
+temporary copy so that you can look at it, and says in chat where it is ([troubleshooting](troubleshooting.md)).
 
 ## Checking the store on its own: `verify --deep`
 
@@ -153,7 +153,7 @@ broken diff chains and restore bugs. With `all`, each stored version is checked 
 many snapshots name it. Without `--deep`, `verify` only checks that every version a snapshot
 names is in the store.
 
-The mods run the same check on a part of the store after each backup, so that damage is found
+The mod runs the same check on a part of the store after each backup, so that damage is found
 without anyone asking ([damaged backups](storage.md#damaged-backups)).
 
 ## How the checks relate
@@ -166,15 +166,18 @@ without anyone asking ([damaged backups](storage.md#damaged-backups)).
 | The check of each mirror | After each backup, in the background, 1/24 of the mirror each time (`mirrorCheckEvery`) | The same in the mirror, and anything the mirror is missing |
 | `verify --deep` | When you run it | Damaged store data and broken chains, in any snapshot |
 
-The diff check runs in memory, before anything is written. Validation reads the snapshot back
-from the store, so it checks the whole way data takes into the store. The two overlap on
-purpose. Full validation adds little: versions taken over were validated when first stored,
+The diff check runs in memory, before anything is written, so it cannot notice a mistake made
+while writing. Validation reads the finished snapshot back from the store and compares it with the
+world, so it notices a mistake in any step of the backup: reading the world, making the diffs or
+writing to the store. The two overlap on purpose. Full validation adds little: versions taken over were validated when first stored,
 and the check of the store and `verify --deep` check stored data again. That is why it is off by default.
 
 ## Checking a restored world by hand
 
-`tools/compare_worlds.py` (in the source repository) compares two folders at the level the
-guarantee covers: chunk NBT, timestamp tables and file bytes.
+`tools/compare_worlds.py` (in the source repository) compares two world folders and lists every
+difference. It compares what a restore promises to bring back exactly: the data of each chunk, the
+timestamps in region files, and the bytes of every other file. It does not report differences that
+[do not matter](#what-byte-exact-means), such as where in a region file a chunk is.
 
 ```bash
 python3 tools/compare_worlds.py <original world> <restored world>
@@ -182,8 +185,9 @@ python3 tools/compare_worlds.py <original world> <restored world>
 
 ## Why compare bytes
 
-Validation compares bytes, not decoded worlds. An early version decoded both sides with the
-same code and compared the results, so any bug in that code was invisible to validation. Two
+Validation compares the stored bytes, not what they mean. An early version of Dragon Backup used
+its own NBT reader to decode both the world and the backup, and compared the results. If that reader
+had a bug, it misread both sides in the same way, and they still looked equal. Two
 real bugs passed that way while producing broken worlds: restored 1.21.11 chunks with block
 arrays of the wrong length, and restored 1.14 chunks whose integer and float tags had changed
 type. Comparing bytes does not depend on any of the code it checks, and it is faster too.

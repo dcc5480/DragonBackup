@@ -7,7 +7,7 @@ import time
 import pytest
 
 from harness.server import (TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
-                            wait_for_restore_state)
+                            refuses_restore_while_open, wait_for_restore_state)
 from harness.world import block_at, day_time, level_data, read_chunk
 from java_cli import cli
 
@@ -57,6 +57,7 @@ def test_backup_captures_unsaved_changes_and_restores_in_game(tmp_path, mc_versi
         assert 'complete' in result, result
 
         store = next((server.root / 'dragon_backups').glob('*/store.db')).parent
+        refuses_restore_while_open(server, store)
         restored = tmp_path / 'restored'
         proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
         assert proc.returncode == 0, proc.stdout + proc.stderr

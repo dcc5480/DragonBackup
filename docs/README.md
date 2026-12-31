@@ -3,7 +3,7 @@
 For players and server operators:
 
 - [Installing](install.md): which jar you need, and where to put it
-- [Using Dragon Backup](guide.md): commands, who can use them, backing up, scheduling,
+- [Using Dragon Backup: a guide](guide.md): commands, who can use them, backing up, scheduling,
   restoring
 - [Settings](settings.md): every setting and its default
 - [What is backed up](what-is-backed-up.md): what is left out, rules, the private section,

@@ -76,8 +76,8 @@ defaults. Mods can keep other secrets, such as tokens or passwords in their conf
 backups cannot recognize: leave those out with a [rule](#leaving-more-out) if the backups may
 be shared.
 
-**Some names are never backed up**, whatever the rules say: `session.lock` (the game's lock,
-rewritten whenever a world opens, and unreadable on Windows while the game runs),
+**Some names are never backed up**, whatever the rules say: `session.lock` (the lock of an open
+world, which the game writes again whenever a world opens; Dragon Backup keeps one in its settings folder too),
 `.DS_Store`, `Thumbs.db` and `desktop.ini` (folder views macOS and Windows keep and
 recreate), and names starting with `._` (where macOS keeps a file's extended attributes on
 some drives).
@@ -329,7 +329,7 @@ A restore puts back exactly what was backed up, programs included:
 - **A restore of the game folder brings back its mods and resource packs as they were.** A
   mod or pack you removed since, for example because it turned out to be unsafe, comes back
   with it. Check `mods/` after such a restore.
-- **Restore someone else's backups as you would install their modpack or world.** An
+- **Restore someone else's backups as you would install their modpack or world.** A
   game folder backup holds mods and scripts, programs that run with your account's rights
   when the game starts: restore one only from a source you would trust with a modpack. A
   world can hold data packs (which run game commands) and chunks or items made to crash or

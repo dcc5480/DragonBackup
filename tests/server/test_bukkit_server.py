@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from harness.fetch import release
-from harness.server import (TestServer, built_bukkit_plugin_jar, restore_state_file, stop_before_the_swap, kept_by_restore, wait_for_restore_state,
+from harness.server import (TestServer, built_bukkit_plugin_jar, restore_state_file, stop_before_the_swap, kept_by_restore, refuses_restore_while_open,
+                            wait_for_restore_state,
                             wait_until_gone)
 from harness.world import block_at, day_time, dimension
 from files_doc import assert_documented
@@ -162,7 +163,8 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',
                                      timeout=900, start=mark)
         assert 'complete' in result, result
-    store = server.root / 'dragon_backups' / LEVEL
+        store = server.root / 'dragon_backups' / LEVEL
+        refuses_restore_while_open(server, store)
     restored = tmp_path / 'restored'
     proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr

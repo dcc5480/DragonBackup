@@ -130,6 +130,33 @@ the store open before it takes the lock, so once it has the lock it opens the da
 and reads the list of regions anew (`BackupStore.openAfresh`): the edit it waited for may have
 put a compacted database in the old one's place, or removed regions. The lock is Java's
 byte-range lock, or where that is refused (macOS's SMB client) SQLite's lock on the same file.
+A backup that has to wait says so.
+
+Restores take no lock on the store, which they only read. Run while a delete erases their
+snapshot, they fail on what is missing, as a restore of an incomplete snapshot does, and set
+aside what they wrote.
+
+### Worlds that are open
+
+Commands that people run on a world folder look whether the game has it open (`OpenWorld`).
+Restores (`restore`, `restore-files`, `restore-chunks` except with `--dry-run`) refuse the
+folder of an open world, or one that holds an open world (a server folder, or `saves/` in a
+game folder); `backup` prints a note, or a warning if the world was opened meanwhile. Two locks
+tell:
+
+- `session.lock` in the world, which Minecraft keeps locked from 1.16 on;
+- `session.lock` in the mod's settings folder (`config/dragonbackup/`, or `plugins/DragonBackup/`),
+  which the mod keeps locked while a world is open and which lists that world's folders
+  (`WorldOpenLock` in mod-common). It is for Minecraft before 1.16, whose own `session.lock`
+  holds only a time. The locked byte is far past the end of the file, as Windows lets nobody
+  read a locked one. No backup or copy takes a file of this name.
+
+The system releases both when the process ends, so a crash leaves nothing behind. A file that
+cannot be locked (a drive without locks) counts as not locked. While it writes, a restore holds
+the world's own `session.lock`, so that Minecraft 1.16 and later do not open the world, and a
+lock in the system's temporary folder named after the output folder, so that a second restore
+into that folder is refused. The restores the mods run (`--swap-into`) write into a folder of
+their own and wait for the world to close before the swap, so none of this applies to them.
 
 ### Stores on network drives
 
@@ -1665,16 +1692,16 @@ machine.
 | Sources found | 543: 218 world folders and 325 zips |
 | Unreadable (skipped) | 112 zips cut off while they were copied: 4 archives, each in many copies |
 | Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before. Of the sources, 147 are distinct copies (82 world folders, 57 zips from a backup mod, 8 others); the rest repeat them, so their snapshots store nothing new |
-| World store | 6.9 GiB (1.7 million stored chunk versions) |
-| World and game folder stores together | 7.6 GiB |
+| Dragon Backup's store of the world | 6.9 GiB (1.7 million stored chunk versions) |
+| Dragon Backup's stores of the world and the game folder, together | 7.6 GiB |
 | The server's rsnapshot backups of the world, for comparison (each unchanged file stored once, measured with `du -sch`) | 36 GiB for its 82 copies of the world folder: about 0.34 GiB per copy beyond the latest world's 8.6 GiB, an average over copies made hours to weeks apart. Copies of the zips a backup mod made are left out, as rsnapshot stores each new zip whole. |
-| Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added, in hours when little changed: a rough baseline, not a bound. Exploring stores every new chunk whole, and mods that change the world on their own add more. |
-| Unchanged copies | 2.7 s each, 2-3 KiB of manifest |
+| Dragon Backup's hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added, in hours when little changed: a rough baseline, not a bound. Exploring stores every new chunk whole, and mods that change the world on their own add more. |
+| Dragon Backup's backups of a copy identical to the one before | 2.7 s each; each adds 2-3 KiB (its manifest) |
 | Total time | 6 h: extracting zips 1.9 h, backups 1.6 h, validation 0.5 h, restore checks 0.6 h, `verify all --deep` 1 h |
 
 Every snapshot was validated against its source and restored in memory to be compared byte
-for byte; the final `verify all --deep` passed with no errors. Where the world store's
-bytes went (6.5 GiB stored in all):
+for byte; the final `verify all --deep` passed with no errors. What the space in
+Dragon Backup's store of the world is used for (6.5 GiB stored in all):
 
 | | Stored | Share |
 |---|---|---|

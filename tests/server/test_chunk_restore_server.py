@@ -15,7 +15,7 @@ import pytest
 
 from harness.server import (TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_forge_modern_mod_jar,
                             fabric_api_jar_for,
-                            built_neoforge_mod_jar)
+                            built_neoforge_mod_jar, refuses_restore_while_open)
 from harness.world import block_at, dimension
 from test_fabric_server import wait_for_restore_state
 from java_cli import cli
@@ -90,6 +90,7 @@ def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
         result = server.wait_for_log(r'Backup succeeded|Backup failed|Backup #\d+ complete|Backup complete \(',
                                      timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
+        refuses_restore_while_open(server, server.root / 'dragon_backups' / LEVEL)
 
         # A backup of only the chunk, with a note; the rest of it lists snapshot 0.
         x, z = RESTORED[0], RESTORED[2]
