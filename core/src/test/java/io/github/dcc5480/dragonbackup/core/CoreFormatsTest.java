@@ -72,8 +72,8 @@ class CoreFormatsTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void policyMatchesPathspecVectors() throws IOException {
-        List<Object> sets = (List<Object>) Json.parse(resource("pathspec-vectors.json"));
+    void policyMatchesVectors() throws IOException {
+        List<Object> sets = (List<Object>) Json.parse(resource("ignore-vectors.json"));
         for (Object o : sets) {
             Map<String, Object> set = (Map<String, Object>) o;
             List<String> patterns = new ArrayList<>();

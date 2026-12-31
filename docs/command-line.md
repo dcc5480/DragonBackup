@@ -283,12 +283,14 @@ The finer points, for anyone writing patterns by script or porting them:
 - **`*` stays within one folder**, `**` crosses any number: `config/*.toml` takes
   `config/a.toml` but not `config/sub/b.toml`; `config/**/*.toml` takes both, as do
   `**/logs` (a `logs` anywhere) and `a/**/b` (`a/b` and `a/x/y/b`). `*` alone takes
-  everything.
+  everything. `a/**` takes the folder `a` too, not only what is in it as in Git. Stars that
+  share a name with other characters, or three and more, are plain `*`.
 - **One character**: `?` (not `/`), `[abc]`, `[a-z]`, `[!x]` or `[^x]` (anything but `x`).
-  POSIX classes such as `[[:alpha:]]` are not supported (they take nothing), and a `/`
-  cannot be inside `[...]`: it ends a folder name there, so `[!/]log` takes nothing. `?`
-  cannot come first on the command line (rule files use it as a mark): write a bracket such
-  as `[!x]log` instead.
+  In `[...]`, a `]` that comes first (`[]a]`) or after a `\` is one of the choices. A `[`
+  with no `]` after it is a plain `[`. POSIX classes such as `[[:alpha:]]` are not supported,
+  and a `/` cannot be inside `[...]`: it ends a folder name there, so `[!/]log` takes nothing.
+  `?` cannot come first on the command line (rule files use it as a mark): write a bracket
+  such as `[!x]log` instead.
 - **`\` makes the next character plain**: `x\[1].txt` for `x[1].txt` (without it, `[1]` is
   a choice of one character; the `]` needs no `\`, as it is special only after a `[`), `\*`, `\#`, `\!`, and `\ ` for a space at the end. A pattern
   ending in a lone `\` is not valid: refused on the command line, and in a rule file ignored

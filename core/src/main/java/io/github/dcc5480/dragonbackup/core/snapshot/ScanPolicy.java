@@ -10,11 +10,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
- * Which paths a backup skips, using gitignore semantics (as the pathspec library's
- * "gitignore" matcher, whose test vectors CoreFormatsTest checks): the last matching pattern wins and "!" negates. Built from
+ * Which paths a backup skips, using gitignore semantics (IgnorePattern): the last
+ * matching pattern wins and "!" negates. Built from
  * default patterns, rule files, extra patterns and excluded paths (the store itself, world
  * folders inside a game folder, ...).
  */
@@ -258,8 +257,8 @@ public final class ScanPolicy {
         String p = pattern.trim();
         Boolean privately = null;
         if (p.startsWith(">")) {
-            Compiled.Rule rule = GitWildMatch.compile(p.substring(1));
-            return rule == null || !rule.include ? null : new Compiled.Rule(rule.regex, true, null, true);
+            IgnorePattern links = IgnorePattern.parse(p.substring(1));
+            return links == null || !links.include ? null : new Compiled.Rule(links, null, true);
         } else if (p.startsWith("?!")) {
             return null;
         } else if (p.startsWith("!?")) {
@@ -272,8 +271,8 @@ public final class ScanPolicy {
         if (privately != null && p.trim().length() < 2) {
             return null;
         }
-        Compiled.Rule rule = GitWildMatch.compile(literalMark(p));
-        return rule == null ? null : new Compiled.Rule(rule.regex, rule.include, privately);
+        IgnorePattern parsed = IgnorePattern.parse(literalMark(p));
+        return parsed == null ? null : new Compiled.Rule(parsed, privately, false);
     }
 
     private static String normalizePolicyPath(String path) {
@@ -413,7 +412,7 @@ public final class ScanPolicy {
                     + " write \\# for a name that starts with #";
         }
         try {
-            GitWildMatch.compile(literalMark(pattern));
+            IgnorePattern.parse(literalMark(pattern));
         } catch (IllegalArgumentException e) {
             return option + " " + pattern + ": not a valid pattern (a \"\\\" must be followed by the character it stands for)";
         }
@@ -452,15 +451,15 @@ public final class ScanPolicy {
     }
 
     /**
-     * Compiles gitignore patterns as given (pathspec.PathSpec.from_lines), except that a
+     * Compiles gitignore patterns as given, except that a
      * leading "\?" or "\>" is the character itself, as in a rule file.
      */
     public static Compiled compilePatterns(List<String> patterns) {
         List<Compiled.Rule> rules = new ArrayList<>();
         for (String p : patterns) {
-            Compiled.Rule rule = GitWildMatch.compile(literalMark(p));
-            if (rule != null) {
-                rules.add(rule);
+            IgnorePattern pattern = IgnorePattern.parse(literalMark(p));
+            if (pattern != null) {
+                rules.add(new Compiled.Rule(pattern, null, false));
             }
         }
         return new Compiled(rules);
@@ -469,24 +468,16 @@ public final class ScanPolicy {
     /** A compiled policy. */
     public static final class Compiled {
         static final class Rule {
-            final Pattern regex;
+            final IgnorePattern pattern;
             final boolean include;
             /** "?" rules: true; "!?" rules: false; others: null (privacy unchanged). */
             final Boolean privately;
             /** ">" rules: links to back up through. */
             final boolean follow;
 
-            Rule(Pattern regex, boolean include) {
-                this(regex, include, null);
-            }
-
-            Rule(Pattern regex, boolean include, Boolean privately) {
-                this(regex, include, privately, false);
-            }
-
-            Rule(Pattern regex, boolean include, Boolean privately, boolean follow) {
-                this.regex = regex;
-                this.include = include;
+            Rule(IgnorePattern pattern, Boolean privately, boolean follow) {
+                this.pattern = pattern;
+                this.include = pattern.include;
                 this.privately = privately;
                 this.follow = follow;
             }
@@ -508,8 +499,9 @@ public final class ScanPolicy {
          * trailing '/') is to be backed up through: a ">" rule names it, as a file or folder.
          */
         public boolean follows(String relative) {
+            String[] names = IgnorePattern.split(relative);
             for (Rule rule : follows) {
-                if (rule.regex.matcher(relative).matches() || rule.regex.matcher(relative + "/").matches()) {
+                if (rule.pattern.matches(names, true)) {
                     return true;
                 }
             }
@@ -532,8 +524,10 @@ public final class ScanPolicy {
          */
         public boolean isPrivate(String relative) {
             boolean result = false;
+            String[] names = IgnorePattern.split(relative);
+            boolean folder = relative.endsWith("/");
             for (Rule rule : rules) {
-                if (rule.privately != null && rule.regex.matcher(relative).matches()) {
+                if (rule.privately != null && rule.pattern.matches(names, folder)) {
                     result = rule.privately;
                 }
             }
@@ -583,161 +577,14 @@ public final class ScanPolicy {
                 return null;
             }
             Boolean result = null;
+            String[] names = IgnorePattern.split(relative);
+            boolean folder = relative.endsWith("/");
             for (Rule rule : rules) {
-                if (rule.regex.matcher(relative).matches()) {
+                if (rule.pattern.matches(names, folder)) {
                     result = rule.include;
                 }
             }
             return result;
-        }
-    }
-
-    /**
-     * A Java port of GitWildMatchPattern from pathspec
-     * (https://github.com/cpburnz/python-pathspec), Copyright (c) 2013-2026 Caleb P. Burns.
-     * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
-     * If a copy of the MPL was not distributed with this file, You can obtain one at
-     * https://mozilla.org/MPL/2.0/.
-     */
-    static final class GitWildMatch {
-        static Compiled.Rule compile(String pattern) {
-            String p;
-            if (pattern.endsWith("\\ ")) {
-                p = pattern.replaceAll("^\\s+", "");
-            } else {
-                p = pattern.trim();
-            }
-            if (p.startsWith("#") || p.isEmpty()) {
-                return null;
-            }
-            if (p.equals("/")) {
-                return null;
-            }
-            boolean include = true;
-            if (p.startsWith("!")) {
-                include = false;
-                p = p.substring(1);
-            }
-            if (p.startsWith("\\")) {
-                p = p.substring(1);
-            }
-            List<String> segs = new ArrayList<>(Arrays.asList(p.split("/", -1)));
-            boolean isDirPattern = !segs.get(segs.size() - 1).isEmpty() ? false : true;
-            for (int i = segs.size() - 1; i > 0; i--) {
-                if (segs.get(i - 1).equals("**") && segs.get(i).equals("**")) {
-                    segs.remove(i);
-                }
-            }
-            if (segs.size() == 2 && segs.get(0).equals("**") && segs.get(1).isEmpty()) {
-                segs.set(1, "*");
-            }
-            if (segs.get(0).isEmpty()) {
-                segs.remove(0);
-            } else if (segs.size() == 1 || (segs.size() == 2 && segs.get(1).isEmpty())) {
-                if (!segs.get(0).equals("**")) {
-                    segs.add(0, "**");
-                }
-            }
-            if (segs.isEmpty()) {
-                return null;
-            }
-            if (segs.get(segs.size() - 1).isEmpty() && segs.size() > 1) {
-                segs.set(segs.size() - 1, "**");
-            }
-            StringBuilder out = new StringBuilder("^");
-            boolean needSlash = false;
-            int end = segs.size() - 1;
-            for (int i = 0; i < segs.size(); i++) {
-                String seg = segs.get(i);
-                if (seg.equals("**")) {
-                    if (i == 0 && i == end) {
-                        out.append("[^/]+(?:/.*)?");
-                    } else if (i == 0) {
-                        out.append("(?:.+/)?");
-                        needSlash = false;
-                    } else if (i == end) {
-                        out.append("/.*");
-                    } else {
-                        out.append("(?:/.+)?");
-                        needSlash = true;
-                    }
-                } else if (seg.equals("*")) {
-                    if (needSlash) {
-                        out.append('/');
-                    }
-                    out.append("[^/]+");
-                    if (i == end) {
-                        out.append("(?:/.*)?");
-                    }
-                    needSlash = true;
-                } else {
-                    if (needSlash) {
-                        out.append('/');
-                    }
-                    out.append(translateSegment(seg));
-                    if (i == end) {
-                        out.append("(?:/.*)?");
-                    }
-                    needSlash = true;
-                }
-            }
-            out.append('$');
-            return new Compiled.Rule(Pattern.compile(out.toString(), Pattern.DOTALL), include);
-        }
-
-        static String translateSegment(String pattern) {
-            StringBuilder regex = new StringBuilder();
-            boolean escape = false;
-            int i = 0;
-            int end = pattern.length();
-            while (i < end) {
-                char c = pattern.charAt(i);
-                i++;
-                if (escape) {
-                    escape = false;
-                    regex.append(Pattern.quote(String.valueOf(c)));
-                } else if (c == '\\') {
-                    escape = true;
-                } else if (c == '*') {
-                    regex.append("[^/]*");
-                } else if (c == '?') {
-                    regex.append("[^/]");
-                } else if (c == '[') {
-                    int j = i;
-                    if (j < end && (pattern.charAt(j) == '!' || pattern.charAt(j) == '^')) {
-                        j++;
-                    }
-                    if (j < end && pattern.charAt(j) == ']') {
-                        j++;
-                    }
-                    while (j < end && pattern.charAt(j) != ']') {
-                        j++;
-                    }
-                    if (j < end) {
-                        j++;
-                        StringBuilder expr = new StringBuilder("[");
-                        char first = pattern.charAt(i);
-                        int k = i;
-                        if (first == '!' || first == '^') {
-                            expr.append('^');
-                            k++;
-                        }
-                        String body = pattern.substring(k, j - 1).replace("\\", "\\\\");
-                        body = body.replace("[", "\\[");
-                        expr.append(body).append(']');
-                        regex.append(expr);
-                        i = j;
-                    } else {
-                        regex.append("\\[");
-                    }
-                } else {
-                    regex.append(Pattern.quote(String.valueOf(c)));
-                }
-            }
-            if (escape) {
-                throw new IllegalArgumentException("Escape character found with no next character to escape: " + pattern);
-            }
-            return regex.toString();
         }
     }
 }
