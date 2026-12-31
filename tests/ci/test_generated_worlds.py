@@ -40,7 +40,7 @@ def test_a_world_of_your_own_comes_first(monkeypatch, tmp_path):
 
 def test_the_long_run_makes_a_missing_generated_world_before_the_steps_that_use_it(monkeypatch, tmp_path):
     _no_file(monkeypatch, tmp_path)
-    steps = long_run.ordered(long_run.builtin_steps(argparse.Namespace(soak_hours=2, soak_players=3)))
+    steps = long_run.ordered(long_run.builtin_steps(argparse.Namespace(quick=False, soak_hours=2, soak_players=3)))
     names = [s['name'] for s in steps]
     assert names.index('generate-medium') < names.index('full-disk')
     assert names.index('generate-large') < names.index('progress-check')
@@ -57,7 +57,7 @@ def test_the_long_run_makes_nothing_when_your_own_worlds_are_there(monkeypatch, 
     own = tmp_path / 'own'
     own.mkdir()
     (tmp_path / 'samples.json').write_text(json.dumps({'worlds': {'large': [str(own)], 'medium-1.21.11': str(own)}}))
-    names = [s['name'] for s in long_run.builtin_steps(argparse.Namespace(soak_hours=2, soak_players=3))]
+    names = [s['name'] for s in long_run.builtin_steps(argparse.Namespace(quick=False, soak_hours=2, soak_players=3))]
     assert 'generate-medium' not in names and 'generate-large' not in names and 'upgrade-own-12111' in names
 
 

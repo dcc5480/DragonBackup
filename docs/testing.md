@@ -615,6 +615,7 @@ does):
 | `DRAGONBACKUP_CLOUD_FOLDERS` | `test_cloud_folder_singleplayer.py` | folders inside synced ones to test in (skipped without) |
 | `DRAGONBACKUP_FAILURE_LOGS` | `tools/harness/failure_logs.py` | where a failed game test's logs are kept (the long run sets it) |
 | `DRAGONBACKUP_LEAN_CACHE=1`, `DRAGONBACKUP_LEAN_FREE_GB` | `tools/harness/lean.py` | delete cached games while less is free (`--lean` sets it; default 6 GB) |
+| `DRAGONBACKUP_TEST_SHARE=N/M` | `tools/harness/share.py` | run only this share of the versions in the in-game tests (`--quick` sets it) |
 | `DRAGONBACKUP_PROGRESS_TRACES` | `ProgressEstimateTraceTest` | folder of traces to replay (`tools/progress_check.py` sets it) |
 | `DRAGONBACKUP_DEBUG` | the command-line tool | prints the stack trace of an error |
 
