@@ -11,6 +11,7 @@
     "issues": "https://github.com/dcc5480/DragonBackup/issues"
   },
   "license": "MIT",
+  "icon": "dragonbackup.png",
   "environment": "*",
   "entrypoints": {
     "main": [

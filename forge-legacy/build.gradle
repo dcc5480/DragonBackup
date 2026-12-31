@@ -116,12 +116,14 @@ tasks.register('modJar', Jar) {
     }
     from('src/main/resources') {
         include 'mcmod.info'
-        expand 'mod_version': project.mod_version, 'mc_version': mc
+        // Minecraft 1.5.2 looks for it as a class resource, later ones in the mod's jar.
+        expand 'mod_version': project.mod_version, 'mc_version': mc,
+                'logo': (mc == '1.5.2' ? '/' : '') + 'dragonbackup.png'
     }
     from(coreCliJar) {
         into 'dragonbackup'
     }
-    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
+    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt', '../mod-common/src/main/resources/dragonbackup.png'
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
                 'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,

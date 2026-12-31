@@ -8,7 +8,7 @@
     "url":         "https://github.com/dcc5480/DragonBackup",
     "authorList":  ["David C. Chew (dcc5480)"],
     "credits":     "",
-    "logoFile":    "",
+    "logoFile":    "${logo}",
     "screenshots": [],
     "dependencies": []
   }

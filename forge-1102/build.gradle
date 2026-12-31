@@ -159,7 +159,7 @@ processResources {
 
 // java -jar <mod jar> runs the embedded engine's command-line interface.
 jar {
-    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
+    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt', '../mod-common/src/main/resources/dragonbackup.png'
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
                 'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,
