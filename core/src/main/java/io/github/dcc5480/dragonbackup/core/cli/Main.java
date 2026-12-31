@@ -840,17 +840,22 @@ public final class Main {
                                                  int checkEvery, int threads, Long keepFree, boolean automatic) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String dir : dirs) {
-            Path mirrors = Paths.get(dir).toAbsolutePath().normalize();
             if (store != null) {
-                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), checkEvery, threads,
+                out.add(syncMirror(store, mirrorOf(dir, store, false), checkEvery, threads,
                         "the backup itself is done", keepFree, automatic));
             }
             if (environmentStore != null) {
-                out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString()),
+                out.add(syncMirror(environmentStore, mirrorOf(dir, environmentStore, true),
                         checkEvery, threads, "the backup itself is done", keepFree, automatic));
             }
         }
         return out;
+    }
+
+    /** Where a store's mirror is in a mirror folder. */
+    static Path mirrorOf(String folder, Path store, boolean environment) {
+        Path mirrors = Paths.get(folder).toAbsolutePath().normalize();
+        return (environment ? mirrors.resolve("_environments") : mirrors).resolve(store.getFileName().toString());
     }
 
     private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads, String done,

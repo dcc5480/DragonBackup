@@ -672,6 +672,34 @@ public final class JarGroups {
         return new Hold(permits);
     }
 
+    /** The groups a jar's recipe needs, with those their entries are stored as changes to. */
+    static java.util.Set<Integer> needed(BackupStore store, byte[] recipe) throws IOException {
+        Reader reader = new Reader(store);
+        JarLayout.Recipe r = JarLayout.readRecipe(recipe);
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        java.util.ArrayDeque<Long> todo = new java.util.ArrayDeque<>();
+        todo.add(r.skeleton);
+        for (int i = 0; i < r.count; i++) {
+            todo.add(r.refs[i]);
+        }
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
+        while (!todo.isEmpty()) {
+            long ref = todo.poll();
+            if (!seen.add(ref)) {
+                continue;
+            }
+            out.add(group(ref));
+            Meta m = reader.meta(group(ref));
+            if (index(ref) >= m.count) {
+                throw new IOException("A stored jar names an entry its group does not hold (damaged)");
+            }
+            if (m.base[index(ref)] != 0) {
+                todo.add(m.base[index(ref)] - 1);
+            }
+        }
+        return out;
+    }
+
     /**
      * After files were deleted or replaced: groups no jar needs any more are deleted, and in
      * groups some of whose entries none needs, those bytes are overwritten with zeros (so what

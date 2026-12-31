@@ -172,9 +172,12 @@ flowchart TD
     scheck -- "no" --> done(["each mirror's and store's result in the notify file"])
     scheck -- "yes" --> part["StoreCheck.slice: an Nth of the store's own data<br>(RollingCheck.check)"]
     part --> bad{"damage not known yet, here<br>or found by a mirror's sync?"}
-    bad -- "no" --> done
-    bad -- "yes" --> full["StoreCheck.all: everything checked, then what fails once more<br>under the write lock and listed (StoreDamage);<br>read_all_next set, the copy index deleted"] --> done
-    done --> told{"damaged?"}
+    bad -- "no" --> known{"damage left from before,<br>and mirrors?"}
+    known -- "no" --> done
+    known -- "yes" --> mend
+    bad -- "yes" --> full["StoreCheck.all: everything checked, then what fails once more<br>under the write lock"] --> mend["what a mirror holds soundly put back,<br>each mirror in turn (MirrorSync.repairFrom)"]
+    mend --> rest["what is left listed (StoreDamage);<br>read_all_next set, the copy index deleted"] --> done
+    done --> told{"damage left?"}
     told -- "yes" --> repair(["an error in chat, and a backup starts<br>(storeDamaged)"])
 ```
 

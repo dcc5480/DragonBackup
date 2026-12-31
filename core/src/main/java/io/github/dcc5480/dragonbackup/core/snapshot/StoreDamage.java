@@ -43,6 +43,10 @@ public final class StoreDamage {
         this.jars = jar;
     }
 
+    public static StoreDamage of(Set<String> versions) {
+        return new StoreDamage(versions);
+    }
+
     public static String join(String[] ref) {
         return String.join("\n", ref);
     }
@@ -94,7 +98,7 @@ public final class StoreDamage {
     }
 
     /** Those of the list still damaged: a repaired row mends every version built on it. */
-    Set<String> remaining(BackupStore section) {
+    public Set<String> remaining(BackupStore section) {
         Set<String> out = new HashSet<>();
         for (String v : versions) {
             String problem = RollingCheck.problemIn(section, parts(v));

@@ -162,7 +162,7 @@ without anyone asking ([damaged backups](storage.md#damaged-backups)).
 |---|---|---|
 | Each diff before it is stored | Every diff | A diff that would not rebuild its chunk exactly (the whole chunk is stored instead) |
 | `validate` | After each backup | Anything between the diff engine and the store: a row written under the wrong key, a wrong reference in the snapshot, a chain that does not rebuild, a missing chunk or file |
-| The check of the store | After each backup, in the background, 1/24 of the store each time (`storeCheckEvery`) | Damaged store data and broken chains, in any snapshot; the next backup [repairs what it can](storage.md#damaged-backups) |
+| The check of the store | After each backup, in the background, 1/24 of the store each time (`storeCheckEvery`) | Damaged store data and broken chains, in any snapshot; it is then [repaired](storage.md#damaged-backups) from a mirror or from the world |
 | The check of each mirror | After each backup, in the background, 1/24 of the mirror each time (`mirrorCheckEvery`) | The same in the mirror, and anything the mirror is missing |
 | `verify --deep` | When you run it | Damaged store data and broken chains, in any snapshot |
 

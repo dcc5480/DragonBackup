@@ -422,11 +422,11 @@ names what does not. Beyond that:
 `mirrorFolders` and `backup --mirror` keep a second, complete copy of each store elsewhere,
 brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyond that:
 
-- **Repairing the store from its mirror.** The rolling check (`mirrorCheckEvery`) repairs the
+- **Repairing the store from its mirror on the command line.** The rolling check (`mirrorCheckEvery`) repairs the
   mirror from the store, copying only what passes its check, and reports damage found in the
-  store, which the mirror keeps a sound copy of. The next backup repairs the store from the
-  world (java-engine.md, "Damage in the store"), but what the world no longer has is put back
-  from the mirror by hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that
+  store, which the mirror keeps a sound copy of. In game, the store's own check then
+  puts that copy back (java-engine.md, "Damage in the store"); on the command line, and when the
+  database no longer opens, that is by hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that
   copies into the store the rows and files that fail there and pass in the mirror, under the
   store's write lock, would close that. Top-level manifests have no checksum: a damaged note
   or time that still parses is found (it differs from the other copy) but neither side can

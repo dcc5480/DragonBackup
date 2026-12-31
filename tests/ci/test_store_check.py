@@ -220,25 +220,82 @@ def test_a_check_cut_short_is_done_again_and_finds_the_damage(tmp_path):
     assert (store / 'private' / 'store-check.json').exists()
 
 
+TABLES = {'chunks': ('chunks', 'length(data) > 20'), 'files': ('files', 'length(data) > 20'), 'file_parts': ('file_parts', '1'),
+          'jar_groups': ('jar_groups', 'length(data) > 20'), 'private': ('files', 'length(data) > 20')}
+
+
+def sync(tmp_path, store, mirrors, every):
+    """A mod's step after a backup: (each mirror's result, the store's)."""
+    out = tmp_path / 'synced.json'
+    folders = [a for m in mirrors for a in ('--mirror', str(m))]
+    proc = cli('mod-mirror', '--store-path', str(store), *folders, '--check-store-every', str(every), '--notify-failure-path', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(out.read_text())
+    return result['mirrors'], result['stores'][0]
+
+
+@pytest.mark.parametrize('table', list(TABLES))
+def test_what_the_world_no_longer_has_is_repaired_from_a_mirror(tmp_path, table):
+    """Everything of a kind is damaged and the world is gone, so only the mirror can mend it: it
+    does, at once, and the store is byte for byte what it was. No backup has to repair anything."""
+    world, store, mirrors = tmp_path / 'world', tmp_path / 'store', tmp_path / 'mirrors'
+    make(world)
+    backup(store, world)
+    assert 'damaged' not in sync(tmp_path, store, [mirrors], 1)[1]
+    name, where = TABLES[table]
+    at = private(store) if table == 'private' else store
+    before = query(at, f'SELECT rowid, * FROM {name} ORDER BY rowid')
+    flip(at, name, where)
+    result = sync(tmp_path, store, [mirrors], 1)[1]
+    assert result['damaged'] > 0 and result['left'] == 0 and result['repaired'] == result['damaged'], result
+    assert query(at, f'SELECT rowid, * FROM {name} ORDER BY rowid') == before
+    assert not damaged(store) and not query(store, "SELECT 1 FROM store_meta WHERE key = 'read_all_next'")
+    restores_exactly(tmp_path, store, world)
+    mirror_results, result = sync(tmp_path, store, [mirrors], 1)
+    assert 'damaged' not in result and mirror_results[0]['ok'] and 'storeDamaged' not in mirror_results[0]
+
+
+def test_each_mirror_mends_what_the_others_cannot(tmp_path):
+    """Two mirrors, each damaged where the other is sound, and a third not connected: together
+    they mend the store. What none had is mended once the third is back."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    a, b, c = (tmp_path / f'mirror-{n}' for n in 'abc')
+    make(world)
+    backup(store, world)
+    sync(tmp_path, store, [a, b, c], 1000)
+    c.rename(tmp_path / 'away')
+    notes = "path = 'notes.txt'"
+    flip(a / 'store', 'files', notes)
+    flip(b / 'store', 'chunks', '1')
+    for m in (a, b):
+        flip(m / 'store', 'files', "path = 'data/big.bin'")
+    flip(store, 'files', notes)
+    flip(store, 'chunks', '1')
+    flip(store, 'files', "path = 'data/big.bin'")
+    chunks = len(query(store, 'SELECT 1 FROM chunks'))
+    result = sync(tmp_path, store, [a, b, c], 1)[1]
+    # big.bin, and same.bin, which is stored as the same content
+    assert result['damaged'] == chunks + 3 and result['left'] == 2, result
+    assert {v.split('\n')[1] for v in damaged(store)} == {'data/big.bin', 'data/same.bin'}
+    shutil.rmtree(c)  # (made anew meanwhile, from the damaged store)
+    (tmp_path / 'away').rename(c)
+    result = sync(tmp_path, store, [a, b, c], 1)[1]
+    assert 'damaged' not in result and result['repaired'] == 2 and result['left'] == 0, result
+    assert not damaged(store)
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+
+
 def test_damage_a_mirror_finds_in_the_store_is_looked_into_at_once(tmp_path):
     """The mirror's sync met it, not this time's part of the store: everything is checked now."""
     world, store, mirrors = tmp_path / 'world', tmp_path / 'store', tmp_path / 'mirrors'
     make(world)
     backup(store, world)
 
-    def sync(every):
-        out = tmp_path / 'synced.json'
-        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--check-store-every', str(every),
-                   '--notify-failure-path', str(out))
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        return json.loads(out.read_text())
-
-    assert 'damaged' not in sync(1)['stores'][0]
+    assert 'damaged' not in sync(tmp_path, store, [mirrors], 1)[1]
     flip(store, 'files', "path = 'notes.txt'")
     with contextlib.closing(sqlite3.connect(store / 'store.db')) as conn, conn:  # as after an edit: every row is compared
         conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('change_mark', 'another')")
-    result = sync(1000)
-    assert 'storeDamaged' in result['mirrors'][0], result
-    assert result['stores'][0]['damaged'] == 1
-    backup(store, world)
+    mirror_results, result = sync(tmp_path, store, [mirrors], 1000)
+    assert 'storeDamaged' in mirror_results[0], mirror_results
+    assert result['damaged'] == 1 and result['repaired'] == 1
     restores_exactly(tmp_path, store, world)

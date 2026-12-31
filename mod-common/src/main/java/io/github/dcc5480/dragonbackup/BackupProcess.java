@@ -4801,7 +4801,7 @@ public class BackupProcess {
                     helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
                     MirrorSyncs.start(null, notifyPath(notify, "environment_store_path"),
                         problem -> helper.warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false),
-                        (world, environment, versions) -> helper.storeDamaged(true, world, environment, versions));
+                        (world, environment, versions, repaired, left) -> helper.storeDamaged(true, world, environment, versions, repaired, left));
                     return;
                 }
 
@@ -6139,7 +6139,7 @@ public class BackupProcess {
             // is a problem, shown even when quiet.
             MirrorSyncs.start(notifyPath(notify, "store_path"), notifyPath(notify, "environment_store_path"),
                 problem -> warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false),
-                (world, environment, versions) -> storeDamaged(false, world, environment, versions));
+                (world, environment, versions, repaired, left) -> storeDamaged(false, world, environment, versions, repaired, left));
         }
 
         /**
@@ -6147,12 +6147,24 @@ public class BackupProcess {
          * for operators, and a new backup starts at once, as the world still has most of what is
          * damaged right after a backup. Not if one started for the same less than an hour ago
          * (a disk that fails faster than backups repair it), nor while the world closes or
-         * something else runs: the next backup repairs it then.
+         * something else runs: the next backup repairs it then. None is needed for what a mirror
+         * has repaired already.
          */
-        private void storeDamaged(boolean environmentOnly, boolean world, boolean environment, long versions) {
-            String found = "Damage found in the stored backups of " + (world && environment ? "this world and the game folder"
-                : environment ? "the game folder" : "this world") + ": " + versions + " stored chunk or file version(s) no longer match what was saved. ";
+        private void storeDamaged(boolean environmentOnly, boolean world, boolean environment, long versions, long repaired, long left) {
+            String whose = world && environment ? "this world and the game folder" : environment ? "the game folder" : "this world";
+            if (versions == 0L) {
+                notifyOps("§a" + repaired + " damaged version(s) in the stored backups of " + whose + " repaired from a mirror"
+                    + (left > 0L ? "; " + left + " left." : "."));
+                return;
+            }
             String check = " The disk may be failing, so check it.";
+            String found = "Damage found in the stored backups of " + whose + ": " + versions
+                + " stored chunk or file version(s) no longer match what was saved. "
+                + (left == 0L ? "All were repaired from a mirror." : repaired > 0L ? repaired + " were repaired from a mirror. " : "");
+            if (left == 0L) {
+                notifyOps("§c" + found + check);
+                return;
+            }
             String later = "§c" + found + "The next backup repairs what it can." + check;
             long until = System.currentTimeMillis() + 60_000L;
             while (isOperationRunning() && stopping.get() != server && System.currentTimeMillis() < until) {

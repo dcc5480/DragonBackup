@@ -208,10 +208,12 @@ checks an Nth of each store's own data, and the mod runs it for that even withou
 `--mirror`). The notification file gets `"stores": [{"store", "checked", "damaged"?,
 "example"?, "failed"?}, ...]`: `checked`: what this time's part was; `damaged`: how many stored
 versions are damaged, only when some were not known yet, and `example` the first of them;
-`failed`: why the store could not be checked. On `damaged` the mod shows an error ("Damage found
-in the stored backups of ...") and starts a backup, `--initiated-by check`, at most once an hour;
-while something else runs or the world closes, it leaves the repair to the next backup
-(java-engine.md, "Damage in the store").
+`repaired`: how many were repaired from the mirrors given; `left`: how many were not; `failed`:
+why the store could not be checked. `repaired` without `damaged`: a mirror not connected before
+has repaired what was known. On `damaged` the mod shows an error ("Damage found
+in the stored backups of ...") and, unless `left` is 0, starts a backup, `--initiated-by check`,
+at most once an hour; while something else runs or the world closes, it leaves the repair to the
+next backup (java-engine.md, "Damage in the store").
 
 ## Restores
 

@@ -985,7 +985,7 @@ final class ModCommands {
      * all of it once every N syncs). With --check-store-every N, an Nth of each store's own
      * data is checked too, with or without mirrors (StoreCheck; all of it if a mirror's sync
      * found damage in the store), and "stores": [{store, checked,
-     * damaged?, example?}] says what was found. Writes {"status": "success", "mirrors": [{path, ok,
+     * damaged?, example?, repaired? (from the mirrors), left?}] says what was found. Writes {"status": "success", "mirrors": [{path, ok,
      * message, checked?, verified?, damaged?}]} to the notification file; exits 0 even if a
      * mirror fails (each says why).
      */
@@ -1006,7 +1006,7 @@ final class ModCommands {
         for (Map<String, Object> m : mirrors) {
             damaged |= m.containsKey("storeDamaged");
         }
-        List<Map<String, Object>> stores = checkStoreEvery > 0 ? StoreCheck.stores(store, environmentStore, checkStoreEvery, threads, damaged)
+        List<Map<String, Object>> stores = checkStoreEvery > 0 ? StoreCheck.stores(store, environmentStore, a.all("--mirror"), checkStoreEvery, threads, damaged)
                 : Collections.<Map<String, Object>>emptyList();
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "success");
@@ -1016,7 +1016,8 @@ final class ModCommands {
         writeNotification(notifyPath, n);
         for (Map<String, Object> s : stores) {
             verbose(!quiet, "[mod-mirror] " + s.get("store") + ": checked " + s.get("checked")
-                    + (s.containsKey("damaged") ? "; " + s.get("damaged") + " damaged version(s): " + s.get("example") : ""));
+                    + (s.containsKey("damaged") ? "; " + s.get("damaged") + " damaged version(s): " + s.get("example") : "")
+                    + (s.containsKey("repaired") ? "; " + s.get("repaired") + " repaired from a mirror, " + s.get("left") + " left" : ""));
         }
         for (Map<String, Object> m : mirrors) {
             verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message")

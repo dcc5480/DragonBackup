@@ -171,9 +171,9 @@ backups and restores that failed, are there to find out what happened if the sto
   damaged mirror is a warning in chat, and the next sync copies the store's data over the
   damage, but only data that passes the store's own check, so damage in the store never
   replaces a sound copy in the mirror. Damage a sync finds in the store is a warning too, and
-  the whole store is then checked and [repaired from the world](#damaged-backups) as far as
-  possible. For what is left, restore from the mirror (`--store <folder>/<world>`), or move the
-  damaged store aside and copy the mirror in its place.
+  the whole store is then checked and [repaired from the mirrors and the world](#damaged-backups).
+  If the store is damaged beyond that, such that it no longer opens, restore from the mirror
+  (`--store <folder>/<world>`), or move the damaged store aside and copy the mirror in its place.
 - **After an edit** of the store on the command line (`remove`, `rewrite`, `delete` and the
   like), its mirrors are brought up to date right away, comparing the whole mirror with the
   store (reading the mirror once): those the game's settings list, if they are there already,
@@ -215,17 +215,19 @@ share again after the next backup.
 When it finds damage:
 
 1. It checks everything else in the store at once, to learn the full extent.
-2. It shows an error in chat, which `/dragonbackup problems` keeps for operators who are not
+2. With [mirrors](#mirrors), it replaces everything damaged that a mirror holds undamaged,
+   trying each mirror in turn.
+3. It shows an error in chat, which `/dragonbackup problems` keeps for operators who are not
    online.
-3. A new backup starts by itself. It reads the whole world and repairs every damaged chunk and
-   file that the world still has as it was stored, which also repairs the earlier backups that
-   use them. What has changed in the world since is stored again whole, so that this backup and
-   all later ones are complete.
+4. If anything is left to repair, a new backup starts by itself. It reads the whole world and
+   repairs every damaged chunk and file that the world still has as it was stored, which also
+   repairs the earlier backups that use them. What has changed in the world since is stored again
+   whole, so that this backup and all later ones are complete.
 
-What the world no longer has cannot be repaired from it. The backups that need it are kept, as
-everything else in them is sound, and restoring one of them stops and names the damage. If you
-have a [mirror](#mirrors), restore that backup from the mirror. In any case, check the disk: one
-that has damaged data once may do so again.
+What neither a mirror nor the world has cannot be repaired. The backups that need it are kept, as
+everything else in them is sound, and restoring one of them stops and names the damage. If a
+mirror was not connected at the time, connect it: the repair is tried again after each backup. In
+any case, check the disk: one that has damaged data once may do so again.
 
 ## When the disk is nearly full
 

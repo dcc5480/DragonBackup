@@ -556,8 +556,7 @@ def test_damage_in_the_store_is_never_copied_over_a_sound_mirror(tmp_path):
 def test_the_check_compares_snapshot_files_and_keeps_the_sound_copy(tmp_path):
     """The check compares, as each pass starts, each snapshot file the mirror and the store both have (same
     size and time) byte for byte: a mirror's payload that no longer reads (its gzip CRC) is
-    replaced by the store's; a store's that no longer reads is reported, and the mirror keeps
-    its own; two manifests that both read but differ are reported and left alone."""
+    replaced by the store's; a store's that no longer reads is replaced by the mirror's; two manifests that both read but differ are reported and left alone."""
     import json
     import os
     world = tmp_path / 'World'
@@ -596,9 +595,8 @@ def test_the_check_compares_snapshot_files_and_keeps_the_sound_copy(tmp_path):
 
     damage(payload, len(good) - 6)  # now the store's
     m = check()
-    assert 'damaged in the store' in m.get('files', ''), m
-    assert mirror_payload.read_bytes() == good
-    damage(payload, 0, good)  # put back
+    assert 'damaged in the store, replaced by the mirror' in m.get('files', ''), m
+    assert mirror_payload.read_bytes() == good and payload.read_bytes() == good
 
     [manifest] = (store / 'snapshots').glob('*.json')
     text = manifest.read_text()

@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.RollingCheck;
 import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.StoreDamage;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
@@ -33,6 +34,10 @@ import java.util.Set;
  * listed (StoreDamage). The next backup then reads the whole world, repairs what it has still
  * and stores nothing against the rest. Both read the store without its lock, so a backup started
  * meanwhile does not wait: only the damaged region files and files are checked again with it held.
+ *
+ * <p>With mirrors, what a mirror holds soundly is put back from it first (MirrorSync.repairFrom),
+ * each mirror asked for what those before it could not mend; only what is left is listed and
+ * waits for a backup. What stays listed is looked for in the mirrors again each time.
  */
 final class StoreCheck {
     /** In a store's private/ folder: how far the check of each section is. */
@@ -42,8 +47,8 @@ final class StoreCheck {
     private StoreCheck() {
     }
 
-    /** What a check says: {store, checked, damaged? (how many versions), example?}. */
-    static Map<String, Object> run(Path store, int every, int threads, boolean whole) {
+    /** What a check says: {store, checked, damaged? (how many versions), example?, repaired? (of them, from mirrors), left?}. */
+    static Map<String, Object> run(Path store, List<Path> mirrors, int every, int threads, boolean whole) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("store", store.toString());
         try {
@@ -51,7 +56,9 @@ final class StoreCheck {
             boolean found = slice(store, state, every, threads, out);
             if (found || whole) {
                 // Rare, and what waits for it is the repair: some more threads, still below everything else.
-                all(store, Math.max(threads, Runtime.getRuntime().availableProcessors() / 4), out);
+                all(store, Math.max(threads, Runtime.getRuntime().availableProcessors() / 4), mirrors, out);
+            } else if (!mirrors.isEmpty()) {
+                again(store, mirrors, out);
             }
             // Only now: cut short before (the computer turned off), the same part is checked again after the next
             // backup, and damage it found is found again.
@@ -123,7 +130,7 @@ final class StoreCheck {
     }
 
     /** Checks everything, then what fails once more with the lock held (no edit or backup changes it), and lists it. */
-    private static void all(Path store, int threads, Map<String, Object> out) throws IOException {
+    private static void all(Path store, int threads, List<Path> mirrors, Map<String, Object> out) throws IOException {
         Map<String, List<String>> suspects = new LinkedHashMap<>();
         try (BackupStore main = BackupStore.openReadOnly(store)) {
             for (String section : SECTIONS) {
@@ -136,6 +143,7 @@ final class StoreCheck {
             }
         }
         int damaged = 0;
+        int left = 0;
         int news = 0;
         String example = null;
         Map<String, Set<String>> lists = new LinkedHashMap<>();
@@ -163,11 +171,13 @@ final class StoreCheck {
                     for (String problem : again.problems) {
                         Log.warning("Damaged in the store: " + problem);
                     }
-                    lists.put(section, now);
+                    Set<String> remain = repair(s.store, section, mirrors, now);
+                    left += remain.size();
+                    lists.put(section, remain);
                 }
             }
             // The lists last: cut short before them, the damage still counts as not known and is found again.
-            if (news > 0) {
+            if (news > 0 && left > 0) {
                 main.setMeta(SnapshotCreator.READ_ALL_NEXT, "1");
                 main.flush();
                 CopyIndex.delete(store);
@@ -181,9 +191,90 @@ final class StoreCheck {
         if (news > 0) {
             out.put("damaged", (long) damaged);
             out.put("example", example);
-            Log.warning("The store " + store + " is damaged: " + damaged + " stored version(s) are not as they were stored. The next backup"
-                    + " reads the whole world and repairs what it can (a failing disk does this: check it)");
+            out.put("repaired", (long) damaged - left);
+            out.put("left", (long) left);
+            Log.warning("The store " + store + " is damaged: " + damaged + " stored version(s) are not as they were stored. "
+                    + (mirrors.isEmpty() ? "" : (damaged - left) + " repaired from a mirror. ")
+                    + (left == 0 ? "" : "The next backup reads the whole world and repairs what it can. ") + "(A failing disk does this: check it.)");
         }
+    }
+
+    /** What is known to be damaged since an earlier time, from a mirror that was not there then; not while the store is in use. */
+    private static void again(Path store, List<Path> mirrors, Map<String, Object> out) throws IOException {
+        boolean any = false;
+        try (BackupStore main = BackupStore.openReadOnly(store)) {
+            for (String section : SECTIONS) {
+                try (Section s = new Section(main, section, true)) {
+                    any |= s.store != null && !StoreDamage.read(s.store).isEmpty();
+                }
+            }
+        }
+        if (!any) {
+            return;
+        }
+        int repaired = 0;
+        int left = 0;
+        try (Closeable lock = BackupStore.writeLock(store, false)) {
+            if (lock == null) {
+                return;
+            }
+            try (BackupStore main = BackupStore.open(store)) {
+                for (String section : SECTIONS) {
+                    try (Section s = new Section(main, section, false)) {
+                        if (s.store == null) {
+                            continue;
+                        }
+                        Set<String> known = StoreDamage.read(s.store).versions;
+                        Set<String> remain = known.isEmpty() ? known : repair(s.store, section, mirrors, known);
+                        if (remain.size() < known.size()) {
+                            StoreDamage.write(s.store, remain);
+                        }
+                        repaired += known.size() - remain.size();
+                        left += remain.size();
+                    }
+                }
+            }
+        }
+        if (repaired > 0) {
+            out.put("repaired", (long) repaired);
+            out.put("left", (long) left);
+            Log.info("The store " + store + ": " + repaired + " damaged version(s) repaired from a mirror, " + left + " left");
+        }
+    }
+
+    /** Puts back what the mirrors hold soundly of these versions of a section, and returns those still damaged. */
+    private static Set<String> repair(BackupStore section, String name, List<Path> mirrors, Set<String> damaged) {
+        Set<String> left = damaged;
+        for (Path mirror : mirrors) {
+            if (left.isEmpty()) {
+                break;
+            }
+            if (!Files.isRegularFile(mirror.resolve(BackupStore.DB_FILENAME))) {
+                continue;  // its drive is not connected
+            }
+            int rows = 0;
+            try (BackupStore m = BackupStore.openReadOnly(mirror); Section s = new Section(m, name, true)) {
+                String id = section.storeId();
+                if (s.store == null || id == null || !id.equals(s.store.meta(MirrorSync.OF_KEY))) {
+                    continue;
+                }
+                for (String v : left) {
+                    String[] ref = StoreDamage.parts(v);
+                    if (RollingCheck.problemIn(s.store, ref) == null) {
+                        rows += MirrorSync.repairFrom(section, s.store, ref);
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.warning("The store could not be repaired from the mirror " + mirror + ": " + e.getMessage());
+            }
+            if (rows > 0) {
+                section.flush();
+                int before = left.size();
+                left = StoreDamage.of(left).remaining(section);
+                Log.info("From the mirror " + mirror + ": " + rows + " damaged row(s) replaced, " + (before - left.size()) + " of " + before + " version(s) sound again");
+            }
+        }
+        return left;
     }
 
     /** The store itself, or its private section (closed with this); store is null if there is none. */
@@ -226,11 +317,15 @@ final class StoreCheck {
     }
 
     /** Each store's check; whole: all of it now (something else found damage), not only a slice. */
-    static List<Map<String, Object>> stores(Path store, Path environmentStore, int every, int threads, boolean whole) {
+    static List<Map<String, Object>> stores(Path store, Path environmentStore, List<String> mirrorFolders, int every, int threads, boolean whole) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Path s : new Path[]{store, environmentStore}) {
             if (s != null && Files.isRegularFile(s.resolve(BackupStore.DB_FILENAME))) {
-                out.add(run(s, every, threads, whole));
+                List<Path> mirrors = new ArrayList<>();
+                for (String folder : mirrorFolders) {
+                    mirrors.add(Main.mirrorOf(folder, s, s != store));
+                }
+                out.add(run(s, mirrors, every, threads, whole));
             }
         }
         return out;

@@ -1476,8 +1476,8 @@ pass. A cursor that reaches the end waits for the other; then the pass has ended
 the snapshot files with the store's (`MirrorSync.compareFiles`): a file both have and a sync takes as the same (size and time)
 but whose bytes differ was damaged on one side. Payloads are gzip (their CRC checked to the
 end) and top-level manifests JSON (parsed): if only the store's reads, it replaces the
-mirror's; if only the mirror's, the store's damage is reported and the mirror keeps its
-copy; if both read (a damaged note or time in a manifest, which no hash covers) or neither
+mirror's; if only the mirror's, it replaces the store's (`replaceDamaged`, under the store's write lock;
+while a backup or edit holds that, it is only reported); if both read (a damaged note or time in a manifest, which no hash covers) or neither
 does, both are left as they are and it is reported. The logs, the failed runs' status
 files and the copy index, which record no hash, are compared the same way (`compareLocal`):
 a mirror's copy that no longer reads (a status file's JSON, a `.gz` log's CRC) is replaced by
@@ -1490,10 +1490,8 @@ the store to say whether the store's copy is sound; the slice after that sync ch
 damaged region files and files again first, once, so a repair is confirmed at once and damage
 the store shares is not reported at every sync. On a 2.6 GB mirror (an M3 Pro) a sync with
 a whole pass took about 5.5 s, against 4.2 s for `verify all --deep` and 0.4 s for the sync
-alone; a sync with a 24th took about 0.8 s. Nothing here writes the
-store: one found damaged is checked all through at once (next section) and repaired from the
-world by the next backup; what the world no longer has is restored from the mirror by hand
-([future-work.md](future-work.md)). Tests:
+alone; a sync with a 24th took about 0.8 s. A store found
+damaged is checked all through at once and repaired (next section). Tests:
 `test_mirrors.py`.
 
 ## Damage in the store
@@ -1527,7 +1525,17 @@ is damaged and everything stored as a change against it, but not the versions on
 of the tree of changes. `read_all_next` is set and the copy index deleted, so the next backup
 reads the whole world.
 
-**The next backup** (`SnapshotCreator`), which the mods start at once, treats a listed version
+**From the mirrors.** Before anything is listed, still under the write lock, each mirror given
+(`--mirror`) is asked for the damaged versions those before it could not mend. A version that
+passes the check in the mirror is sound there, so the rows it is made of (its own, a large
+file's parts, a jar's groups) replace the store's (`MirrorSync.repairFrom`), but only where the
+data is all that differs: a row whose recorded hash or form is another was changed by an edit
+the mirror has not had yet. Then the versions are checked again in the store, and those still
+damaged go to the next mirror. If none is left, nothing is listed and no backup is needed.
+What stays listed is looked for in the mirrors again after each backup, as one may not have
+been connected.
+
+**The next backup** (`SnapshotCreator`), which the mods start at once if anything is left, treats a listed version
 as if it were not there: it is not taken over as unchanged, no change is stored against it, and
 nothing refers to it as the same content. For each it has two ways:
 

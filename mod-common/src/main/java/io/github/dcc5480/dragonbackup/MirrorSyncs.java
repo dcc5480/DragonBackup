@@ -43,8 +43,12 @@ final class MirrorSyncs {
 
     /** Told, on the background thread, that the check found damage in the stores. */
     interface Damage {
-        /** world, environment: whose stores; versions: how many stored chunk and file versions. */
-        void found(boolean world, boolean environment, long versions);
+        /**
+         * world, environment: whose stores; versions: how many stored chunk and file versions
+         * (0: none not told of before); repaired: how many were repaired from a mirror; left:
+         * how many were not.
+         */
+        void found(boolean world, boolean environment, long versions, long repaired, long left);
     }
 
     /**
@@ -233,20 +237,24 @@ final class MirrorSyncs {
         boolean world = false;
         boolean environment = false;
         long versions = 0;
+        long repaired = 0;
+        long left = 0;
         for (JsonElement e : notify.getAsJsonArray("stores")) {
             JsonObject s = e.getAsJsonObject();
             if (s.has("failed")) {
                 problems.accept("Stored backups not checked: " + ChatPaths.redact(s.get("failed").getAsString()));
             }
-            if (s.has("damaged")) {
+            if (s.has("damaged") || s.has("repaired")) {
                 boolean env = environmentStore != null && s.get("store").getAsString().equals(environmentStore.toString());
                 environment |= env;
                 world |= !env;
-                versions += s.get("damaged").getAsLong();
+                versions += s.has("damaged") ? s.get("damaged").getAsLong() : 0L;
+                repaired += s.has("repaired") ? s.get("repaired").getAsLong() : 0L;
+                left += s.has("left") ? s.get("left").getAsLong() : 0L;
             }
         }
-        if (versions > 0) {
-            damage.found(world, environment, versions);
+        if (versions > 0 || repaired > 0) {
+            damage.found(world, environment, versions, repaired, left);
         }
     }
 

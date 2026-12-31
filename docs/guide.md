@@ -337,7 +337,10 @@ restores in game.
 
 Every restore first backs up the world as it is now (a **pre-restore backup**), so a restore
 can be undone by restoring that one. Words after the snapshot numbers are a note for it.
-Then:
+A restore of the world then writes only the files and chunks that differ from the snapshot. It
+takes longer the more has changed since, not the larger the world is. Files that are already
+right are still checked, so a damaged one is replaced. A restore of the game folder writes
+everything. Then:
 
 - **Singleplayer:** a screen covers the world from the moment you confirm, since nothing done
   in the world until the restore is done would be kept. It shows what the restore is doing,

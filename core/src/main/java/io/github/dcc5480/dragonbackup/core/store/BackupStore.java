@@ -658,6 +658,11 @@ public final class BackupStore implements AutoCloseable {
         return conn;
     }
 
+    /** A row was written through connection(). */
+    void wroteRow() throws SQLException {
+        afterWrite();
+    }
+
     private boolean changeMarked;
 
     /**

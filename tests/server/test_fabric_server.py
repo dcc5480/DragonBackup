@@ -350,6 +350,21 @@ def test_damage_in_the_store_is_an_error_and_a_backup_repairs_it(tmp_path, mc_ve
         listed = server.command('dragonbackup problems')
         assert 'backup error: Damage found' in listed, listed
         assert len(list((world / 'snapshots').glob('*.json'))) == 3, 'one backup more, by itself, and no other'
+
+    # With a mirror, set while the server is stopped, it repairs them and no backup starts.
+    server.dragonbackup_config['mirrorFolders'] = [str(tmp_path / 'mirrors')]
+    with server:
+        mark = server.line_count()
+        assert 'succeeded' in start_backup(server)
+        assert 'damaged' not in server.wait_for_log(r'Stores checked: ', timeout=300, start=mark)
+        damage(world)
+        damage(environment)
+        mark = server.line_count()
+        assert 'succeeded' in start_backup(server)
+        said = server.wait_for_log(r'\[chat\] .*Damage found in the stored backups', timeout=300, start=mark)
+        assert 'All were repaired from a mirror. The disk may be failing' in said, said
+        time.sleep(5)
+        assert len(list((world / 'snapshots').glob('*.json'))) == 5, 'no backup by itself'
     for store in (world, environment):
         proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
         assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.store;
 
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
+import io.github.dcc5480.dragonbackup.core.util.Log;
 import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.Closeable;
@@ -936,7 +937,11 @@ public final class MirrorSync {
     private static Object[] readRow(Connection c, Table t, Object[] key) throws SQLException {
         try (PreparedStatement one = c.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name) + " WHERE " + where(t))) {
             for (int i = 0; i < key.length; i++) {
-                one.setObject(i + 1, key[i]);
+                if (key[i] instanceof byte[]) {
+                    one.setBytes(i + 1, (byte[]) key[i]);
+                } else {
+                    one.setObject(i + 1, key[i]);
+                }
             }
             try (ResultSet rs = one.executeQuery()) {
                 return rs.next() ? row(rs, t.columns.size(), 0) : null;
@@ -1022,6 +1027,108 @@ public final class MirrorSync {
         return true;
     }
 
+    // ------------------------------------------------------------------ repairing the store
+
+    /**
+     * Puts back in a store what a damaged version of it is made of, from a mirror in which that
+     * version is sound (the caller checked it there, and holds the store's write lock): each
+     * row whose data differs while everything else it records, its hash too, is the same. ref:
+     * a version as RollingCheck names it. Returns how many rows were replaced; whether that
+     * mended the version is for the caller to check.
+     */
+    public static int repairFrom(BackupStore store, BackupStore mirror, String[] ref) throws IOException {
+        try {
+            Map<String, Table> tables = new LinkedHashMap<>();
+            for (Table t : tables(store.connection(), mirror.connection())) {
+                tables.put(t.name, t);
+            }
+            long version = Long.parseLong(ref[ref.length - 1]);
+            if (ref[0].equals("file")) {
+                Table files = tables.get("files");
+                int rows = repairRow(store, mirror, files, ref[1], version);
+                try (PreparedStatement ps = mirror.connection().prepareStatement(
+                        "SELECT data, parts, encoding, is_diff FROM files WHERE path = ? AND version = ?")) {
+                    ps.setString(1, ref[1]);
+                    ps.setLong(2, version);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next() || rs.getInt(4) != 0) {
+                            return rows;
+                        }
+                        byte[] data = rs.getBytes(1);
+                        if (rs.getInt(2) != 0) {
+                            for (int i = 0; i + 16 <= data.length; i += 16) {
+                                rows += repairRow(store, mirror, tables.get("file_parts"), (Object) Arrays.copyOfRange(data, i, i + 16));
+                            }
+                        } else if (rs.getInt(3) == FileEncoding.JAR) {
+                            for (int group : JarGroups.needed(mirror, data)) {
+                                rows += repairRow(store, mirror, tables.get("jar_groups"), (long) group);
+                            }
+                        }
+                    }
+                }
+                return rows;
+            }
+            Long region = regionId(store, ref[1]);
+            if (region == null || !region.equals(regionId(mirror, ref[1]))) {
+                return 0;
+            }
+            if (ref[0].equals("chunk")) {
+                return repairRow(store, mirror, tables.get("chunks"), region, Long.parseLong(ref[2]), Long.parseLong(ref[3]), version);
+            }
+            // These rows record no hash: only from a mirror the store has not changed in place since.
+            return syncedRowids(mirror, store) == null ? 0 : repairRow(store, mirror, tables.get(ref[0]), region, version);
+        } catch (SQLException e) {
+            throw new IOException("Could not repair the store from its mirror: " + e.getMessage(), e);
+        }
+    }
+
+    private static Long regionId(BackupStore store, String path) throws SQLException {
+        try (PreparedStatement ps = store.connection().prepareStatement("SELECT region_id FROM regions WHERE path = ?")) {
+            ps.setString(1, path);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        }
+    }
+
+    /** The mirror's data in place of the store's in the row with this key (in the key's order), if that is all that differs: 1, else 0. */
+    private static int repairRow(BackupStore store, BackupStore mirror, Table t, Object... key) throws SQLException {
+        Object[] theirs = readRow(mirror.connection(), t, key);
+        Object[] ours = readRow(store.connection(), t, key);
+        if (theirs == null || ours == null || sameRow(ours, theirs)) {
+            return 0;
+        }
+        int data = t.columns.indexOf(quote("data"));
+        byte[] sound = (byte[]) theirs[data];
+        Object[] otherwise = ours.clone();
+        otherwise[data] = sound;
+        int meta = t.name.equals("jar_groups") ? t.columns.indexOf(quote("meta")) : -1;  // (the group's hash covers both)
+        if (meta >= 0) {
+            otherwise[meta] = theirs[meta];
+        }
+        if (!sameRow(otherwise, theirs)) {
+            return 0;  // another version of it: an edit since
+        }
+        try (PreparedStatement ps = store.connection().prepareStatement("UPDATE " + quote(t.name) + " SET data = ?"
+                + (meta >= 0 ? ", meta = ?" : "") + " WHERE " + where(t))) {
+            int at = 1;
+            ps.setBytes(at++, sound);
+            if (meta >= 0) {
+                ps.setBytes(at++, (byte[]) theirs[meta]);
+            }
+            for (Object k : key) {
+                if (k instanceof byte[]) {
+                    ps.setBytes(at++, (byte[]) k);
+                } else {
+                    ps.setObject(at++, k);
+                }
+            }
+            ps.executeUpdate();
+        }
+        store.wroteRow();
+        return 1;
+    }
+
     // ------------------------------------------------------------------ snapshot files
 
     /**
@@ -1066,9 +1173,8 @@ public final class MirrorSync {
      * The mirror's snapshot files (its private section's too) compared byte for byte with the
      * store's, each one both have and a sync takes as the same (size and time): those differ
      * only by damage on one side. Whichever side still reads cleanly wins: a mirror's file
-     * that does not is replaced by the store's that does; a store's that does not is
-     * reported, and the mirror keeps its own (a sync never writes the store); both readable
-     * yet different, or both unreadable, are reported and left alone. The logs (with the
+     * that does not is replaced by the store's that does, and a store's that does not by the
+     * mirror's (unless the store is being written: reported then); both readable yet different, or both unreadable, are reported and left alone. The logs (with the
      * status files of runs that failed) and the copy index the same way (compareLocal).
      * Returns what it found, one line each; call it holding the mirror's write lock.
      */
@@ -1151,12 +1257,31 @@ public final class MirrorSync {
                     move(tmp, have.path);
                     out.add(name + ": damaged in the mirror, replaced by the store's");
                 } else if (!storeReads && mirrorReads) {
-                    out.add(name + ": damaged in the store (the mirror keeps its sound copy)");
+                    out.add(name + (replaceDamaged(root, source, have) ? ": damaged in the store, replaced by the mirror's"
+                            : ": damaged in the store (the mirror keeps its sound copy)"));
                 } else {
                     out.add(name + ": differs from the store's, and " + (storeReads ? "both read" : "neither reads")
                             + " cleanly: left as it is on both sides");
                 }
             }
+        }
+    }
+
+    /** The mirror's sound snapshot file in place of the store's damaged one; false if the store is being written or it cannot be. */
+    private static boolean replaceDamaged(Path root, Listed damaged, Listed sound) {
+        try (Closeable lock = BackupStore.writeLock(PrivateData.isPrivateStore(root) ? root.getParent().getParent() : root, false)) {
+            Listed now = lock == null ? null : listed(damaged.path);
+            if (now == null || now.size != damaged.size || now.seconds != damaged.seconds) {
+                return false;
+            }
+            Path tmp = damaged.path.resolveSibling(".mirror-" + damaged.path.getFileName() + ".tmp");
+            Files.copy(sound.path, tmp, StandardCopyOption.REPLACE_EXISTING);
+            Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(damaged.path));
+            move(tmp, damaged.path);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            Log.warning("A damaged snapshot file could not be replaced by the mirror's: " + e.getMessage());
+            return false;
         }
     }
 
