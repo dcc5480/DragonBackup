@@ -11,7 +11,8 @@ backup after the update with a first backup of the same world. Two ways to updat
 - forced: the server starts with --forceUpgrade, which rewrites every chunk first.
 
 At the end the store is deep-verified and every snapshot restored and compared exactly.
-Results: OUT/report.txt and OUT/report.json (OUT defaults to Sample Worlds/Generated/upgrade-<name>).
+Results: OUT/report.txt and OUT/report.json; a failed server's logs go to OUT/<mode>/failure-logs
+(OUT defaults to Sample Worlds/Generated/upgrade-<name>).
 
     python3 tools/upgrade_series.py WORLD 1.14.1 1.16.5 1.18.2 1.21.11 --name v1141
     python3 tools/upgrade_series.py WORLD 1.12.2 1.13.2 --mode forced
@@ -33,6 +34,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
+from harness.failure_logs import copy_logs  # noqa: E402
 from harness.fetch import release  # noqa: E402
 from harness.server import TestServer  # noqa: E402
 from harness.world import level_data  # noqa: E402
@@ -68,8 +70,8 @@ def open_in(version: str, world: Path, forced: bool, work: Path) -> float:
         shutil.rmtree(server.world)
     shutil.copytree(world, server.world, ignore=shutil.ignore_patterns('session.lock'))
     start = time.monotonic()
-    server.start(timeout=3600)
     try:
+        server.start(timeout=1200)
         if not forced and minor >= 14:
             data = level_data(server.world)
             x, z = int(data.get('SpawnX', 0)), int(data.get('SpawnZ', 0))
@@ -99,7 +101,11 @@ def run(source: Path, versions: list, mode: str, out: Path) -> list:
         world = work / 'world'
         sensitive.copy_tree(source, world)
         for i, version in enumerate(versions):
-            open_seconds = open_in(version, world, forced and i > 0, work)
+            try:
+                open_seconds = open_in(version, world, forced and i > 0, work)
+            except Exception:
+                copy_logs(work, root / 'failure-logs')  # the temporary folder goes with them
+                raise
             copy = root / f'{i}-{version}'
             shutil.copytree(world, copy)
             before = size(store)

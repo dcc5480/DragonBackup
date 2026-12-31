@@ -21,12 +21,16 @@ def keep(item, report) -> None:
     out.mkdir(parents=True, exist_ok=True)
     with open(out / f'failure-{report.when}.txt', 'w', encoding='utf-8', errors='replace') as f:
         f.write(report.longreprtext)
-    if tmp_path is None or not Path(tmp_path).is_dir():
-        return
-    for path in Path(tmp_path).rglob('*'):
+    if tmp_path is not None and Path(tmp_path).is_dir():
+        copy_logs(Path(tmp_path), out)
+
+
+def copy_logs(source: Path, out: Path) -> None:
+    """Copies the logs under source to the same places under out."""
+    for path in source.rglob('*'):
         try:
             if NAMES.fullmatch(path.name) and path.is_file() and path.stat().st_size <= MAX_BYTES:
-                target = out / path.relative_to(tmp_path)
+                target = out / path.relative_to(source)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
         except OSError:
