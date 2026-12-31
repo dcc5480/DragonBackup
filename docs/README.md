@@ -27,6 +27,8 @@ For developers:
 - [Mod architecture](mod-architecture.md): how the mods for every loader and version share
   their code
 - [How the mods run the engine](mod-interface.md): commands, exit codes, notification files
+- [Chat messages](chat-messages.md): every message players can see in game, what causes it,
+  and which answers come in pages
 - [The engine](java-engine.md): store formats, speed
 - [The store layout](store-layout.md): the database's tables, the format history, the
   snapshot files' keys and the store folders, made from stores the engine writes
