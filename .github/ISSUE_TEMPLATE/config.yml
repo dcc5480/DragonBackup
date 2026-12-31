@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/dcc5480/DragonBackup/blob/main/docs/troubleshooting.md
+    about: Common problems and how to solve them
+  - name: Report a security problem
+    url: https://github.com/dcc5480/DragonBackup/security
+    about: Please report these privately, not in an issue

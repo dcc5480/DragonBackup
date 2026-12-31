@@ -18,7 +18,7 @@ AREAS = ('engine', 'bukkit', 'fabric', 'neoforge', 'forge')
 # Changes that build or test nothing in CI (docs-only pushes do not start the workflow at
 # all; tests/server and tests/singleplayer start real games and run only locally; Dependabot
 # reads its settings itself).
-NOTHING = ('docs/', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '.gitignore', 'tests/server/', 'tests/singleplayer/', '.github/dependabot.yml')
+NOTHING = ('docs/', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '.gitignore', 'tests/server/', 'tests/singleplayer/', '.github/dependabot.yml', '.github/ISSUE_TEMPLATE/')
 ENGINE = ('core/', 'tests/', 'tools/', 'requirements', 'pytest.ini')
 # Sources every mod build compiles.
 SHARED = ('core/', 'mod-common/', 'mojang-compat/', 'test-mods/')

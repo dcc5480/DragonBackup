@@ -176,7 +176,7 @@ so the first diff-on-a-diff is its 3rd diff (4th stored version), and three laye
 GitHub bills this repository's runs by the minute (macOS at ten times Linux, Windows at
 twice), so a run does only what a push needs:
 
-- A push that changes only Markdown, `docs/`, `LICENSE` or `.gitignore` starts no run.
+- A push that changes only Markdown, `docs/`, `LICENSE`, `.gitignore` or the issue templates starts no run.
 - The `changes` job (`tools/ci_areas.py`) compares the push with the last successful
   run's commit and starts only the job groups whose files changed: the engine (`core/`,
   `tests/`, `tools/`), Bukkit, Fabric, NeoForge or Forge (each loader's projects;

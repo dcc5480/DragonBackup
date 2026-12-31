@@ -20,6 +20,7 @@ def _run(*paths):
     (['core/src/main/java/A.java'], set(AREAS)),
     (['.github/workflows/build.yml'], set(AREAS)),
     (['.github/dependabot.yml'], set()),
+    (['.github/ISSUE_TEMPLATE/bug_report.yml', '.github/pull_request_template.md'], set()),
     (['tools/ci_areas.py'], set(AREAS)),
     (['somewhere-new/file.txt'], set(AREAS)),
 ])

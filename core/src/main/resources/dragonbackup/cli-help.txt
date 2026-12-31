@@ -421,8 +421,9 @@ Usage: PROG --store STORE restore SNAPSHOT OUTPUT [options]
 
 Restores a snapshot into the folder OUTPUT, which is created if needed. Restore into a
 new or empty folder: files already in OUTPUT that the snapshot does not hold are left in
-place. Every chunk and file comes back byte for byte as it was backed up. SNAPSHOT is a
-snapshot number or "latest".
+place. The data of every chunk and every other file comes back exactly as it was backed up;
+only the order of the chunks inside region files can differ. SNAPSHOT is a snapshot number
+or "latest".
 
 To put a restored world into use, close the world (or stop the server), then replace the
 world folder with OUTPUT. This command backs up nothing first, as your world stays as it is

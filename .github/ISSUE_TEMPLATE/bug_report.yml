@@ -1,0 +1,98 @@
+name: Report a problem
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this. Please look at [Troubleshooting](https://github.com/dcc5480/DragonBackup/blob/main/docs/troubleshooting.md) first: your problem may already have an answer there.
+
+        **Everything you post here is public.** For a security problem, use the [private form](https://github.com/dcc5480/DragonBackup/security) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Copy any messages from chat.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      description: List the steps if you know them. If it happened only once, say so.
+  - type: input
+    id: version
+    attributes:
+      label: Dragon Backup version
+      description: It is in the name of the jar.
+      placeholder: "0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: minecraft
+    attributes:
+      label: Minecraft version
+      placeholder: "1.21.11"
+    validations:
+      required: true
+  - type: dropdown
+    id: loader
+    attributes:
+      label: Loader
+      options:
+        - Fabric
+        - NeoForge
+        - Forge
+        - Bukkit (Spigot, Paper or another fork)
+        - None (only the command-line tool)
+        - I don't know
+    validations:
+      required: true
+  - type: input
+    id: loader-version
+    attributes:
+      label: Loader version, and modpack if you use one
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - Singleplayer
+        - A world opened to LAN
+        - A server
+        - The command-line tool
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Operating system
+      description: For a server, the system the server runs on.
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Something else, or I don't know
+    validations:
+      required: true
+  - type: textarea
+    id: problems
+    attributes:
+      label: Recent errors and warnings
+      description: Run `/dragonbackup problems` and copy what it shows, if it shows anything.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Copy the lines from around the time of the problem. [Where the logs are](https://github.com/dcc5480/DragonBackup/blob/main/docs/troubleshooting.md#logs).
+        Logs can hold player names, addresses, chat and the folders on your computer, so look through them first.
+      render: text
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed anything private from what I copied here. I did not attach a `private/` folder or an `hs_err_pid` file, which can hold a login token.
+          required: true

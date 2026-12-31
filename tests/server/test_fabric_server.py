@@ -764,15 +764,16 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
                 server.command('stop')
             except (ConnectionError, OSError):
                 pass
-            try:
-                server.process.wait(timeout=60)
-                stopped_in_time = True
+            server.wait_for_log(r'The world closed before the restore was ready: the restore is cancelled', timeout=60, start=mark)
+            try:  # Minecraft saves the chunks first, which took over 4 minutes on a hard drive
+                server.process.wait(timeout=900)
+                stopped = True
             except subprocess.TimeoutExpired:
-                stopped_in_time = False
+                stopped = False
         server.process.wait(timeout=300)
     state_file = restore_state_file(server.root)
     assert json.loads(state_file.read_text())['status'] == 'cancelled', 'prepared after the world closed'
-    assert stopped_in_time, 'the server waited for the restore to be prepared before it stopped'
+    assert stopped, 'the server waited for the restore to be prepared before it stopped'
     mark = server.line_count()
     with server:
         server.wait_for_log(r'The restore of world was cancelled: the server stopped before it was ready', timeout=60, start=mark)

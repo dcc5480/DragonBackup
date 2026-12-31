@@ -9,7 +9,8 @@ undoing.
 Backup tools that copy or zip the whole world need that much space again for every backup,
 so most people can keep only a few. Dragon Backup stores only the chunks and files that
 changed since the most recent backup, mostly as small differences. Any backup can still be used
-to restore the world exactly as it was, byte for byte.
+to restore the world as it was: the data of every chunk and every other file in the backup
+comes back exactly ([what that covers](docs/validation.md#what-byte-exact-means)).
 
 As an example, we imported six and a half years of a modded 1.7.10 server's backups of its
 world: 147 distinct copies, plus repeats of them that take no extra space. Dragon Backup
@@ -88,6 +89,10 @@ For developers: [building](docs/building.md), [testing](docs/testing.md),
 [mod architecture](docs/mod-architecture.md), [how the mods run the engine](docs/mod-interface.md),
 [the engine](docs/java-engine.md), [chunk diffs](docs/chunk_diff.md),
 [future work](docs/future-work.md) and [ideas for smaller backups](docs/size-ideas.md).
+
+To report a problem, suggest something or help with the code, see
+[CONTRIBUTING.md](CONTRIBUTING.md). [CHANGELOG.md](CHANGELOG.md) lists what changed in each
+version, and [SECURITY.md](SECURITY.md) says how to report a security problem privately.
 
 ## Repository
 

@@ -213,6 +213,14 @@ format 12). Worth keeping, with care:
 
 ## Privacy
 
+- **Encrypted backups.** Backups are not encrypted: whoever can read the backup folder can
+  read what is in it. Encryption would help most for a mirror in a synced folder or on a drive
+  you carry around. The store itself is next to the world, which is not encrypted either, so
+  encrypting only the mirror may be enough. To settle: where the password is
+  kept so that scheduled backups can run without asking for it; that a lost password means lost
+  backups; how checks and repairs work on an encrypted mirror; and that Java 8's own ciphers
+  should be used, not our own. Until then, an encrypted drive or a sync service that encrypts
+  the files can do this.
 - **A report of paths whose names suggest secrets.** Names with `token`, `secret`,
   `password`, `credential`, `account` or `auth` in a backup, listed at backup time or by
   `info`, so people can add rules before sharing a store. A report rather than a rule:
