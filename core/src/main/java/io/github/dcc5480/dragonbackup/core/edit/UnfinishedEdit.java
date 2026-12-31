@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.edit;
 
+import io.github.dcc5480.dragonbackup.core.snapshot.CopyIndex;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
@@ -195,6 +196,12 @@ public final class UnfinishedEdit {
         Map<String, Object> record = new LinkedHashMap<>(edit);
         record.put("started", ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         write(store.root, record);
+        if (!DELETE.equals(edit.get("command"))) {
+            // It goes by the snapshots' listings, which this changes: the next copy takes every
+            // file, as a backup given one its snapshot no longer lists would fail. (A delete
+            // leaves the other snapshots' listings alone.)
+            CopyIndex.delete(store.root);
+        }
     }
 
     /** The edit is done. */

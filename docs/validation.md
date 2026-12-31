@@ -12,7 +12,7 @@ anyone who wants to know how far to trust a backup, and for developers changing 
 | Chunks in region files (`.mca`, `.mcr`) | The uncompressed NBT bytes, identical: tag types, key order, list element types, float bit patterns and string bytes. Chunks stored whole come back with their original compressed bytes; chunks rebuilt from diffs are compressed again as Minecraft does it (see [compressed bytes](#compressed-bytes)). |
 | Region timestamp tables | Identical, including the timestamps Minecraft leaves behind for deleted chunks. |
 | Empty and short region files | A region file with only its header is made again. One too short to hold a chunk (under 8 KiB, for example left by a crash) is backed up as an ordinary file and comes back byte for byte. |
-| Damaged region files | A region file with a chunk cut off (by a crash or an incomplete copy, say) is backed up as an ordinary file, with a warning, and comes back byte for byte. Minecraft skips the chunks it cannot read either way. |
+| Damaged region files | A region file with a chunk cut off (by a crash or an incomplete copy, say) is backed up as an ordinary file, with a warning (in chat too, once), and comes back byte for byte. Minecraft skips the chunks it cannot read either way. |
 | NBT files (`level.dat`, `playerdata/*.dat`, ...) | The file's bytes, identical, including the compression container (Java's gzip with its original header, zlib, or none) and the root tag's name. |
 | Jars | The file's bytes, identical, on any machine: entries are compressed again by the engine's own deflate, or kept compressed as they were if it cannot reproduce them. |
 | Every other file | The file's bytes, identical. |
@@ -153,18 +153,23 @@ broken diff chains and restore bugs. With `all`, each stored version is checked 
 many snapshots name it. Without `--deep`, `verify` only checks that every version a snapshot
 names is in the store.
 
+The mods run the same check on a part of the store after each backup, so that damage is found
+without anyone asking ([damaged backups](storage.md#damaged-backups)).
+
 ## How the checks relate
 
 | Check | When | What it catches |
 |---|---|---|
 | Each diff before it is stored | Every diff | A diff that would not rebuild its chunk exactly (the whole chunk is stored instead) |
 | `validate` | After each backup | Anything between the diff engine and the store: a row written under the wrong key, a wrong reference in the snapshot, a chain that does not rebuild, a missing chunk or file |
+| The check of the store | After each backup, in the background, 1/24 of the store each time (`storeCheckEvery`) | Damaged store data and broken chains, in any snapshot; the next backup [repairs what it can](storage.md#damaged-backups) |
+| The check of each mirror | After each backup, in the background, 1/24 of the mirror each time (`mirrorCheckEvery`) | The same in the mirror, and anything the mirror is missing |
 | `verify --deep` | When you run it | Damaged store data and broken chains, in any snapshot |
 
 The diff check runs in memory, before anything is written. Validation reads the snapshot back
 from the store, so it checks the whole way data takes into the store. The two overlap on
 purpose. Full validation adds little: versions taken over were validated when first stored,
-and `verify --deep` checks stored data again. That is why it is off by default.
+and the check of the store and `verify --deep` check stored data again. That is why it is off by default.
 
 ## Checking a restored world by hand
 

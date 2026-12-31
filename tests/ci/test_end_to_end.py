@@ -4,7 +4,10 @@ Worlds are assembled from the corpus: version A holds the '.a' side of every chu
 pair, version B the '.b' side, plus unchanged chunks, an empty region file, NBT files
 and a binary file. Everything runs through the real CLI.
 """
+import contextlib
 import os
+import shutil
+import sqlite3
 import struct
 from collections import defaultdict
 from pathlib import Path
@@ -342,6 +345,81 @@ def test_short_region_files_restore_byte_exact(tmp_path):
             assert not problems, f'{summary}: {problems[:5]}'
         proc = cli('--store', str(store), 'validate', str(index), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_operators_are_told_once_of_a_damaged_region_file(tmp_path):
+    """The mods show the "Warning: world:" lines in chat: a region file with a chunk cut off is
+    named in the backup that finds it, not in each one after; short leftovers of a crash never."""
+    chunk = sorted((CORPUS / corpus_versions()[0] / 'chunks').glob('*.bin'))[0].read_bytes()
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    (world / 'region').mkdir(parents=True)
+    (world / 'level.dat').write_bytes(b'level')
+
+    def write(name, damaged=False):
+        path = world / 'region' / name
+        writer = RegionFileWriter(path)
+        writer.add_chunk(0, 0, chunk, timestamp=1700000000)
+        writer.add_chunk(1, 0, chunk, timestamp=1700000001)
+        writer.finalize()
+        if damaged:
+            data = path.read_bytes()
+            path.write_bytes(data[:len(data) - 4096 + len(chunk) // 2])
+
+    def told():
+        copy = tmp_path / 'copy'  # deleted by the backup, as the mods' temp copies are
+        shutil.copytree(world, copy)
+        proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(copy), '--validate')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return [line for line in proc.stderr.splitlines() if line.startswith('Warning: world: ')]
+
+    write('r.0.0.mca')
+    write('r.0.1.mca')
+    (world / 'region' / 'r.0.2.mca').write_bytes(b'')
+    assert told() == []
+    write('r.0.0.mca', damaged=True)
+    line, = told()
+    assert '1 damaged region file(s) backed up as they are: region/r.0.0.mca.' in line and 'restore chunks' in line
+    assert told() == [], 'told already'
+    write('r.0.1.mca', damaged=True)
+    line, = told()
+    assert 'r.0.1.mca' in line and 'r.0.0.mca' not in line
+    write('r.0.0.mca')
+    assert told() == []
+    write('r.0.0.mca', damaged=True)
+    line, = told()
+    assert 'r.0.0.mca' in line and 'r.0.1.mca' not in line
+
+
+@pytest.mark.parametrize('table', ['chunks', 'files'])
+def test_a_restore_names_what_is_damaged_in_the_store(tmp_path, table):
+    """A byte changed in the store (a failing disk) in something stored whole: SQLite does not
+    see it, so only the recorded hash does. Restores of the world and of the chunk say so."""
+    chunk = sorted((CORPUS / corpus_versions()[0] / 'chunks').glob('*.bin'))[0].read_bytes()
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    (world / 'region').mkdir(parents=True)
+    (world / 'level.dat').write_bytes(b'level')
+    (world / 'data.bin').write_bytes(bytes(range(256)) * 8)
+    writer = RegionFileWriter(world / 'region' / 'r.0.0.mca')
+    writer.add_chunk(0, 0, chunk, timestamp=1700000000)
+    writer.add_chunk(1, 0, chunk, timestamp=1700000001)
+    writer.finalize()
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'restore', '0', str(tmp_path / 'sound')).returncode == 0
+    with contextlib.closing(sqlite3.connect(store / 'store.db')) as conn, conn:
+        where = 'cx = 0' if table == 'chunks' else "path = 'data.bin'"
+        rowid, data = conn.execute(f'SELECT rowid, data FROM {table} WHERE {where}').fetchone()
+        middle = len(data) // 2
+        conn.execute(f'UPDATE {table} SET data = ? WHERE rowid = ?', (data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:], rowid))
+    proc = cli('--store', str(store), 'restore', '0', str(tmp_path / 'damaged'))
+    assert proc.returncode != 0, 'damage was restored as if it were sound'
+    named = 'chunk region/r.0.0.mca:0,0 v0' if table == 'chunks' else 'file data.bin v0'
+    assert named in proc.stdout + proc.stderr and 'damaged' in proc.stdout + proc.stderr
+    if table == 'chunks':
+        assert cli('--store', str(store), 'restore-chunks', '0', str(world), '--from', '1,0', '--to', '1,0').returncode == 0
+        before = (world / 'region' / 'r.0.0.mca').read_bytes()
+        proc = cli('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0')
+        assert proc.returncode != 0 and 'damaged' in proc.stdout + proc.stderr
+        assert (world / 'region' / 'r.0.0.mca').read_bytes() == before
 
 
 def test_unchanged_snapshot_shares_the_previous_payload(tmp_path):

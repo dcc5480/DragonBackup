@@ -11,6 +11,7 @@ them together; a custom level-name makes sure no folder name is assumed.
 
 import os
 import re
+import time
 
 import pytest
 
@@ -280,8 +281,11 @@ def test_environment_restore(tmp_path, loader, mc_version):
         rules = root / 'plugins' / 'DragonBackup' / 'rules' / 'environment-backup.txt'
         for name in ('world-backup.txt', 'world-restore.txt', 'environment-restore.txt'):
             assert (rules.parent / name).exists(), name
-        for name in ('backup.txt', 'restore.txt'):
-            assert (root / LEVEL / 'dragonbackup' / 'rules' / name).exists(), f"the world's own {name}"
+        own = [root / LEVEL / 'dragonbackup' / 'rules' / name for name in ('backup.txt', 'restore.txt')]
+        deadline = time.monotonic() + 60  # written just after the server says it is up
+        while not all(p.exists() for p in own) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert all(p.exists() for p in own), f"the world's own rules: {[p.name for p in own if p.exists()]}"
         with rules.open('a') as f:
             f.write('\nbluemap/\n')
         set_blocks(server, 'minecraft:gold_block')

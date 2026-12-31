@@ -24,6 +24,8 @@ public final class Chains {
     /** A full base version and the diffs (oldest first) that lead to a version. */
     public static final class Chain {
         public final byte[] baseBlob;
+        /** The full base's row. */
+        final BackupStore.Row base;
         public final List<Diff> diffs;
         /** Recorded hash of the version's uncompressed NBT, if it is a diff (else null). */
         public final byte[] contentHash;
@@ -32,8 +34,9 @@ public final class Chains {
         /** The compression type the version is restored with: its diff's, or the full base's. */
         public final int compression;
 
-        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash, List<Integer> versions, Integer compression) {
-            this.baseBlob = baseBlob;
+        Chain(BackupStore.Row base, List<Diff> diffs, byte[] contentHash, List<Integer> versions, Integer compression) {
+            this.base = base;
+            this.baseBlob = base.data;
             this.diffs = diffs;
             this.contentHash = contentHash;
             this.versions = versions;
@@ -103,7 +106,7 @@ public final class Chains {
             if (!row.isDiff) {
                 Collections.reverse(diffs);
                 Collections.reverse(versions);
-                return new Chain(row.data, diffs, contentHash, versions, compression);
+                return new Chain(row, diffs, contentHash, versions, compression);
             }
             Diff diff;
             try {
@@ -125,8 +128,8 @@ public final class Chains {
 
     /**
      * A chunk blob at a stored version, rebuilt through its diff chain; null if broken.
-     * A rebuilt diff must match its recorded content hash (stored diffs may carry no
-     * checksum of their own), else an IOException is thrown.
+     * Its bytes, if it is stored whole, or its rebuilt NBT must match the hash recorded for
+     * it, else an IOException is thrown: neither SQLite nor the region file checks them.
      */
     public static byte[] chunkBlob(BackupStore store, String region, int x, int z, int version) throws IOException {
         Chain chain = chunkChain(store, region, x, z, version);
@@ -134,6 +137,7 @@ public final class Chains {
             return null;
         }
         if (chain.diffs.isEmpty()) {
+            checkWhole(chain.base, version);
             return chain.baseBlob;
         }
         byte[] raw;
@@ -154,6 +158,22 @@ public final class Chains {
         return blob;
     }
 
+    /** Throws if a chunk stored whole is not as it was stored (by the hash of its bytes; before store format 3, of its NBT). */
+    private static void checkWhole(BackupStore.Row row, int version) throws IOException {
+        boolean sound;
+        if (row.blobHash != null) {
+            sound = Arrays.equals(XXHash.xxh3Digest(row.data), row.blobHash);
+        } else if (row.contentHash != null) {
+            byte[] raw = Compression.decompressChunk(row.data);
+            sound = raw != null && Arrays.equals(XXHash.xxh3Digest(raw), row.contentHash);
+        } else {
+            return;  // none recorded
+        }
+        if (!sound) {
+            throw new IOException("does not match the hash recorded for v" + version + " (damaged in the store)");
+        }
+    }
+
     /**
      * Uncompressed NBT of a chunk version, rebuilt through its diff chain without
      * recompressing it; null if the chain is broken.
@@ -168,6 +188,14 @@ public final class Chains {
             return null;
         }
         return chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob) : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+    }
+
+    /** The bytes of a file version stored whole; throws if they do not match their recorded hash. */
+    static byte[] wholeFile(BackupStore.Row row, int version) throws IOException {
+        if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(row.data), row.contentHash)) {
+            throw new IOException("does not match the hash recorded for v" + version + " (damaged in the store)");
+        }
+        return row.data;
     }
 
     /** A file version, rebuilt through its diff chain; null if broken. */
@@ -185,7 +213,7 @@ public final class Chains {
             throw new IOException(path + " v" + version + " is stored in parts (a large file): read it with LargeFiles.open");
         }
         if (!row.isDiff) {
-            return row.data;
+            return wholeFile(row, version);
         }
         // NBT diffs (Diff) and the bytes of append diffs (byte[]), newest first. An append
         // diff may be based on another file's version.

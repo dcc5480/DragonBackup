@@ -122,12 +122,12 @@ sequenceDiagram
     T->>S: pauseSavingAndWait (saving stays off from here)
     T->>T: createTempWorldCopy
     T->>E: mod-backup: the pre-restore backup of the world as it is
-    T->>E: restore, into a session folder (runRestoreProcess)
+    T->>E: restore, into a session folder (runRestoreProcess):<br>only what differs from the world (KeptFiles)
     T->>T: verifyPreparedRestoreOutput
     T->>T: recordPreparedRestoreState: the state file says "prepared"
     T->>S: requestServerShutdown
     S->>E: on shutdown: complete-restore-swap (applyEngineSwap)
-    Note over E: each move recorded in the state file: one cut short is undone<br>or finished at the next start (resumeInterruptedSwap)
+    Note over E: folders renamed, then the unchanged files moved in;<br>each step recorded in the state file: one cut short is undone<br>or finished at the next start (resumeInterruptedSwap)
 ```
 
 Any step that fails before the state says "prepared" resumes saving, deletes the session
@@ -137,7 +137,7 @@ is swapped by a helper process once the game has exited, or a server is done wit
 (`startExternalEnvironmentRestoreHelper`); in singleplayer the swap runs on `DragonBackup-RestoreSwap` while the restore screen shows.
 
 Tests: `test_fabric_server.py`, `test_mod_commands.py`, `test_fabric_singleplayer.py`,
-`test_fabric_multiplayer.py`.
+`test_fabric_multiplayer.py`, `test_kept_files.py`.
 
 ## The work after a backup
 
@@ -154,7 +154,7 @@ flowchart TD
     lockj -- "changed meanwhile: skip" --> group
     lockj -- "yes" --> replace["the group replaced in one transaction"] --> group
     mm["mod-mirror (MirrorSync.sync), each mirror"] --> refuse{"the folder is this store's<br>mirror, or empty?"}
-    refuse -- "no: refused, reported" --> done
+    refuse -- "no: refused, reported" --> scheck
     refuse -- "yes" --> rec["an edit cut short: the store's record copied first"]
     rec --> privpart["the private section first, as a store of its own"]
     privpart --> mark{"the store's change_mark<br>as at the last sync?"}
@@ -166,11 +166,20 @@ flowchart TD
     sfiles --> heldall["snapshots held: the store's"]
     heldall --> local["the logs (only the bytes added), failed runs' status files<br>and the copy index; the record removed if the store has none"]
     local --> verify{"--check-every set?<br>(mirrorCheckEvery)"}
-    verify -- "yes" --> deep["MirrorCheck.run: an Nth of the pass<br>(RollingCheck.check: rebuilt and checked by hash,<br>versions compared with the store's;<br>compareFiles as a pass starts)"] --> done
-    verify -- "no" --> done(["each mirror's result in the notify file"])
+    verify -- "yes" --> deep["MirrorCheck.run: an Nth of the pass<br>(RollingCheck.check: rebuilt and checked by hash,<br>versions compared with the store's;<br>compareFiles as a pass starts)"] --> scheck
+    verify -- "no" --> scheck{"--check-store-every set?<br>(storeCheckEvery)"}
+    refuse -. "no mirrors" .-> scheck
+    scheck -- "no" --> done(["each mirror's and store's result in the notify file"])
+    scheck -- "yes" --> part["StoreCheck.slice: an Nth of the store's own data<br>(RollingCheck.check)"]
+    part --> bad{"damage not known yet, here<br>or found by a mirror's sync?"}
+    bad -- "no" --> done
+    bad -- "yes" --> full["StoreCheck.all: everything checked, then what fails once more<br>under the write lock and listed (StoreDamage);<br>read_all_next set, the copy index deleted"] --> done
+    done --> told{"damaged?"}
+    told -- "yes" --> repair(["an error in chat, and a backup starts<br>(storeDamaged)"])
 ```
 
-Tests: `test_jar_storage.py`, `test_mirrors.py`, `test_mirror_singleplayer.py`.
+Tests: `test_jar_storage.py`, `test_mirrors.py`, `test_store_check.py`, `test_mirror_singleplayer.py`,
+`test_fabric_server.py`.
 
 ## Editing a store
 
@@ -220,6 +229,7 @@ flowchart LR
     write --> validate["the check after each backup<br>(Validator): read back from the store"]
     write --> verify["verify --deep (Verifier),<br>when asked"]
     write --> daily["mirrors: every chunk and file rebuilt<br>once every 24 syncs, a 24th per sync (mod-mirror)"]
+    write --> rolling["the store itself: the same after each backup<br>(StoreCheck), repaired by the next backup"]
 ```
 
-Tests: `test_end_to_end.py`, `test_chunk_hashes.py`, `test_mirrors.py`.
+Tests: `test_end_to_end.py`, `test_chunk_hashes.py`, `test_mirrors.py`, `test_store_check.py`.

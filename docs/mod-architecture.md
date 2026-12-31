@@ -245,6 +245,11 @@ mod keeps everything slow off it. Each slow part is a thread of its own, named
 The engine's own threads are in [java-engine.md](java-engine.md#threads); both, and how a
 backup and a restore pass between them, are drawn in [code flows](code-flows.md).
 
+## Chat
+
+Every message is in [chat-messages.md](chat-messages.md). A new or changed one goes there too, or
+`test_chat_messages.py` fails.
+
 ## Ending the process
 
 The mod ends the Java process itself in two places only: the mod jar run as the engine's

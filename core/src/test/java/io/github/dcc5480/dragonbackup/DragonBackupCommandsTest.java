@@ -214,14 +214,14 @@ class DragonBackupCommandsTest {
         int confirmed = DragonBackupCommands.execute(server, owner, new String[] {"restore", "confirm"});
         assertTrue(confirmed == 1 || confirmed == 0, String.valueOf(confirmed));
         long deadline = System.currentTimeMillis() + 10000;
-        while (!owner.last().contains("No pending restore") && System.currentTimeMillis() < deadline) {
+        while (!owner.last().contains("No restore is waiting") && System.currentTimeMillis() < deadline) {
             Thread.sleep(20);
         }
         int missing = -1;
         int none = -1;
         for (int i = 0; i < owner.messages.size(); i++) {
             missing = owner.messages.get(i).contains("No backups of this world") && missing < 0 ? i : missing;
-            none = owner.messages.get(i).contains("No pending restore") ? i : none;
+            none = owner.messages.get(i).contains("No restore is waiting") ? i : none;
         }
         assertTrue(missing >= 0 && none > missing, owner.messages.toString());
     }

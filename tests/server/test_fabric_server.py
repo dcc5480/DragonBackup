@@ -5,10 +5,12 @@ mod for that version, and drives the server over RCON. Run with:
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 """
+import contextlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -310,6 +312,47 @@ def test_problems_are_listed_and_an_empty_server_is_not_backed_up_again(tmp_path
         server.wait_for_log(r'Scheduled backup skipped: nobody has been online since the last one', timeout=240, start=mark)
         assert len(list(stores.glob('world/snapshots/*.json'))) == 2, 'one asked for and the first scheduled'
         server.command('dragonbackup schedule off')
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_damage_in_the_store_is_an_error_and_a_backup_repairs_it(tmp_path, mc_version):
+    """The check after a backup finds damaged data in the world's store and the game folder's:
+    an error in chat, a new backup by itself that repairs it, and nothing more after that."""
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config(storeCheckEvery=1))
+    stores = server.root / 'dragon_backups'
+
+    def damage(store):
+        with contextlib.closing(sqlite3.connect(store / 'store.db')) as conn, conn:
+            rowid, data = conn.execute('SELECT rowid, data FROM files WHERE length(data) > 100 ORDER BY rowid LIMIT 1').fetchone()
+            middle = len(data) // 2
+            conn.execute('UPDATE files SET data = ? WHERE rowid = ?', (data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:], rowid))
+
+    with server:
+        mark = server.line_count()
+        assert 'succeeded' in start_backup(server)
+        assert 'damaged' not in server.wait_for_log(r'Stores checked: ', timeout=300, start=mark)
+        world = stores / server.world.name
+        (environment,) = (stores / '_environments').iterdir()
+        damage(world)
+        damage(environment)
+
+        mark = server.line_count()
+        assert 'succeeded' in start_backup(server)
+        said = server.wait_for_log(r'\[chat\] .*Damage found in the stored backups', timeout=300, start=mark)
+        assert 'of this world and the game folder: ' in said and 'A new backup starts now and repairs what it can' in said, said
+        repair = server.line_count()
+        assert 'succeeded' in server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=600, start=repair)
+        server.wait_for_log(r'\[chat\] .*Damage in the store: 1 of 1 damaged version', timeout=60, start=repair)
+        assert 'damaged' not in server.wait_for_log(r'Stores checked: ', timeout=300, start=repair)
+        (snapshot,) = (world / 'private' / 'snapshots').glob('*_2.json')
+        assert json.loads(snapshot.read_text())['initiated_by']['kind'] == 'check'
+        listed = server.command('dragonbackup problems')
+        assert 'backup error: Damage found' in listed, listed
+        assert len(list((world / 'snapshots').glob('*.json'))) == 3, 'one backup more, by itself, and no other'
+    for store in (world, environment):
+        proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='makes a small disk with hdiutil (macOS)')

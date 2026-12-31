@@ -48,7 +48,7 @@ STORE_JAVA = ENGINE / 'store/BackupStore.java'
 MANIFESTS_JAVA = ENGINE / 'snapshot/Manifests.java'
 # Where the engine names the keys of snapshots and store_meta (the constants checked below).
 KEY_SOURCES = [MANIFESTS_JAVA, ENGINE / 'snapshot/SnapshotCreator.java', ENGINE / 'snapshot/CutOffBackups.java',
-               ENGINE / 'store/MirrorSync.java', ENGINE / 'store/StoreSize.java']
+               ENGINE / 'store/MirrorSync.java', ENGINE / 'store/StoreSize.java', ENGINE / 'snapshot/StoreDamage.java']
 
 # The store format each table, column and index came with (format 1: the rest of its table).
 # Formats before 9 matter only for history: stores created before BackupStore.OLDEST_FORMAT
@@ -122,7 +122,8 @@ META = {
     'next_version': 'The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again.',
     'snapshots': 'The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots).',
     'writing_snapshot': 'The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it.',
-    'read_all_next': "The next backup reads every file: set when a mod's check of a backup found a difference after one that did not.",
+    'read_all_next': "The next backup reads every file: set when a mod's check of a backup found a difference after one that did not, or the check of the store found damage.",
+    'damaged_versions': 'The stored versions known to be damaged (StoreDamage): no backup uses them; the one that repairs them takes them off.',
     'change_mark': 'Set anew before rows are deleted or changed in place: a mirror synced at an older mark compares every row (MirrorSync).',
     'recovered_mark': 'The change mark the last recover set, while it is the current one: rows the store lacks are ones the recover lost, which its mirrors keep.',
     'mirror_of': "A mirror's: the store_id of the store it mirrors.",
@@ -142,7 +143,8 @@ PATHS = {
     'dragon_backups/<world>/snapshots/payloads/': '',
     'dragon_backups/<world>/snapshots/payloads/<time>_<number>.payload.json.gz': "a snapshot's list of chunks and files",
     'dragon_backups/<world>/private/': 'what stays on this computer',
-    'dragon_backups/<world>/private/copy-index.json': 'what the last backup read, so the next skips unchanged files',
+    'dragon_backups/<world>/private/copy-index.json': 'what the last backup read or restore left, to skip unchanged files',
+    'dragon_backups/<world>/private/store-check.json': 'how far the rolling check of the store is (StoreCheck)',
     'dragon_backups/<world>/private/logs/': '',
     'dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log': "each command run for this store (a world backup logs its environment store's run here too)",
     'dragon_backups/<world>/private/snapshots/': '',
@@ -329,7 +331,8 @@ FORMS_NOT_SHOWN = {
 NOT_SHOWN = {
     '_file_hash': 'written by the first engines for a region file, before _file_xxh3; read and dropped, never written',
     'attrs': 'only on macOS (a Finder alias keeps its Finder info), so the samples, alike on every system, have none',
-    'read_all_next': "set only when a mod's check of a backup finds a difference; the next backup clears it",
+    'read_all_next': "set only when a mod's check of a backup finds a difference, or the check of the store finds damage; the next backup clears it",
+    'damaged_versions': 'only while a store is damaged (StoreDamage)',
 }
 # The edge cases, in the order they run, each a step on the second sample store (a world in a
 # game folder, backed up with the command-line tool).
@@ -395,7 +398,10 @@ def run(*args, jvm=()):
 
 def mirror_skips(store, path):
     """Whether a mirror leaves out a store's path: a status file of a run that succeeded, or a
-    progress file (MirrorSync keeps only failed runs' status files, as the mod does)."""
+    progress file (MirrorSync keeps only failed runs' status files, as the mod does), and
+    how far the check of the store itself is."""
+    if path == 'private/store-check.json':
+        return True
     if not path.startswith('private/logs/notify/'):
         return False
     name = path.rsplit('/', 1)[-1]
@@ -442,6 +448,7 @@ def make_stores(work: Path) -> dict:
         if step == 2:
             # All of the mirror checked in one sync: a pass ends, so mirror_verified is written too.
             mirror_args += ['--check-every', '1']
+        mirror_args += ['--check-store-every', '24']
         run(*mirror_args)
     shutil.rmtree(work / 'copy')
     world_store, env_store = backups / 'world', backups / '_environments' / 'server'

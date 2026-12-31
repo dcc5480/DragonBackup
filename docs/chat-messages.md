@@ -128,7 +128,7 @@ ends with a gray hint. The texts of `help <command>` are under [Help texts](#hel
 | `Failed to list backups: {reason}` | red | `list` could not read the store. |
 | `There is no {world or environment} snapshot #{n}; /dragonbackup list shows them.` | red | A number that does not exist (`list environment` for environment snapshots). |
 | `{World or Environment} snapshot #{n}: {name}` | gold | `info`, first line. |
-| `Made {date} {time} UTC by {player}.` | green | `info`. In place of the player: `the schedule`, `the server console`; ` (UUID stored)` follows a name whose UUID is kept too. |
+| `Made {date} {time} UTC by {player}.` | green | `info`. In place of the player: `the schedule`, `the server console`, `the check of the stored backups` (a backup that started by itself to repair damage); ` (UUID stored)` follows a name whose UUID is kept too. |
 | `{World or Environment} snapshot: #{n}` | green | `info`: the other half of the same backup. |
 | `Chunk range backup: {area}.` | green | `info` for a chunk backup. |
 | `World: {size}. Added to the store: {size}. Store total after it: {size}.` | green | `info`; `Game folder: ` or `Backed up: ` for an environment or chunk backup. |
@@ -336,6 +336,9 @@ Problems:
 | `Mirror {path} not updated: {reason}` | yellow | A mirror (`mirrorFolders`) could not be brought up to date. |
 | `Mirror {path} is damaged: {reason}` | yellow | The mirror's check found damage. |
 | `Mirrors not updated: {reason}` | yellow | The engine could not run. Also `Mirrors not updated: the engine exited with code {n} (see the store's log)`. |
+| `Damage found in the stored backups of {store}: {n} stored chunk or file version(s) no longer match what was saved. A new backup starts now and repairs what it can. The disk may be failing, so check it.` | red | The check of the store after a backup (`storeCheckEvery`) found data that changed on the disk ([damaged backups](storage.md#damaged-backups)). `{store}` is `this world`, `the game folder` or `this world and the game folder`. Then `Starting backup...` follows. |
+| `Damage found in the stored backups of {store}: ... The next backup repairs what it can. The disk may be failing, so check it.` | red | The same while something else runs or the world closes, or less than an hour after a backup started for it. |
+| `Stored backups not checked: {reason}` | yellow | That check could not run. Also with `the engine exited with code {n} (see the store's log)`. |
 | `Jars in {store} not recompressed: the engine exited with code {n} (run recompress-jars on the store to see why)` | yellow | The step that makes stored jars smaller failed; the backup is whole. |
 
 ## During restores
@@ -452,6 +455,7 @@ yellow, and with `World: ` or `Environment: ` in front. Some name command-line t
 | `The snapshot before this one cannot be read, so this one stores everything whole: {reason}` | |
 | `The newest snapshot cannot be read, so what only it holds is stored again if it comes back: {reason}` | The first backup after a restore. |
 | `Snapshot(s) {numbers} of this store are missing: their manifests are gone from snapshots/, but Dragon Backup never deleted them, so what they hold is still in the store. Put the files back (from a mirror, or from where the store was copied), or rebuild them with recover --missing-snapshots; or, to give them up, delete them by number (delete {numbers})` | Files of the store were deleted by hand or lost in a copy. Told at every backup. `Private snapshot(s)` for the private section. `Finishing {edit}, which was cut short, waits until then` may follow. |
+| `Damage in the store: {n} of {n} damaged version(s) repaired from what was backed up now; {n} chunk(s) and file(s) stored again whole. This backup and later ones use no damaged data; {n} damaged version(s) remain in earlier backups, which cannot restore what uses them` | The first backup after the check found damage. The parts about what was stored again and what is left appear only if there is any. |
 | `Finished {edit} first: it had been cut short` | A `remove`, `rewrite` or other edit on the command line had been stopped part way; this backup finished it. |
 | `Could not finish {edit}, which was cut short: {reason}. The next backup tries again` | A `remove`, `rewrite` or other edit on the command line was stopped part way. `an edit` if its record cannot be read. |
 

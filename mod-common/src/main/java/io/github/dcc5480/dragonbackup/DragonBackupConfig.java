@@ -307,6 +307,11 @@ public class DragonBackupConfig {
     // (with 24, a 24th), in the background: every stored version rebuilt and checked against
     // its recorded hash, as verify all --deep does, and none the store holds missing; 0: never.
     public int mirrorCheckEvery = 24;
+    // The store itself is checked the same way, all through once every this many backups, a part
+    // in the background after each. Damage (a failing disk) is an error in chat, and a new
+    // backup starts at once: it repairs what the world has still, and builds on no damaged data.
+    // 0: never.
+    public int storeCheckEvery = 24;
     // After a backup, in the background at low priority: the jar entries it kept as they are in
     // the jar (those the store had no older version of) are stored decompressed instead, about
     // 15% less space for a large modpack's game folder; restoring those jars then takes longer

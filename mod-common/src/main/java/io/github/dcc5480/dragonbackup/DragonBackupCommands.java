@@ -117,7 +117,7 @@ public final class DragonBackupCommands {
         // Players see paths shortened (ChatPaths); the console sees them whole.
         CommandSender source = ChatPaths.forPlayers(sender);
         if (server == null) {
-            source.sendMessage("§cDragonBackup: the server is not available.");
+            source.sendMessage("§cDragon Backup: the server is not available.");
             return 0;
         }
         int level = DragonBackupPermissions.level(server, source);
@@ -434,6 +434,11 @@ public final class DragonBackupCommands {
         return value;
     }
 
+    /** Why a command that starts something is refused: label is what runs (getRunningOperationLabel). */
+    private static String busy(String label) {
+        return "§eWait for the running " + (label != null ? label : "backup") + " to end (/dragonbackup status shows how far it is).";
+    }
+
     private static int usage(CommandSender source, String usage) {
         source.sendMessage("§eUsage: " + usage);
         return 0;
@@ -509,18 +514,18 @@ public final class DragonBackupCommands {
         Log.info("Start command received from: {}", source.name());
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (!DragonBackupConfig.isEnabled()) {
-            source.sendMessage("§cDragonBackup is disabled in config");
+            source.sendMessage("§cBackups are turned off (backupEnabled is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
 
@@ -564,11 +569,11 @@ public final class DragonBackupCommands {
             return 0;
         }
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
         if (!DragonBackupConfig.isEnabled()) {
-            source.sendMessage("§cDragonBackup is disabled in config");
+            source.sendMessage("§cBackups are turned off (backupEnabled is false in Dragon Backup's settings).");
             return 0;
         }
         String envIssue = BackupProcess.getEnvironmentIssue();
@@ -580,7 +585,7 @@ public final class DragonBackupCommands {
         request.force = force;
         if (!BackupProcess.startChunkBackup(server, range, request)) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
         source.sendMessage("§a[DragonBackup] Backing up " + range.describe() + "...");
@@ -598,18 +603,18 @@ public final class DragonBackupCommands {
     private static int startAllBackups(ServerPlatform server, CommandSender source, BackupRequest request) {
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (!DragonBackupConfig.isEnabled()) {
-            source.sendMessage("§cDragonBackup is disabled in config");
+            source.sendMessage("§cBackups are turned off (backupEnabled is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
 
@@ -644,7 +649,7 @@ public final class DragonBackupCommands {
 
         startAllConfirmUntilMs = 0L;
         if (!BackupProcess.startAllWorldBackups(server, "All-world backup", request)) {
-            source.sendMessage("§eCould not start the all-world backup because another operation is already in progress.");
+            source.sendMessage("§eCould not start the all-world backup: another backup or restore was started just before.");
             return 0;
         }
         return 1;
@@ -653,18 +658,18 @@ public final class DragonBackupCommands {
     private static int startEnvironmentBackup(ServerPlatform server, CommandSender source, BackupRequest request) {
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (!DragonBackupConfig.isEnabled()) {
-            source.sendMessage("§cDragonBackup is disabled in config");
+            source.sendMessage("§cBackups are turned off (backupEnabled is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
 
@@ -675,7 +680,7 @@ public final class DragonBackupCommands {
         }
 
         if (!BackupProcess.startEnvironmentBackup(server, "Manual environment backup", request)) {
-            source.sendMessage("§eCould not start the environment backup because another operation is already in progress.");
+            source.sendMessage("§eCould not start the environment backup: another backup or restore was started just before.");
             return 0;
         }
         return 1;
@@ -683,7 +688,7 @@ public final class DragonBackupCommands {
 
     private static int showStatus(ServerPlatform server, CommandSender source, int level) {
         if (server != null && !DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§eBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§eBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
         }
         source.sendMessage(level >= DragonBackupPermissions.OWNER ? "§aYou can use every Dragon Backup command."
             : "§aYour Dragon Backup permission level: " + level + " (" + DragonBackupPermissions.describe(level) + ").");
@@ -697,7 +702,7 @@ public final class DragonBackupCommands {
                 source.sendMessage("§aRunning for: " + formatDuration(runningFor));
             }
         } else {
-            source.sendMessage("§eNo backup currently running");
+            source.sendMessage("§eNo backup or restore is running.");
             String envIssue = BackupProcess.getEnvironmentIssue();
             if (envIssue != null) {
                 sendEnvironmentIssueMessages(source, envIssue);
@@ -951,6 +956,9 @@ public final class DragonBackupCommands {
         if (kind.equals("schedule")) {
             return "the schedule";
         }
+        if (kind.equals("check")) {
+            return "the check of the stored backups";
+        }
         if (kind.equals("console")) {
             return "the server console";
         }
@@ -995,13 +1003,13 @@ public final class DragonBackupCommands {
                                              Integer environmentSnapshotVersion, boolean force, String note) {
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
 
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
 
@@ -1065,18 +1073,18 @@ public final class DragonBackupCommands {
             // Started while the snapshots were being looked up.
             pendingRestoreRequest = null;
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return;
         }
         Integer snapshotVersion = request.snapshotVersion;
         Integer environmentSnapshotVersion = request.environmentSnapshotVersion;
         if (snapshotVersion != null) {
-            source.sendMessage("§6[DragonBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+            source.sendMessage("§6[DragonBackup] You asked to restore world snapshot #" + snapshotVersion + ".");
             if (environmentSnapshotVersion != null) {
                 source.sendMessage("§6[DragonBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
             }
         } else {
-            source.sendMessage("§6[DragonBackup] Restore requested for environment snapshot #" + environmentSnapshotVersion + ".");
+            source.sendMessage("§6[DragonBackup] You asked to restore environment snapshot #" + environmentSnapshotVersion + ".");
         }
         if (environmentSnapshotVersion != null) {
             source.sendMessage(ENVIRONMENT_TRUST_WARNING);
@@ -1084,7 +1092,7 @@ public final class DragonBackupCommands {
         source.sendMessage("§6[DragonBackup] What happens next: /dragonbackup restore help.");
         // Alone in a singleplayer world, the restore screen covers the world from the confirm on.
         if (snapshotVersion != null && (!(server.isSingleplayer() && server.isClient()) || server.onlinePlayers().size() > 1)) {
-            source.sendMessage("§6[DragonBackup] Once it starts, nothing done in the world until it is done is kept: the restore replaces it.");
+            source.sendMessage("§6[DragonBackup] What is done in the world after you confirm is lost: the restore replaces it.");
         }
         source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).");
     }
@@ -1150,12 +1158,12 @@ public final class DragonBackupCommands {
         }
         String note = note(args, i);
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
         String envIssue = BackupProcess.getEnvironmentIssue();
@@ -1207,12 +1215,12 @@ public final class DragonBackupCommands {
         }
         String note = note(args, i);
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            source.sendMessage("§cBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).");
             return 0;
         }
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
         String envIssue = BackupProcess.getEnvironmentIssue();
@@ -1284,9 +1292,8 @@ public final class DragonBackupCommands {
             shown++;
         }
         if (result.refused) {
-            source.sendMessage("§e[DragonBackup] To restore anyway (for example across Minecraft versions), run the same command with "
-                + "'force' at the end. Chunks from a newer Minecraft version may fail to load or be regenerated, and "
-                + "conflicting block ids turn blocks into other blocks; the pre-restore backup can undo it.");
+            source.sendMessage("§e[DragonBackup] To restore anyway, add force at the end of the command. Chunks from a newer Minecraft may "
+                + "fail to load or be made anew, and conflicting block ids turn blocks into others; the backup made first can undo it.");
             return;
         }
         if (!result.ok) {
@@ -1315,7 +1322,7 @@ public final class DragonBackupCommands {
         }
         if (request == null || System.currentTimeMillis() > request.expiresAtMs) {
             pendingRestoreRequest = null;
-            source.sendMessage("§eNo pending restore confirmation is active. Run /dragonbackup restore <snapshot> first.");
+            source.sendMessage("§eNo restore is waiting for confirmation. Run /dragonbackup restore <snapshot> first.");
             return 0;
         }
         if (request.checking) {
@@ -1350,7 +1357,7 @@ public final class DragonBackupCommands {
 
         if (BackupProcess.isOperationRunning()) {
             String label = BackupProcess.getRunningOperationLabel();
-            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            source.sendMessage(busy(label));
             return 0;
         }
 
@@ -1359,7 +1366,7 @@ public final class DragonBackupCommands {
         initiator.force = request.force || (request.chunks != null && request.chunks.force);
         if (request.chunks != null) {
             if (!BackupProcess.startChunkRestore(server, request.chunks, initiator)) {
-                source.sendMessage("§eCould not start the restore because another operation is already in progress.");
+                source.sendMessage("§eCould not start the restore: another backup or restore was started just before.");
                 return 0;
             }
             source.sendMessage("§a[DragonBackup] Starting restore of " + request.chunks.describe() + " from snapshot #"
@@ -1370,7 +1377,7 @@ public final class DragonBackupCommands {
             ? BackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion, initiator)
             : BackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue(), initiator);
         if (!started) {
-            source.sendMessage("§eCould not start the restore because another operation is already in progress.");
+            source.sendMessage("§eCould not start the restore: another backup or restore was started just before.");
             return 0;
         }
 
@@ -1688,9 +1695,9 @@ public final class DragonBackupCommands {
 
     private static int clearSchedule(ServerPlatform server, CommandSender source) {
         if (BackupScheduler.clearSchedule(server)) {
-            source.sendMessage("§aScheduled backups disabled.");
+            source.sendMessage("§aScheduled backups are off.");
         } else {
-            source.sendMessage("§eScheduled backups were already disabled.");
+            source.sendMessage("§eScheduled backups were already off.");
         }
         return 1;
     }
@@ -1698,7 +1705,7 @@ public final class DragonBackupCommands {
     private static int pruneOrphaned(ServerPlatform server, CommandSender source, boolean includeAll) {
 
         if (BackupProcess.isBackupRunning()) {
-            source.sendMessage("§eCannot prune orphaned artifacts while a backup is in progress.");
+            source.sendMessage("§eCannot delete leftovers while a backup or restore is running.");
             return 0;
         }
 
@@ -1710,8 +1717,8 @@ public final class DragonBackupCommands {
 
         source.sendMessage(
             includeAll
-                ? "§aPruning orphaned artifacts in background..."
-                : "§aPruning orphaned temp copies in background..."
+                ? "§aDeleting leftovers and what restores replaced, in the background..."
+                : "§aDeleting leftover temporary copies, in the background..."
         );
 
         new Thread(() -> {
@@ -1719,7 +1726,7 @@ public final class DragonBackupCommands {
                 List<String> lines = BackupProcess.pruneOrphanedArtifacts(server, includeAll);
                 server.execute(() -> {
                     if (lines.isEmpty()) {
-                        source.sendMessage("§aPrune completed.");
+                        source.sendMessage("§aLeftovers deleted.");
                         return;
                     }
                     for (String line : lines) {
@@ -1728,7 +1735,7 @@ public final class DragonBackupCommands {
                 });
             } catch (Exception e) {
                 Log.error("DragonBackup prune failed", e);
-                server.execute(() -> source.sendMessage("§cPrune failed: " + e.getMessage()));
+                server.execute(() -> source.sendMessage("§cCould not delete the leftovers: " + e.getMessage()));
             }
         }, includeAll ? "DragonBackup-PruneAllTask" : "DragonBackup-PruneTempcopiesTask").start();
 

@@ -198,7 +198,8 @@ sync. The world and environment stores of one backup name each other in their sn
 | `next_version` | ✓ |  | ✓ | ✓ |  | The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again. |
 | `snapshots` | ✓ | ✓ | ✓ | ✓ |  | The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots). |
 | `writing_snapshot` | ✓ | ✓ | ✓ | ✓ |  | The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it. |
-| `read_all_next` |  |  |  |  | (not in the samples) | The next backup reads every file: set when a mod's check of a backup found a difference after one that did not. |
+| `read_all_next` |  |  |  |  | (not in the samples) | The next backup reads every file: set when a mod's check of a backup found a difference after one that did not, or the check of the store found damage. |
+| `damaged_versions` |  |  |  |  | (not in the samples) | The stored versions known to be damaged (StoreDamage): no backup uses them; the one that repairs them takes them off. |
 | `change_mark` | ✓ | ✓ | ✓ | ✓ |  | Set anew before rows are deleted or changed in place: a mirror synced at an older mark compares every row (MirrorSync). |
 | `recovered_mark` | ✓ |  | ✓ | ✓ | recover | The change mark the last recover set, while it is the current one: rows the store lacks are ones the recover lost, which its mirrors keep. |
 | `mirror_of` |  |  |  | ✓ |  | A mirror's: the store_id of the store it mirrors. |
@@ -351,7 +352,8 @@ Keys the engine names (its `*_KEY` constants) that no sample shows, and why.
 |---|---|---|
 | `_file_hash` | `Manifests.FILE_HASH_KEY` | written by the first engines for a region file, before _file_xxh3; read and dropped, never written |
 | `attrs` | `Manifests.ATTRS_KEY` | only on macOS (a Finder alias keeps its Finder info), so the samples, alike on every system, have none |
-| `read_all_next` | `SnapshotCreator.READ_ALL_NEXT` | set only when a mod's check of a backup finds a difference; the next backup clears it |
+| `read_all_next` | `SnapshotCreator.READ_ALL_NEXT` | set only when a mod's check of a backup finds a difference, or the check of the store finds damage; the next backup clears it |
+| `damaged_versions` | `StoreDamage.KEY` | only while a store is damaged (StoreDamage) |
 
 ## Value forms
 
@@ -393,11 +395,12 @@ files, temporary copies and what restores keep are in
 dragon_backups/                                      the backup folder (setting backupStore)
     <world>/                                         the world's store
         private/                                     what stays on this computer
-            copy-index.json                          what the last backup read, so the next skips unchanged files
+            copy-index.json                          what the last backup read or restore left, to skip unchanged files
             logs/
                 dragonbackup-<year>-<month>.log      each command run for this store (a world backup logs its environment store's run here too)
             snapshots/
                 <time>_<number>.json                 full paths, rules, who asked
+            store-check.json                         how far the rolling check of the store is (StoreCheck)
             store/                                   the private section: a store of its own
                 snapshots/                           under the same numbers
                     <time>_<number>.json

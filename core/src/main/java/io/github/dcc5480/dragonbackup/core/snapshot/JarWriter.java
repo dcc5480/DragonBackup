@@ -148,6 +148,9 @@ final class JarWriter {
         }
     }
 
+    /** Set while a jar is known to be damaged (StoreDamage): entries of damaged groups are not shared. */
+    boolean checkGroups;
+
     private EntryIndex storedIndex(BackupStore reader) throws IOException {
         EntryIndex index = stored;
         if (index == null) {
@@ -156,6 +159,9 @@ final class JarWriter {
                 if (index == null) {
                     index = new EntryIndex(1 << 12);
                     for (int group : reader.jarGroupIds()) {
+                        if (checkGroups && !JarGroups.sound(reader, group)) {
+                            continue;  // its entries are stored again
+                        }
                         JarGroups.Meta m = reader.jarGroupMeta(group);
                         for (int i = 0; i < m.count; i++) {
                             if (m.form(i) != JarGroups.FORM_ERASED) {

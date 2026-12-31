@@ -218,6 +218,15 @@ public final class JarGroups {
     }
 
     /** The hash a group row records of its two stored columns, checked before a mirror copies it. */
+    public static boolean sound(BackupStore store, int group) {
+        try {
+            GroupRow row = store.jarGroupRow(group, true);
+            return row != null && rowHash(row.meta, row.data) == row.hash;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     public static long rowHash(byte[] meta, byte[] data) {
         return XXHash.xxh3(meta) * 31 + XXHash.xxh3(data);
     }

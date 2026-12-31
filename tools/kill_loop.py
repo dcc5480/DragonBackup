@@ -129,6 +129,7 @@ class Loop:
         self.random = random.Random(seed)
         self.durations = {}
         self.has_extra = {}  # snapshot version -> whether it holds EXTRA
+        self.removing = set()  # snapshots a cut-short "remove" left with EXTRA: the next backup or edit takes it out
         self.next_source = 0
         self.kills = self.completed = 0
 
@@ -200,6 +201,16 @@ class Loop:
             self.has_extra[version] = True  # every source world holds it
         for version in gone:
             del self.has_extra[version]
+        self.removing &= set(after)
+        if op in ('backup', 'delete') and self.removing:
+            # The engine finishes a remove cut short before the backup or edit after it, in every
+            # snapshot it named; one killed before it had recorded what it would do is not finished.
+            left = {v for v in self.removing if self.extra_in(v)}
+            if not killed and left and left != self.removing:
+                raise AssertionError(f'{op}: a remove cut short was finished in part: {EXTRA} is still in {sorted(left)}')
+            for version in self.removing - left:
+                self.has_extra[version] = False
+            self.removing = left if killed else set()
         if op == 'remove':
             # Cut short, it may have finished some snapshots and not others (the store stays
             # consistent, and running it again finishes it, as java-engine.md says); whole, none
@@ -211,6 +222,7 @@ class Loop:
             if not killed and any(now.values()):
                 raise AssertionError(f'remove ran whole but {EXTRA} is still in {[v for v in after if now[v]]}')
             self.has_extra = now
+            self.removing = {v for v in after if now[v]} if killed else set()
         return f'{op:8} {"killed" if killed else "whole ":6} snapshots {len(after)}'
 
     def extra_in(self, version: int) -> bool:

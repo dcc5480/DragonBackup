@@ -38,6 +38,11 @@ import java.util.regex.Pattern;
  * stale index (another snapshot since, none, or an older index's daily read due) leaves nothing out.
  * Files in the snapshot's private section are indexed too, marked so (Entry.privateSection):
  * the private snapshot takes those left out from the private snapshot before.
+ *
+ * <p>After a world restore the index is of the snapshot restored, not the newest (KeptFiles):
+ * the world is as that one, so the next backup goes on from it (SnapshotCreator.Options.restoredFrom).
+ * Region files a restore wrote have their size, sample and hash on the disk too (Entry.onDisk),
+ * as it writes them without the gaps the original had.
  */
 public final class CopyIndex {
     static final String FILE = PrivateData.COPY_INDEX;
@@ -58,23 +63,53 @@ public final class CopyIndex {
         public final boolean region;
         /** Recorded in the snapshot's private section (PrivateData.store): taken from there when left out. */
         public final boolean privateSection;
+        /** As the file is on the disk, where a restore laid it out another way than the snapshot recorded; else null. */
+        final Long diskSize;
+        final String diskSample;
+        final String diskHash;
 
         public Entry(long size, long mtime, String sample, Integer mode, boolean region) {
             this(size, mtime, sample, mode, region, false);
         }
 
         Entry(long size, long mtime, String sample, Integer mode, boolean region, boolean privateSection) {
+            this(size, mtime, sample, mode, region, privateSection, null, null, null);
+        }
+
+        private Entry(long size, long mtime, String sample, Integer mode, boolean region, boolean privateSection, Long diskSize,
+                      String diskSample, String diskHash) {
             this.size = size;
             this.mtime = mtime;
             this.sample = sample;
             this.mode = mode;
             this.region = region;
             this.privateSection = privateSection;
+            this.diskSize = diskSize;
+            this.diskSample = diskSample;
+            this.diskHash = diskHash;
+        }
+
+        /** This entry, the file being laid out so on the disk. */
+        Entry onDisk(long diskSize, String diskSample, String diskHash) {
+            return new Entry(size, mtime, sample, mode, region, privateSection, diskSize, diskSample, diskHash);
+        }
+
+        /** This entry, the file being on the disk as before's was (a backup that did not read it). */
+        Entry onDiskAs(Entry before) {
+            return before == null || before.diskSize == null ? this : onDisk(before.diskSize, before.diskSample, before.diskHash);
+        }
+
+        long diskSize() {
+            return diskSize != null ? diskSize : size;
+        }
+
+        private String diskSample() {
+            return diskSize != null ? diskSample : sample;
         }
 
         /** This entry, as the private section recorded it. */
         Entry inPrivateSection() {
-            return new Entry(size, mtime, sample, mode, region, true);
+            return new Entry(size, mtime, sample, mode, region, true, diskSize, diskSample, diskHash);
         }
 
         List<Object> toJson() {
@@ -84,17 +119,23 @@ public final class CopyIndex {
             out.add(sample);
             out.add(mode == null ? null : (long) mode);
             out.add(region ? 1L : 0L);
-            if (privateSection) {
-                out.add(1L);  // absent in the main section's entries (and in indexes written before)
+            if (privateSection || diskSize != null) {
+                out.add(privateSection ? 1L : 0L);  // absent in most entries (and in indexes written before)
+            }
+            if (diskSize != null) {
+                out.add(diskSize);
+                out.add(diskSample);
+                out.add(diskHash);
             }
             return out;
         }
 
         static Entry fromJson(Object value) {
             List<?> v = (List<?>) value;
-            return new Entry(((Number) v.get(0)).longValue(), ((Number) v.get(1)).longValue(), (String) v.get(2),
+            Entry e = new Entry(((Number) v.get(0)).longValue(), ((Number) v.get(1)).longValue(), (String) v.get(2),
                     v.get(3) == null ? null : ((Number) v.get(3)).intValue(), ((Number) v.get(4)).longValue() == 1,
                     v.size() > 5 && ((Number) v.get(5)).longValue() == 1);
+            return v.size() > 8 ? e.onDisk(((Number) v.get(6)).longValue(), (String) v.get(7), (String) v.get(8)) : e;
         }
     }
 
@@ -116,21 +157,51 @@ public final class CopyIndex {
      * skipBefore and fullReadDue, as SnapshotCreator.skipBefore will work them out then.
      */
     public static void write(Path store, int version, long skipBefore, long fullReadDue, Map<String, Entry> entries) throws IOException {
-        Map<String, Object> files = new TreeMap<>();
-        for (Map.Entry<String, Entry> e : entries.entrySet()) {
-            files.put(e.getKey(), e.getValue().toJson());
-        }
+        write(store, version, version, skipBefore, fullReadDue, entries);
+    }
+
+    /** As above; newest: the store's newest snapshot, another than version once version was restored. */
+    static void write(Path store, int version, int newest, long skipBefore, long fullReadDue, Map<String, Entry> entries)
+            throws IOException {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("format", FORMAT);
         out.put("version", (long) version);
+        if (newest != version) {
+            out.put("newest", (long) newest);
+        }
         out.put("skip_before", skipBefore);
         out.put("full_read_due", fullReadDue);
-        out.put("files", files);
+        out.put("files", toJson(entries));
         Path target = path(store);
         Files.createDirectories(target.getParent());
         Path tmp = target.resolveSibling(FILE + ".tmp");
         Files.write(tmp, Json.write(out, false).getBytes(StandardCharsets.UTF_8));
         FileOps.replaceWithRetries(tmp, target);
+    }
+
+    static Map<String, Object> toJson(Map<String, Entry> entries) {
+        Map<String, Object> files = new TreeMap<>();
+        for (Map.Entry<String, Entry> e : entries.entrySet()) {
+            files.put(e.getKey(), e.getValue().toJson());
+        }
+        return files;
+    }
+
+    static Map<String, Entry> fromJson(Map<String, Object> files) {
+        Map<String, Entry> entries = new java.util.HashMap<>();
+        for (Map.Entry<String, Object> e : files.entrySet()) {
+            entries.put(e.getKey(), Entry.fromJson(e.getValue()));
+        }
+        return entries;
+    }
+
+    /** Whether the store has a snapshot of this number, by its manifest files. */
+    private static boolean hasVersion(Path store, int version) {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(store.resolve("snapshots"), "*_" + version + ".json")) {
+            return ds.iterator().hasNext();
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** The newest snapshot's number by the store's manifest files (no database opened), null if none. */
@@ -193,20 +264,24 @@ public final class CopyIndex {
 
     /** An index as written. */
     public static final class Index {
+        /** The snapshot the files on the disk are as: the newest, or one restored since. */
         public final int version;
+        /** The store's newest snapshot when this was written. */
+        public final int newest;
         public final long skipBefore;
         public final long fullReadDue;
         public final Map<String, Entry> files;
 
-        Index(int version, long skipBefore, long fullReadDue, Map<String, Entry> files) {
+        Index(int version, int newest, long skipBefore, long fullReadDue, Map<String, Entry> files) {
             this.version = version;
+            this.newest = newest;
             this.skipBefore = skipBefore;
             this.fullReadDue = fullReadDue;
             this.files = files;
         }
     }
 
-    /** The store's index, or null: none, unreadable, of another format, or not of its newest snapshot. */
+    /** The store's index, or null: none, unreadable, of another format, or older than its newest snapshot. */
     public static Index read(Path store) {
         Path index = path(store);
         if (!Files.isRegularFile(index)) {
@@ -218,14 +293,12 @@ public final class CopyIndex {
                 return null;
             }
             int version = ((Number) m.get("version")).intValue();
-            if (!Integer.valueOf(version).equals(latestVersion(store))) {
+            int newest = m.get("newest") instanceof Number ? ((Number) m.get("newest")).intValue() : version;
+            if (!Integer.valueOf(newest).equals(latestVersion(store)) || newest != version && !hasVersion(store, version)) {
                 return null;
             }
-            Map<String, Entry> entries = new java.util.HashMap<>();
-            for (Map.Entry<String, Object> e : ((Map<String, Object>) m.get("files")).entrySet()) {
-                entries.put(e.getKey(), Entry.fromJson(e.getValue()));
-            }
-            return new Index(version, ((Number) m.get("skip_before")).longValue(), ((Number) m.get("full_read_due")).longValue(), entries);
+            Map<String, Entry> entries = fromJson((Map<String, Object>) m.get("files"));
+            return new Index(version, newest, ((Number) m.get("skip_before")).longValue(), ((Number) m.get("full_read_due")).longValue(), entries);
         } catch (IOException | RuntimeException e) {
             return null;  // unreadable: the copy takes everything
         }
@@ -286,10 +359,10 @@ public final class CopyIndex {
                 }
                 BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 long mtime = a.lastModifiedTime().toMillis();
-                if (!a.isRegularFile() || a.size() != e.size || mtime != e.mtime || mtime >= skipBefore) {
+                if (!a.isRegularFile() || a.size() != e.diskSize() || mtime != e.mtime || mtime >= skipBefore) {
                     return false;
                 }
-                if (e.region ? !SnapshotCreator.sample(file, a.size()).equals(e.sample) : !SnapshotCreator.fileSkippable(file, a.size(), e.sample)) {
+                if (e.region ? !SnapshotCreator.sample(file, a.size()).equals(e.diskSample()) : !SnapshotCreator.fileSkippable(file, a.size(), e.sample)) {
                     return false;
                 }
                 if (!e.region && !java.util.Objects.equals(SnapshotCreator.fileMode(file), e.mode)) {

@@ -133,6 +133,13 @@ public final class SnapshotCreator {
          * against it (a mismatch fails the backup).
          */
         public CopyIndex.Carried carried;
+        /**
+         * The snapshot the world was restored from since the newest one was taken (CopyIndex): this
+         * one goes on from it, comparing with what the world was as. What only the newest has is
+         * known as removed, as if a backup had seen it go, so a chunk that comes back is stored as
+         * a change to its last version, not whole (alsoKnow). Null: the newest itself.
+         */
+        public Integer restoredFrom;
     }
 
     /**
@@ -326,7 +333,7 @@ public final class SnapshotCreator {
             CutOffBackups.settle(store, opt.keepCutOff && !opt.privateSection);
             backUpPrivateFiles(source.toAbsolutePath().normalize());
             int created = createLocked(source);
-            if (!opt.privateSection && store.meta(READ_ALL_NEXT) != null) {
+            if (!opt.privateSection && opt.range == null && !opt.partial && store.meta(READ_ALL_NEXT) != null) {
                 store.setMeta(READ_ALL_NEXT, null);
                 store.flush();
             }
@@ -395,21 +402,25 @@ public final class SnapshotCreator {
      * same number, or an earlier one if that was a chunk range backup, which shares one.
      */
     private int privatePart(CopyIndex.Carried carried) {
-        Integer before = store.manifestFiles().lowerKey(opt.version != null ? opt.version : store.nextVersion());
-        Object named = null;
-        if (before != null && before == carried.version) {
-            try {
-                Object meta = Manifests.loadMain(store, before).get("metadata");
-                named = meta instanceof Map ? ((Map<?, ?>) meta).get(PRIVATE_SNAPSHOT_KEY) : null;
-            } catch (IOException e) {
-                // it cannot be read, so nothing can be taken from it
-            }
-        }
-        if (!(named instanceof Number)) {
+        Integer before = opt.restoredFrom != null ? opt.restoredFrom
+                : store.manifestFiles().lowerKey(opt.version != null ? opt.version : store.nextVersion());
+        Integer named = before != null && before == carried.version ? privateSnapshotOf(before) : null;
+        if (named == null) {
             throw new CarriedMismatch("Private file(s) the copy left out as unchanged cannot be taken from snapshot " + carried.version
                     + ": it is not the snapshot before this one, or has no private files");
         }
-        return ((Number) named).intValue();
+        return named;
+    }
+
+    /** The private store's snapshot a snapshot names, or null. */
+    private Integer privateSnapshotOf(int snapshot) {
+        try {
+            Object meta = Manifests.loadMain(store, snapshot).get("metadata");
+            Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(PRIVATE_SNAPSHOT_KEY) : null;
+            return named instanceof Number ? ((Number) named).intValue() : null;
+        } catch (IOException e) {
+            return null;  // it cannot be read, so nothing can be taken from it
+        }
     }
 
     /**
@@ -421,7 +432,7 @@ public final class SnapshotCreator {
      */
     @SuppressWarnings("unchecked")
     private void backUpPrivateRange(Path source) throws IOException {
-        Integer prevVersion = store.manifestFiles().lowerKey(store.nextVersion());
+        Integer prevVersion = opt.restoredFrom != null ? opt.restoredFrom : store.manifestFiles().lowerKey(store.nextVersion());
         Map<String, Object> prev = prevVersion == null ? null : Manifests.load(store, prevVersion);
         Object meta = prev == null ? null : prev.get("metadata");
         Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(PRIVATE_SNAPSHOT_KEY) : null;
@@ -574,6 +585,13 @@ public final class SnapshotCreator {
         p.carried = carried;
         try (BackupStore priv = PrivateData.open(store)) {
             deleteOrphan(priv, p.version);
+            // The private snapshot of the one this goes on from. Not always the private section's
+            // newest: after a restore, and after a chunk range backup made then, which names it.
+            Integer before = opt.restoredFrom != null ? opt.restoredFrom : store.manifestFiles().lowerKey(p.version);
+            Integer named = before == null || opt.previous != null ? null : privateSnapshotOf(before);
+            if (named != null && !named.equals(priv.manifestFiles().lowerKey(p.version)) && priv.manifestFiles().containsKey(named)) {
+                p.restoredFrom = named;
+            }
             SnapshotCreator creator = new SnapshotCreator(priv, p);
             int privateVersion = creator.create(source);
             warnings.addAll(creator.warnings);
@@ -587,9 +605,39 @@ public final class SnapshotCreator {
         }
     }
 
+    /** The versions of this store known to be damaged: not taken over, not built on, repaired where the world has them still. */
+    private StoreDamage damage;
+    private int repaired;
+    private int storedAgain;
+    /** Files stored again whole: the damaged version of each, made as the new one at the end if that has the same content. */
+    private final Map<String, Integer> damagedFiles = new LinkedHashMap<>();
+
+    /**
+     * After a backup with known damage: what is still damaged stays listed. Says what became of
+     * it, as the check that found it said a backup would repair what it can.
+     */
+    private void settleDamage() {
+        store.repairParts(false);
+        for (Map.Entry<String, Integer> e : damagedFiles.entrySet()) {
+            store.repairFileFrom(e.getKey(), e.getValue(), version);  // (only now are the rows of jars written)
+        }
+        if (damage.isEmpty() || repaired + storedAgain == 0 && !opt.readAll) {
+            return;
+        }
+        int before = damage.versions.size();
+        Set<String> left = damage.remaining(store);
+        StoreDamage.write(store, left);
+        warn("Damage in the store: " + (before - left.size()) + " of " + before + " damaged version(s) repaired from what was backed up now"
+                + (storedAgain > 0 ? "; " + storedAgain + " chunk(s) and file(s) stored again whole" : "")
+                + ". This backup and later ones use no damaged data"
+                + (left.isEmpty() ? "" : "; " + left.size() + " damaged version(s) remain in earlier backups, which cannot restore what uses them"));
+    }
+
     @SuppressWarnings("unchecked")
     private int createLocked(Path source) throws IOException {
         long start = System.nanoTime();
+        damage = StoreDamage.read(store);
+        store.repairParts(!damage.isEmpty());
         source = source.toAbsolutePath().normalize();
         if (!Files.exists(source)) {
             throw new IOException("World path does not exist: " + source);
@@ -597,7 +645,9 @@ public final class SnapshotCreator {
         boolean world = opt.snapshotKind.equals("world");
         version = opt.version != null ? opt.version : store.nextVersion();
         // The snapshot before it (deleted snapshots leave gaps in the numbers).
-        Integer prevVersion = opt.previous == null ? store.manifestFiles().lowerKey(version) : opt.previous < 0 ? null : opt.previous;
+        Integer newest = store.manifestFiles().lowerKey(version);
+        Integer prevVersion = opt.previous != null ? (opt.previous < 0 ? null : opt.previous)
+                : opt.restoredFrom != null ? opt.restoredFrom : newest;
         previousVersion = prevVersion;
         String mcVersion = null;
         Long dataVersion = null;
@@ -669,6 +719,9 @@ public final class SnapshotCreator {
                 prevEmptyDirs = prev.get(Manifests.EMPTY_DIRS_KEY);
                 prevRegions = (Map<String, Object>) prev.get("regions");
                 prevFiles = (Map<String, Object>) prev.get("other_files");
+                if (newest != null && !newest.equals(prevVersion) && opt.previous == null) {
+                    alsoKnow(newest);
+                }
                 for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
                     Manifests.Ref ref = Manifests.parseFileRef(e.getValue());
                     if (ref.version != null && !ref.removed) {
@@ -765,6 +818,7 @@ public final class SnapshotCreator {
                 rangeRegions.addAll(rangeKeys);
             }
             planRows(regionKeys, rangeKeys);
+            List<String> newlyDamaged = new ArrayList<>();
             runOrdered(pool, regionFiles, path -> processRegion(src, path), result -> {
                 RegionResult rr = (RegionResult) result;
                 if (rr.unreadable != null && range != null) {
@@ -777,6 +831,10 @@ public final class SnapshotCreator {
                             + "); backed up as an ordinary file";
                     warnings.add(warning);
                     Log.warning(warning);
+                    Manifests.Ref before = Manifests.parseFileRef(prevFiles.get(rr.key));
+                    if (before.version == null || before.removed) {
+                        newlyDamaged.add(rr.key);  // else it was damaged in the snapshot before, and told of then
+                    }
                     files.add(rr.unreadable);
                 } else {
                     if (range != null) {
@@ -804,7 +862,8 @@ public final class SnapshotCreator {
                         if (rr.sample != null) {
                             rr.entry.put(Manifests.REGION_SAMPLE_KEY, rr.sample);
                             if (!opt.partial && !rr.entry.containsKey(Manifests.ERROR_KEY) && !rr.entry.containsKey(Manifests.EXTERNAL_KEY)) {
-                                copyIndex.put(rr.key, new CopyIndex.Entry(rr.sourceBytes, rr.mtime, rr.sample, null, true));
+                                copyIndex.put(rr.key, new CopyIndex.Entry(rr.sourceBytes, rr.mtime, rr.sample, null, true)
+                                        .onDiskAs(rr.notRead ? carried(rr.key) : null));
                             }
                         }
                     }
@@ -840,7 +899,15 @@ public final class SnapshotCreator {
                 }
             }
             files.sort(SourceScan::compareParts);
+            if (!newlyDamaged.isEmpty()) {
+                alerts.add(newlyDamaged.size() + " damaged region file(s) backed up as they are: " + some(newlyDamaged, 5)
+                        + (world ? ". The game makes chunks it cannot read anew; /dragonbackup restore chunks can bring them back from a"
+                        + " backup made before the damage" : ""));
+            }
             jars = opt.privateSection || range != null ? null : new JarWriter(store, opt.enableDiffs, prevFiles, opt.threads);
+            if (jars != null) {
+                jars.checkGroups = damage.jars;
+            }
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
@@ -933,7 +1000,7 @@ public final class SnapshotCreator {
         String payloadFile;
         String payloadDeltaOf;
         long payloadSize;
-        if (prevMain != null && prevMain.get("payload_file") instanceof String
+        if (prevMain != null && prevMain.get("payload_file") instanceof String && newestRegions.isEmpty()  // (alsoKnow added to it)
                 && Manifests.jsonEquals(regions, prevRegions) && Manifests.jsonEquals(otherFiles, prevFiles)) {
             // Nothing changed since the previous snapshot: share its payload file.
             unchanged = true;
@@ -987,6 +1054,7 @@ public final class SnapshotCreator {
         if (errors > 0) {
             opt.log.accept("WARNING: Backup has " + errors + " region(s) with errors; snapshot " + version + " is incomplete.");
         }
+        settleDamage();
         return version;
     }
 
@@ -1138,6 +1206,9 @@ public final class SnapshotCreator {
         String unreadableReason;
         Map<String, Object> entry = new ChunkMap();
         List<ChunkRow> rows = new ArrayList<>();
+        /** Damaged full versions this chunk has the bytes of still: {row, version}. */
+        List<Object[]> repairs = new ArrayList<>();
+        int storedAgain;
         byte[] timestamps;
         /** The source file's timestamp table (chunk range backups merge it with the previous one). */
         byte[] sourceTable;
@@ -1197,6 +1268,12 @@ public final class SnapshotCreator {
         }
         stats.resavedChunks += rr.resaved;
         consumedMcc.addAll(rr.consumedMcc);
+        for (Object[] r : rr.repairs) {
+            ChunkRow row = (ChunkRow) r[0];
+            store.repairChunk(rr.storedAs, row.x, row.z, (Integer) r[1], row.data);
+            repaired++;
+        }
+        storedAgain += rr.storedAgain;
         for (ChunkRow row : rr.rows) {
             store.putChunk(rr.storedAs, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash, row.compression);
         }
@@ -1287,7 +1364,7 @@ public final class SnapshotCreator {
             rr.sourceBytes = size;
             rr.sample = sample(bytes);
             String fileHash = hex(XXHash.xxh3Digest(bytes));
-            if (reusable && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
+            if (reusable && !damage.region(rr.storedAs) && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sourceTable = bytes.length >= 2 * RegionFile.SECTOR ? Arrays.copyOfRange(bytes, RegionFile.SECTOR, 2 * RegionFile.SECTOR) : null;
@@ -1420,8 +1497,15 @@ public final class SnapshotCreator {
             byte[] rawHash = null;
             Replayed prevReplayed = null;
             boolean identical;
+            boolean damaged = damage.chunk(rr.storedAs, x, z, prev.version);
             if (prevInfo != null && prevInfo.blobHash != null && Arrays.equals(blobHash, prevInfo.blobHash)) {
+                if (damaged) {
+                    rr.repairs.add(new Object[]{ChunkRow.full(x, z, blob, blobHash), prev.version});
+                    damaged = false;
+                }
                 identical = true;
+            } else if (damaged) {
+                identical = false;  // stored whole, whatever it is: nothing leads back to the damage from here
             } else {
                 raw = Compression.decompressChunk(blob);
                 if (prevInfo != null && prevInfo.contentHash != null) {
@@ -1441,6 +1525,9 @@ public final class SnapshotCreator {
                 }
             }
             int compression = blob[4] & 0x7F;
+            if (damaged) {
+                rr.storedAgain++;
+            }
             if (!identical && raw != null) {
                 compression = checkCompression(rr, raw, blob);
             }
@@ -1449,8 +1536,9 @@ public final class SnapshotCreator {
                     && (storedType(reader, rr.storedAs, x, z, prevInfo) & 0xFF) == (blob[4] & 0x7F)) {
                 resaved = resavedValues(reader, rr.storedAs, x, z, prev.version, raw);
             }
-            if (identical) {
-                rr.entry.put(coord, Manifests.sameVersionRef(prev));
+            Manifests.Ref back = identical || damaged || resaved != null ? null : asInNewest(reader, rr.storedAs, x, z, blobHash, raw, rawHash);
+            if (identical || back != null) {
+                rr.entry.put(coord, Manifests.sameVersionRef(back != null ? back : prev));
                 rr.unchanged++;
                 result = "unchanged";
             } else if (resaved != null) {
@@ -1463,7 +1551,11 @@ public final class SnapshotCreator {
                     prevValues = rr.prevVolatileRows.get(prevRow);
                     if (prevValues == null) {
                         byte[] row = reader.getVolatile(rr.storedAs, (int) (long) (Long) prevRow);
-                        prevValues = row != null ? VolatileFields.decodeRow(row) : Collections.emptyMap();
+                        try {
+                            prevValues = row != null ? VolatileFields.decodeRow(row) : Collections.emptyMap();
+                        } catch (IOException | RuntimeException e) {
+                            prevValues = Collections.emptyMap();  // damaged: written again
+                        }
                         rr.prevVolatileRows.put((Long) prevRow, prevValues);
                     }
                 }
@@ -1483,6 +1575,9 @@ public final class SnapshotCreator {
                 int base = prev.version;
                 if (opt.enableDiffs && raw != null) {
                     base = Chains.jumpBase(reader.chunkVersionsSinceFull(rr.storedAs, x, z, prev.version), prev.version);
+                    if (damage.chunk(rr.storedAs, x, z, base)) {
+                        base = prev.version;  // sound, or this chunk is stored whole
+                    }
                     Replayed replayed = base == prev.version && prevReplayed != null ? prevReplayed
                             : replayOrNull(reader, rr.storedAs, x, z, base);
                     if (replayed == null && base != prev.version) {
@@ -1937,6 +2032,80 @@ public final class SnapshotCreator {
         }
     }
 
+    /** With restoredFrom: the newest snapshot's region file entries, by the region their chunks are stored under. */
+    private final Map<String, Map<String, Object>> newestRegions = new HashMap<>();
+
+    /**
+     * With restoredFrom: adds to the previous listing what only the newest snapshot has, as
+     * removed. Were it left out, chunks and files that come back would be stored whole again.
+     */
+    @SuppressWarnings("unchecked")
+    private void alsoKnow(int newestVersion) {
+        Map<String, Object> newest;
+        try {
+            newest = Manifests.load(store, newestVersion);
+        } catch (IOException e) {
+            warn("The newest snapshot cannot be read, so what only it holds is stored again if it comes back: " + e.getMessage());
+            return;
+        }
+        prevRegions = new LinkedHashMap<>(prevRegions);
+        prevFiles = new LinkedHashMap<>(prevFiles);
+        Map<String, String> byRows = new HashMap<>();
+        for (Map.Entry<String, Object> e : prevRegions.entrySet()) {
+            byRows.putIfAbsent(Manifests.rowsRegion(e.getKey(), e.getValue()), e.getKey());
+        }
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) newest.get("regions")).entrySet()) {
+            if (!(e.getValue() instanceof Map) || ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
+                continue;
+            }
+            Map<String, Object> theirs = (Map<String, Object>) e.getValue();
+            String rows = Manifests.rowsRegion(e.getKey(), theirs);
+            newestRegions.put(rows, theirs);
+            String key = byRows.getOrDefault(rows, e.getKey());  // the region file may have moved since (an update)
+            Object ours = prevRegions.get(key);
+            if (ours != null && (!(ours instanceof Map) || !rows.equals(Manifests.rowsRegion(key, ours)))) {
+                continue;
+            }
+            Map<String, Object> merged = ours == null ? new ChunkMap() : new ChunkMap((Map<String, Object>) ours);
+            for (Map.Entry<String, Object> c : theirs.entrySet()) {
+                Object marker = c.getKey().startsWith("_") || merged.containsKey(c.getKey()) ? null : Manifests.removedRef(c.getValue());
+                if (marker != null) {
+                    merged.put(c.getKey(), marker);
+                }
+            }
+            if (merged.isEmpty()) {
+                continue;
+            }
+            if (ours == null && !rows.equals(key)) {
+                merged.put(Manifests.ROWS_KEY, rows);
+            }
+            prevRegions.put(key, merged);
+        }
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) newest.get("other_files")).entrySet()) {
+            String marker = prevFiles.containsKey(e.getKey()) ? null : removedFile(e.getValue());
+            if (marker != null) {
+                prevFiles.put(e.getKey(), marker);
+            }
+        }
+    }
+
+    /** With restoredFrom: the newest snapshot's version of a chunk that is as that one again, else null. */
+    private Manifests.Ref asInNewest(BackupStore reader, String rows, int x, int z, byte[] blobHash, byte[] raw, byte[] rawHash) {
+        Map<String, Object> theirs = newestRegions.get(rows);
+        Object value = theirs == null ? null : theirs.get(x + "," + z);
+        Manifests.Ref ref = value == null ? null : Manifests.parseChunkRef(value);
+        BackupStore.VersionInfo info = ref == null || ref.version == null || damage.chunk(rows, x, z, ref.version) ? null
+                : reader.chunkInfo(rows, x, z, ref.version);
+        if (info == null) {
+            return null;
+        }
+        if (info.blobHash != null && Arrays.equals(info.blobHash, blobHash)) {
+            return ref;
+        }
+        return raw != null && info.contentHash != null
+                && Arrays.equals(info.contentHash, rawHash != null ? rawHash : XXHash.xxh3Digest(raw)) ? ref : null;
+    }
+
     private void addRemovedChunks(Map<String, Object> regions) {
         for (Map.Entry<String, Object> e : prevRegions.entrySet()) {
             markRemoved(regions, e.getKey(), e.getKey(), e.getValue());
@@ -1999,6 +2168,13 @@ public final class SnapshotCreator {
         long sourceBytes;
         Object entry;
         byte[] data;
+        /** The damaged full version this file has the bytes of still, and those: written again if that is a row of its own. */
+        int repair;
+        byte[] repairData;
+        /** The version before is damaged: stored again whole, unless it can be repaired. */
+        boolean again;
+        /** That version, if it is not repaired by its own bytes: made as the new one, should that have the same content. */
+        Integer damaged;
         /** A large file to store in parts (see LargeFiles), read again when it is written. */
         Path large;
         boolean isDiff;
@@ -2033,8 +2209,24 @@ public final class SnapshotCreator {
     }
 
     private void writeFile(FileResult fr) {
+        if (fr.repairData != null) {
+            byte[] data = fr.repairData;
+            fr.repairData = null;
+            if (store.repairFile(fr.key, fr.repair, FileEncoding.encodeFull(data))) {
+                repaired++;
+                fr.jar = null;
+                fr.data = null;
+                fr.again = false;
+                fr.damaged = null;
+                fr.entry = Manifests.fileEntry((long) fr.repair, fr.mode);
+                fr.result = "unchanged";
+            }
+        }
         if (fr.largeJar != null) {
             readLargeJar(fr);
+        }
+        if (fr.again) {
+            storedAgain++;
         }
         byte[] recipe = null;
         if (fr.streamedJar != null) {
@@ -2091,7 +2283,7 @@ public final class SnapshotCreator {
             // Here, in the order snapshots record files, so a file can share the content of
             // one stored earlier in the same snapshot.
             FileEncoding.SameAs same = fr.raw == null ? null : store.findSameContent(fr.key, fr.hash, fr.raw);
-            if (same != null) {
+            if (same != null && !damage.file(same.path, same.version)) {
                 fr.data = FileEncoding.encodeSameAs(same.path, same.version);
                 fr.encoding = FileEncoding.SAME_AS;
                 fr.isDiff = false;
@@ -2103,6 +2295,9 @@ public final class SnapshotCreator {
             }
             fr.raw = null;
             store.putFile(fr.key, version, fr.data, fr.isDiff, fr.hash, false, fr.encoding, fr.size);
+        }
+        if (fr.damaged != null) {
+            damagedFiles.put(fr.key, fr.damaged);
         }
         verifyStats.add(fr.verify);
         if (fr.result.isEmpty()) {
@@ -2198,12 +2393,14 @@ public final class SnapshotCreator {
             return null;
         }
         Long fullAt = isoMillis(prev.get(Manifests.FULL_READ_AT_KEY));
-        Long readAt = isoMillis(prev.get(Manifests.READ_AT_KEY));
         long now = opt.createdAt != null ? opt.createdAt.toInstant().toEpochMilli() : System.currentTimeMillis();
-        if (fullAt == null || readAt == null || now < fullAt) {
-            return null;
-        }
-        return readAt - SKIP_MARGIN_MS;
+        return fullAt == null || now < fullAt ? null : skipBeforeRecorded(prev);
+    }
+
+    /** skipBefore by the times a snapshot records (null: it records none). */
+    static Long skipBeforeRecorded(Map<String, Object> snapshot) {
+        Long readAt = isoMillis(snapshot.get(Manifests.READ_AT_KEY));
+        return isoMillis(snapshot.get(Manifests.FULL_READ_AT_KEY)) == null || readAt == null ? null : readAt - SKIP_MARGIN_MS;
     }
 
     /**
@@ -2495,6 +2692,15 @@ public final class SnapshotCreator {
             byte[] hash = XXHash.xxh3Digest(data);
             boolean identical = false;
             byte[] prevData = null;
+            if (prev != null && !prev.removed && damage.file(fr.key, prev.version)) {
+                if (Arrays.equals(reader.getFileHash(fr.key, prev.version), hash)) {
+                    fr.repair = prev.version;  // the writer writes its bytes again, if they are a row of its own
+                    fr.repairData = data;
+                }
+                fr.again = true;
+                fr.damaged = prev.version;
+                prev = null;
+            }
             boolean prevResolved = false;
             if (prev != null) {
                 byte[] storedHash = reader.getFileHash(fr.key, prev.version);
@@ -2678,7 +2884,9 @@ public final class SnapshotCreator {
         fr.largeJar = null;
         Object prevInfo = prevFiles.get(fr.key);
         Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
-        if (prev != null && prev.version == null) {
+        if (prev != null && (prev.version == null || !prev.removed && damage.file(fr.key, prev.version))) {
+            fr.again = prev.version != null;
+            fr.damaged = prev.version;
             prev = null;
         }
         try {
@@ -2757,7 +2965,9 @@ public final class SnapshotCreator {
     private void processLargeFile(FileResult fr, Path path, long size, Integer mode) throws IOException {
         Object prevInfo = prevFiles.get(fr.key);
         Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
-        if (prev != null && prev.version == null) {
+        if (prev != null && (prev.version == null || !prev.removed && damage.file(fr.key, prev.version))) {
+            fr.again = prev.version != null;
+            fr.damaged = prev.version;
             prev = null;
         }
         BackupStore reader = reader();
@@ -2964,25 +3174,23 @@ public final class SnapshotCreator {
 
     private void addRemovedFiles(Map<String, Object> otherFiles) {
         for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
-            Object info = e.getValue();
-            if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
-                continue;
+            String marker = otherFiles.containsKey(e.getKey()) ? null : removedFile(e.getValue());
+            if (marker != null) {
+                otherFiles.put(e.getKey(), marker);
             }
-            if (otherFiles.containsKey(e.getKey())) {
-                continue;
-            }
-            Manifests.Ref ref = Manifests.parseFileRef(info);
-            if (ref.version == null) {
-                continue;
-            }
-            String marker;
-            if (ref.isDiff) {
-                marker = "RD:" + (ref.diffPayload != null ? ref.diffPayload : String.valueOf(ref.version));
-            } else {
-                marker = "R:" + ref.version;
-            }
-            otherFiles.put(e.getKey(), marker);
         }
+    }
+
+    /** What names a file gone since the snapshot whose entry this is, or null (it was not stored). */
+    private static String removedFile(Object info) {
+        if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
+            return null;
+        }
+        Manifests.Ref ref = Manifests.parseFileRef(info);
+        if (ref.version == null) {
+            return null;
+        }
+        return ref.isDiff ? "RD:" + (ref.diffPayload != null ? ref.diffPayload : String.valueOf(ref.version)) : "R:" + ref.version;
     }
 
     // ------------------------------------------------------------------------------

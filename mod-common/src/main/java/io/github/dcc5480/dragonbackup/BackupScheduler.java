@@ -80,7 +80,7 @@ public final class BackupScheduler {
         }
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
-            return "§eBackups are disabled for this hardcore world by config.";
+            return "§eBackups are off in hardcore worlds (allowBackupsInHardcore is false in Dragon Backup's settings).";
         }
 
         DragonBackupWorldSettings.ResolvedWorldSettings settings = DragonBackupWorldSettings.resolve(server);

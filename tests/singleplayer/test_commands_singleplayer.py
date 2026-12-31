@@ -10,10 +10,12 @@ a restore waiting for confirmation or being prepared (the world stays open; on F
 and older, where the restore screen covers the chat, its Cancel button does); a restore
 waiting for confirmation is forgotten when the world closes; /dragonbackup mark takes a
 chunk range's corners from where the player stands (tp moves the player between them);
-and the world a restore replaced is kept until the second backup after it. On Fabric the
+and what a restore replaced is kept until the second backup after it. After a restore whose
+swap failed, chat does not suggest using its prepared copy, which is not a whole world. On Fabric the
 closed chat is saved as a screenshot (tmp/screenshots/commands-<version>/) for a person to
 look at.
 """
+import json
 import os
 import re
 import time
@@ -23,7 +25,7 @@ import pytest
 from harness.client import (TestClient, built_autopilot_jar, built_forge_1122_autopilot_jar, built_forge_1710_autopilot_jar,
                             install_world)
 from harness.server import (REPO, TestServer, built_fabric_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
-                            fabric_api_jar_for, fabric_runtime_versions, held_lock)
+                            fabric_api_jar_for, fabric_runtime_versions, held_lock, restore_state_file)
 
 FABRIC = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
 FABRIC_TARGETS = sorted({FABRIC[0], '1.20.1' if '1.20.1' in FABRIC else FABRIC[len(FABRIC) // 2], FABRIC[-1]},
@@ -75,6 +77,17 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
     client.prepare()
     install_world(gen.world, client.saves, WORLD, cheats=True)
     shots = REPO / 'tmp' / 'screenshots' / f'commands-{mc_version}'
+    # A restore that wrote only what differs, whose swap failed and was put back.
+    session = tmp_path / 'failed-restore'
+    (session / WORLD).mkdir(parents=True)
+    (session / WORLD / 'level.dat').write_bytes(b'prepared')
+    state = restore_state_file(client.root)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({
+        'status': 'swap_failed', 'swap_failure_reason': 'a file is in use', 'snapshot_version': 0,
+        'live_world_path': str(client.saves / WORLD), 'restored_world_path': str(session / WORLD),
+        'rollback_world_path': str(session / 'rollback' / WORLD), 'restore_session_root': str(session),
+        'kept_files': str(session / 'kept-files.json')}))
 
     client.start()
     try:
@@ -83,6 +96,11 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         # Backups inside the game folder go with it if a launcher deletes the pack: said once.
         notice = r'Backups are kept in dragon_backups, inside this game folder: a launcher that deletes'
         wait_chat(client, 0, notice)
+        # The prepared copy is not a whole world (what the restore would not have changed is only
+        # in the world itself), so chat does not suggest putting it in place by hand.
+        wait_chat(client, 0, r'could not finish the last restore, which failed: a file is in use')
+        wait_chat(client, 0, r'Run the restore again to restore the world')
+        assert not chat_after(client, 0, r'in place of the world yourself')
 
         # No backups yet: every command that needs one says so.
         for command in ('dragonbackup list', 'dragonbackup info latest', 'dragonbackup restore 0'):
@@ -128,7 +146,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command('dragonbackup restore cancel')
         wait_chat(client, mark, r'Cancelled the restore that was waiting for confirmation')
         mark = client.command('dragonbackup restore confirm')
-        wait_chat(client, mark, r'No pending restore')
+        wait_chat(client, mark, r'No restore is waiting for confirmation')
         # The environment snapshot after the world's, with or without the word before it.
         for words in ('0 0', '0 env 0'):
             mark = client.command(f'dragonbackup restore {words}')
@@ -157,7 +175,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
             assert not any('[Autopilot] event left' in l for l in client.lines[mark:]), 'the world closed'
         assert chat_after(client, mark, r'Restore cancelled by Tester; the world was not changed')
         mark = client.command('dragonbackup status')
-        wait_chat(client, mark, r'No backup currently running')
+        wait_chat(client, mark, r'No backup or restore is running')
 
         # A restore waiting for confirmation does not survive closing the world.
         mark = client.command('dragonbackup restore 0')
@@ -166,7 +184,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         client.open_world(WORLD)
         time.sleep(2)
         mark = client.command('dragonbackup restore confirm')
-        wait_chat(client, mark, r'No pending restore')
+        wait_chat(client, mark, r'No restore is waiting for confirmation')
 
         # Corners marked where the player stands (40 blocks apart: 3 or 4 chunks a side). In
         # creative mode, and teleported from above, so the player neither suffocates in a
@@ -192,8 +210,8 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command('dragonbackup restore confirm')
         client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
-        kept = re.search(r'The world as it was before the restore is kept at (.+?) until the second backup',
-                         wait_chat(client, mark, r'as it was before the restore is kept at', timeout=120)).group(1)
+        kept = re.search(r'What the restore replaced in the world is kept at (.+?) until the second backup',
+                         wait_chat(client, mark, r'What the restore replaced in the world is kept at', timeout=120)).group(1)
         # Chat shows paths relative to the game folder (a home folder's name stays out of it).
         assert not os.path.isabs(kept), kept
         kept = str(client.root / kept)

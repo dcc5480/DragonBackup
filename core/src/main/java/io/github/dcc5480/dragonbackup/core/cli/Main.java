@@ -159,8 +159,8 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--wait-lock", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
-            "--mirror", "--check-every", "--priority");
+            "--swap-into", "--keep-unchanged", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
+            "--mirror", "--check-every", "--check-store-every", "--priority");
     /**
      * Options without a value. Any other option is refused, so that a mistyped one (say
      * --keepfree 5GB) is not taken as a flag nothing reads. --validate is the mods' default.
@@ -223,7 +223,7 @@ public final class Main {
     private static final Map<String, List<String>> MODS_OPTIONS = new HashMap<>();
 
     static {
-        MODS_OPTIONS.put("restore", Arrays.asList("--progress-file", "--swap-into", "--snapshot-kind", "--backup-policy-file",
+        MODS_OPTIONS.put("restore", Arrays.asList("--progress-file", "--swap-into", "--keep-unchanged", "--snapshot-kind", "--backup-policy-file",
                 "--restore-policy-file", "--exclude-path"));
         MODS_OPTIONS.put("backup", Arrays.asList("--initiated-by", "--initiated-by-name", "--initiated-by-uuid"));
     }

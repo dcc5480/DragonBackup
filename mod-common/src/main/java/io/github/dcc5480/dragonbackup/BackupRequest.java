@@ -38,6 +38,11 @@ final class BackupRequest {
         return new BackupRequest("schedule", null, null, null);
     }
 
+    /** The backup that starts by itself once the store's check found damage. */
+    static BackupRequest repair() {
+        return new BackupRequest("check", null, null, null);
+    }
+
     /** Engine options: --initiated-by, the name and UUID, --note; --keep-free=0 if forced. */
     List<String> engineArguments() {
         List<String> args = new ArrayList<String>();

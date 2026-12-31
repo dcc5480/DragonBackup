@@ -121,6 +121,8 @@ public final class Preserve {
         final ScanPolicy.Compiled backup;
         final List<String> keep;
         final List<String> skip;
+        /** Files the restored folder has from the old one already, relative to it (see movePreserved). */
+        java.util.NavigableSet<String> kept = KeptFiles.none();
 
         Rules(ScanPolicy.Compiled patterns, ScanPolicy.Compiled backup, List<String> keep, List<String> skip) {
             this.patterns = patterns;
@@ -204,8 +206,21 @@ public final class Preserve {
      */
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                     List<String> skip, boolean movesBegun, Checkpoint beforeMoves) throws IOException {
+        return movePreserved(source, dest, backup, restore, keep, skip, movesBegun, beforeMoves, KeptFiles.none());
+    }
+
+    /**
+     * As above; kept: files moved from source into dest already (KeptFiles), relative, which the
+     * restore would else have written there: they stay, and a folder of source that held some is
+     * still one with something in it that does not persist, so it is moved piece by piece.
+     */
+    public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
+                                                    List<String> skip, boolean movesBegun, Checkpoint beforeMoves,
+                                                    java.util.NavigableSet<String> kept) throws IOException {
         Rules sourceRules = new Rules(restore.compile(source).withoutPrivate(), backup.compile(source), keep, skip);
         Rules destRules = new Rules(restore.compile(dest).withoutPrivate(), backup.compile(dest), keep, skip);
+        sourceRules.kept = kept;
+        destRules.kept = kept;
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("paths_selected", 0L);
         stats.put("paths_moved", 0L);
@@ -219,7 +234,7 @@ public final class Preserve {
         Set<Path> removed = new java.util.TreeSet<>();
         for (Path p : movesBegun ? Collections.<Path>emptyList() : sortedTree(dest)) {
             Path relative = dest.relativize(p);
-            if (!underAny(relative, removed) && destRules.persists(dest, p)
+            if (!underAny(relative, removed) && destRules.persists(dest, p) && !kept.contains(relative.toString().replace('\\', '/'))
                     && !Files.exists(source.resolve(relative.toString()), LinkOption.NOFOLLOW_LINKS)
                     && !(FileOps.isRealDirectory(p) && holdsWhatDoesNotPersist(dest, p, destRules))) {
                 removed.add(relative);
@@ -299,6 +314,11 @@ public final class Preserve {
      * restored copy stays.
      */
     private static boolean holdsWhatDoesNotPersist(Path source, Path dir, Rules rules) throws IOException {
+        String prefix = rel(source, dir, true);
+        String first = rules.kept.ceiling(prefix);
+        if (first != null && first.startsWith(prefix)) {
+            return true;
+        }
         final boolean[] found = {false};
         Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
             @Override

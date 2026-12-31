@@ -35,7 +35,9 @@ numbers as a rough estimate, not a guarantee
   the copy while you keep playing. The game never stops: while the copy is made, it only
   holds off writing the world to disk.
 - **Backups are verified.** Each backup is compared with the world before it counts as
-  done, so any backup that succeeded can restore the world exactly.
+  done, so any backup that succeeded can restore the world exactly. Stored backups are then
+  checked again, a part after each backup, for damage such as a failing disk causes, and
+  [repaired where possible](docs/storage.md#damaged-backups).
 - **Restores of a whole world, part of it, or single files.** You can recover the whole
   world, the game folder (mods and configs), a rectangle of chunks (a griefed base, say) or
   one player's inventory. Every restore first backs up what it replaces, so it can be undone.
@@ -110,5 +112,7 @@ MIT ([LICENSE](LICENSE)). Every jar includes sqlite-jdbc (Apache License 2.0) wi
 and the LZ4 and xxHash libraries (BSD 2-Clause License), and its deflate is JZlib's (BSD 3-Clause
 License), based on zlib (zlib License): see
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which every jar also carries.
+
+The logo was drawn by dcc5480.
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

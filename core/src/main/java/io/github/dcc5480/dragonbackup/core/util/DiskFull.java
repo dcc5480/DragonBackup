@@ -7,7 +7,8 @@ import java.util.Locale;
 
 /**
  * Says "the disk is full" when that is what an error means: SQLite reports SQLITE_FULL, or
- * an I/O error (SQLITE_IOERR, a failed shared-memory resize) when little space is left; Java
+ * an I/O error (SQLITE_IOERR, a failed shared-memory resize) or a database it cannot open
+ * (SQLITE_CANTOPEN, its log file not made) when little space is left; Java
  * reports the system's own words ("No space left on device", Windows' "There is not enough
  * space on the disk"). Otherwise the error's own message, unchanged.
  */
@@ -43,7 +44,7 @@ public final class DiskFull {
             String m = String.valueOf(t.getMessage()).toLowerCase(Locale.ROOT);
             sure |= m.contains("sqlite_full") || m.contains("database or disk is full") || m.contains("no space left on device")
                     || m.contains("not enough space on the disk") || m.contains("disk full");
-            ioError |= m.contains("sqlite_ioerr") || m.contains("disk i/o error");
+            ioError |= m.contains("sqlite_ioerr") || m.contains("disk i/o error") || m.contains("sqlite_cantopen");
         }
         if (!sure && !ioError) {
             return null;

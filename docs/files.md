@@ -43,7 +43,8 @@ a page of their own.
 │   │   │   └── carried.json             the files the copy left out, unchanged since the last backup
 │   │   └── restore-sessions/dragonbackup_restore_<time>/    a world restore
 │   │       ├── <world>/                 the restored world, until it is swapped in
-│   │       ├── rollback/                the world it replaced, until the second backup after it
+│   │       ├── kept-files.json          the files the restore did not write, as the world had them already
+│   │       ├── rollback/                what it replaced in the world, until the second backup after it
 │   │       ├── rollback-chunks/         after a restore of only some chunks (`restore chunks`):
 │   │       │                            the files those chunks were in, as they were before it
 │   │       ├── KEPT-AFTER-A-FAILED-RESTORE.txt    only if a restore failed and could not put back what
@@ -112,7 +113,9 @@ same layout:
     ├── snapshots/<time>_<number>.json   full paths it came from, who asked, symbolic links
     ├── store/                           files the rules back up privately ("?" rules: logs,
     │                                    player files), a store of its own in this layout
-    ├── copy-index.json                  what the last backup read, so the next can skip unchanged files
+    ├── copy-index.json                  what the last backup read (or the last restore left), so the
+    │                                    next backup and restore can skip unchanged files
+    ├── store-check.json                 how far the check of the stored backups is
     ├── unfinished-edit.json             only while an edit (remove, delete, rewrite, a move)
     │                                    runs: one cut short is finished by the next backup or edit
     └── logs/

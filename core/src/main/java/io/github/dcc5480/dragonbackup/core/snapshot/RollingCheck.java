@@ -23,7 +23,7 @@ import java.util.concurrent.Future;
  * every version the reference holds must be there, which finds rows that are missing
  * (nothing else would: the rebuild checks only the rows there). Keys are {@link #REGION} + a region's path and {@link #FILE}
  * + a file's key, as stored; regions first, each kind by path. A mirror's rolling check
- * (cli.MirrorCheck) goes through them a slice at a time.
+ * (cli.MirrorCheck) and the store's own (cli.StoreCheck) go through them a slice at a time.
  */
 public final class RollingCheck {
     public static final String REGION = "r:";
@@ -47,6 +47,8 @@ public final class RollingCheck {
         public final List<String> problems = Collections.synchronizedList(new ArrayList<>());
         /** The keys those are in. */
         public final List<String> damagedKeys = new ArrayList<>();
+        /** Every version that failed, as {@link #problemIn} takes it. */
+        public final List<String[]> refs = Collections.synchronizedList(new ArrayList<>());
         /** The first version that failed, to check in another store (see {@link #problemIn}): null if none. */
         public volatile String[] first;
     }
@@ -209,9 +211,9 @@ public final class RollingCheck {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("The mirror check was interrupted", e);
+            throw new IOException("The check was interrupted", e);
         } catch (ExecutionException e) {
-            throw new IOException("The mirror check failed: " + e.getCause(), e.getCause());
+            throw new IOException("The check failed: " + e.getCause(), e.getCause());
         }
         if (slice.problems.size() > before) {
             slice.damagedKeys.add(key);
@@ -234,6 +236,7 @@ public final class RollingCheck {
     private static void fail(Slice slice, String problem, String[] ref) {
         synchronized (slice) {
             slice.problems.add(problem);
+            slice.refs.add(ref);
             if (slice.first == null) {
                 slice.first = ref;
             }

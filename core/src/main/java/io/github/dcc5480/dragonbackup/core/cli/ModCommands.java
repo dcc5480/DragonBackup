@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.cli;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRestorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.CopyIndex;
+import io.github.dcc5480.dragonbackup.core.snapshot.KeptFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.Preserve;
 import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
@@ -436,7 +437,8 @@ final class ModCommands {
         Log.setup(storePath, "mod-backup");
         // Written again once this backup is validated: one that fails leaves none, so the next
         // copy takes every file (CopyIndex). A chunk range backup keeps it, but for its range.
-        CopyIndex.Index indexBeforeRange = chunkRange ? CopyIndex.read(storePath) : null;
+        CopyIndex.Index indexBefore = CopyIndex.read(storePath);
+        CopyIndex.Index indexBeforeRange = chunkRange ? indexBefore : null;
         CopyIndex.delete(storePath);
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("world_path", worldPath);
@@ -623,6 +625,10 @@ final class ModCommands {
                 opt.scan = worldScan;
                 opt.minecraftInfoPath = worldPath;
                 opt.range = Main.chunkRangeArgs(a, store, backupSource);
+                if (indexBefore != null && indexBefore.version != indexBefore.newest) {
+                    opt.restoredFrom = indexBefore.version;
+                    Log.info("The world was restored from snapshot " + indexBefore.version + ": this backup goes on from it");
+                }
                 if (worldCarried != null) {
                     opt.carried = worldCarried;
                     Log.info(worldCarried.files.size() + " unchanged file(s) left out of the world copy, taken from snapshot "
@@ -972,11 +978,14 @@ final class ModCommands {
     // ------------------------------------------------------------------------------
 
     /**
-     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N] [--keep-free SIZE]
+     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N] [--check-store-every N] [--keep-free SIZE]
      * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or an environment
      * store's alone, without --store-path) up to date, after a backup and apart from it (the
      * mods run it in the background, at low priority), then checks an Nth of each (MirrorCheck:
-     * all of it once every N syncs). Writes {"status": "success", "mirrors": [{path, ok,
+     * all of it once every N syncs). With --check-store-every N, an Nth of each store's own
+     * data is checked too, with or without mirrors (StoreCheck; all of it if a mirror's sync
+     * found damage in the store), and "stores": [{store, checked,
+     * damaged?, example?}] says what was found. Writes {"status": "success", "mirrors": [{path, ok,
      * message, checked?, verified?, damaged?}]} to the notification file; exits 0 even if a
      * mirror fails (each says why).
      */
@@ -990,13 +999,25 @@ final class ModCommands {
         }
         Log.setup(logStore, "mod-mirror");
         int checkEvery = a.one("--check-every") != null ? Integer.parseInt(a.one("--check-every")) : 0;
+        int checkStoreEvery = a.one("--check-store-every") != null ? Integer.parseInt(a.one("--check-store-every")) : 0;
         List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, checkEvery, threads,
                 Main.keepFree(a), a.one("--keep-free") == null);
+        boolean damaged = false;
+        for (Map<String, Object> m : mirrors) {
+            damaged |= m.containsKey("storeDamaged");
+        }
+        List<Map<String, Object>> stores = checkStoreEvery > 0 ? StoreCheck.stores(store, environmentStore, checkStoreEvery, threads, damaged)
+                : Collections.<Map<String, Object>>emptyList();
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "success");
         n.put("timestamp", Orphans.now());
         n.put("mirrors", new ArrayList<Object>(mirrors));
+        n.put("stores", new ArrayList<Object>(stores));
         writeNotification(notifyPath, n);
+        for (Map<String, Object> s : stores) {
+            verbose(!quiet, "[mod-mirror] " + s.get("store") + ": checked " + s.get("checked")
+                    + (s.containsKey("damaged") ? "; " + s.get("damaged") + " damaged version(s): " + s.get("example") : ""));
+        }
         for (Map<String, Object> m : mirrors) {
             verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message")
                     + (m.containsKey("damaged") ? "; damaged: " + m.get("damaged") : m.containsKey("verified") ? "; verified" : "")
@@ -1322,6 +1343,7 @@ final class ModCommands {
                 return 1;
             }
             SpaceGuard guard = null;
+            Path keptRecord = path(a.one("--keep-unchanged"));
             if (progress != null || meter != null || keepFree != null) {
                 long[] size = Restorer.restoreSize(store, Manifests.load(store, version));
                 if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
@@ -1343,10 +1365,15 @@ final class ModCommands {
                     // Counted whole, though the swap may keep some of it as it is.
                     boolean auto = keepFree == SnapshotCreator.AUTO_KEEP_FREE;
                     guard = SpaceGuard.forRestore(output, auto ? SpaceGuard.reserveFor(size[2]) : keepFree, auto);
-                    guard.checkRoomFor(size[2]);
+                    if (keptRecord == null) {
+                        guard.checkRoomFor(size[2]);
+                    }  // else most of it may stay where it is; the guard looks before each file
                 }
             }
             Restorer restorer = new Restorer(store, threads, quiet ? null : err::println);
+            if (keptRecord != null && a.one("--swap-into") != null) {
+                restorer.keep = KeptFiles.open(store, version, real(path(a.one("--swap-into"))), output);
+            }
             restorer.spaceGuard = guard;
             restorer.onRegionProcessed = restoreProgress(progress, meter, true);
             restorer.onFileProcessed = restoreProgress(progress, meter, false);
@@ -1376,6 +1403,11 @@ final class ModCommands {
                 return 1;
             }
             writing = null;  // complete
+            if (restorer.keep != null) {
+                restorer.keep.save(keptRecord, output);
+                Log.info("Left as they are, for the swap to move: " + restorer.keep.count() + " file(s), " + restorer.keep.keptBytes.get()
+                        + " bytes; chunks taken from the world's files: " + restorer.keep.chunksReused.get());
+            }
             if (a.one("--swap-into") != null) {
                 // Restored for a swap (the mods restore while the game goes on): on the disk for
                 // good before the swap renames it into place, so that after a power cut the world
@@ -2396,7 +2428,7 @@ final class ModCommands {
     }
 
     private Map<String, Object> applyWorldSwap(Map<String, Object> state, SwapJournal journal) throws IOException {
-        journal.steps("preserve", "preserve_moves");
+        journal.steps(KEEP, "preserve", "preserve_moves");
         Path live = requireStatePath(state, "live_world_path");
         Path restored = requireStatePath(state, "restored_world_path");
         Path rollback = requireStatePath(state, "rollback_world_path");
@@ -2454,6 +2486,11 @@ final class ModCommands {
         // before 2026-11 carried each folder over right after moving it.
         boolean movesFirst = !journal.resumed() || MOVES_FIRST.equals(state.get("swap_order"));
         state.put("swap_order", movesFirst ? MOVES_FIRST : "folder_by_folder");
+        KeptFiles.Swap kept = keptFiles(state, entries.subList(0, worldEntries));
+        if (kept != null && !journal.resumed()) {
+            int changed = kept.settle(threads);
+            helperDiagnostic("Files kept as they are: " + kept.count() + (changed > 0 ? "; restored after all, as they changed: " + changed : ""));
+        }
         for (int i = 0; i < entries.size(); i++) {
             Path liveRoot = entries.get(i)[0];
             Path restoredRoot = entries.get(i)[1];
@@ -2471,11 +2508,18 @@ final class ModCommands {
             moveIntoPlace(journal, i, entries, liveRoot, restoredRoot, rollbackRoot);
             helperDiagnostic("World swap moved into place: live=" + describe(liveRoot) + "; rollback=" + describe(rollbackRoot));
             if (!movesFirst && i < worldEntries) {
-                addStats(total, worldPreserveStep(journal, i, i, entries, backupPolicyFile, restorePolicyFile));
+                addStats(total, worldPreserveStep(journal, i, i, entries, backupPolicyFile, restorePolicyFile, kept));
             }
         }
+        if (kept != null && !journal.done(entries.size(), KEEP)) {
+            journal.begin(entries.size(), KEEP, entries);
+            kept.moveIn();
+        }
         for (int i = 0; movesFirst && i < worldEntries; i++) {
-            addStats(total, worldPreserveStep(journal, entries.size() + i, i, entries, backupPolicyFile, restorePolicyFile));
+            addStats(total, worldPreserveStep(journal, entries.size() + i, i, entries, backupPolicyFile, restorePolicyFile, kept));
+        }
+        if (kept != null) {
+            kept.writeIndex();
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", total);
@@ -2483,6 +2527,14 @@ final class ModCommands {
     }
 
     private static final String MOVES_FIRST = "moves_first";
+    /** The swap's step that moves what the restore left in the old world into the restored one (KeptFiles). */
+    private static final String KEEP = "keep";
+
+    /** The restore's record of the files it left where they are, or null: it wrote everything. */
+    private static KeptFiles.Swap keptFiles(Map<String, Object> state, List<Path[]> worldFolders) throws IOException {
+        Object record = state.get("kept_files");
+        return record == null ? null : new KeptFiles.Swap(Paths.get(String.valueOf(record)), worldFolders);
+    }
 
     /** Where a game folder restore is prepared, in it, and others beside a folder (the mods' WORLD_SIDE_SESSIONS). */
     private static final String SIDE_SESSIONS = ".dragonbackup-restore-sessions";
@@ -2659,13 +2711,14 @@ final class ModCommands {
 
     /** What persists of folder i's rollback copy carried over into it, journaled as entry at. */
     private Map<String, Object> worldPreserveStep(SwapJournal journal, int at, int i, List<Path[]> entries, Path backupPolicyFile,
-                                                  Path restorePolicyFile) throws IOException {
+                                                  Path restorePolicyFile, KeptFiles.Swap kept) throws IOException {
         Path liveRoot = entries.get(i)[0];
         Path rollbackRoot = entries.get(i)[2];
         Map<String, Object> stats = preserveStep(journal, at, entries, "preserve", rollbackRoot, liveRoot,
                 Preserve.backupPolicy(rollbackRoot, "world", backupPolicyFile, null),
                 Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile),
-                Collections.<String>emptyList(), Collections.<String>emptyList());
+                Collections.<String>emptyList(), Collections.<String>emptyList(),
+                kept == null ? Collections.<String>emptyNavigableSet() : kept.keptIn(i));
         helperDiagnostic("World preserve complete for " + liveRoot.getFileName() + ": " + stats);
         return stats;
     }
@@ -2745,6 +2798,17 @@ final class ModCommands {
         List<Object> entries = (List<Object>) raw;
         Object rawSides = state.get("swap_entry_sides");
         try {
+            if (KEEP.equals(state.get("swap_step"))) {
+                List<Path[]> folders = new ArrayList<>();
+                for (Object e : entries.subList(0, entries.size() - throughLinkCount(state))) {
+                    List<Object> p = (List<Object>) e;
+                    folders.add(new Path[]{Paths.get(String.valueOf(p.get(0))), Paths.get(String.valueOf(p.get(1))), Paths.get(String.valueOf(p.get(2)))});
+                }
+                KeptFiles.Swap kept = keptFiles(state, folders);
+                if (kept != null) {
+                    kept.moveBack();
+                }
+            }
             for (int i = Math.min(failed, entries.size() - 1); i >= 0; i--) {
                 List<Object> e = (List<Object>) entries.get(i);
                 Path live = Paths.get(String.valueOf(e.get(0)));
@@ -2782,6 +2846,13 @@ final class ModCommands {
     private static Map<String, Object> preserveStep(SwapJournal journal, int i, List<Path[]> entries, String step, Path source, Path dest,
                                                     ScanPolicy backup, ScanPolicy restore, List<String> keep, List<String> skip)
             throws IOException {
+        return preserveStep(journal, i, entries, step, source, dest, backup, restore, keep, skip, Collections.<String>emptyNavigableSet());
+    }
+
+    /** kept: what of the folder the swap moved into place already (KeptFiles). */
+    private static Map<String, Object> preserveStep(SwapJournal journal, int i, List<Path[]> entries, String step, Path source, Path dest,
+                                                    ScanPolicy backup, ScanPolicy restore, List<String> keep, List<String> skip,
+                                                    java.util.NavigableSet<String> kept) throws IOException {
         if (journal.done(i, step + "_moves")) {
             return zeroPreserve();
         }
@@ -2789,7 +2860,8 @@ final class ModCommands {
         if (!movesBegun) {
             journal.begin(i, step, entries);
         }
-        return Preserve.movePreserved(source, dest, backup, restore, keep, skip, movesBegun, () -> journal.begin(i, step + "_moves", entries));
+        return Preserve.movePreserved(source, dest, backup, restore, keep, skip, movesBegun, () -> journal.begin(i, step + "_moves", entries),
+                kept);
     }
 
     /** The journal's first three steps for one folder: the rollback place cleared, live there, restored in place. */

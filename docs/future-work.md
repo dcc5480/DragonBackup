@@ -187,17 +187,10 @@ in the survey of other backup mods, so their worlds back up well.
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN
   journal, which should record such writes, to be checked, but needs administrator rights).
 
-- **Leaving more out of the first copy after a restore.** The copy before a backup leaves out
-  what is as the newest backup recorded it (`CopyIndex`). A restore sets each file's recorded
-  time, so files that are the same in the restored snapshot and the newest backup stay out
-  already. Copied once more, by the first backup after the restore only: files that differ
-  between the two, and region files that had gaps between their chunks, which a restore
-  writes without them, so their size is no longer the recorded one (about a third of the
-  region files in two small generated worlds, holding most of the bytes). Their chunks are not stored again. To leave them out
-  too, a restore would write the size, time, sample and hash of each file it wrote, with the
-  snapshot it came from, and the next backup would take those files' entries from that
-  snapshot instead of the newest. It would save one copy per restore, which runs beside the
-  game, so other work comes first.
+- **Environment restores that write only what differs.** World restores leave files that are
+  already right where they are (`KeptFiles`); environment restores still write everything
+  they do not keep. A game folder is mostly jars, which are quick to write, and its swap
+  moves entry by entry, so it gains less.
 
 ## File metadata
 
@@ -431,8 +424,9 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
 
 - **Repairing the store from its mirror.** The rolling check (`mirrorCheckEvery`) repairs the
   mirror from the store, copying only what passes its check, and reports damage found in the
-  store, which the mirror keeps a sound copy of; putting that copy back in the store is by
-  hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that
+  store, which the mirror keeps a sound copy of. The next backup repairs the store from the
+  world (java-engine.md, "Damage in the store"), but what the world no longer has is put back
+  from the mirror by hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that
   copies into the store the rows and files that fail there and pass in the mirror, under the
   store's write lock, would close that. Top-level manifests have no checksum: a damaged note
   or time that still parses is found (it differs from the other copy) but neither side can

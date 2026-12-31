@@ -77,7 +77,12 @@ public class BackupProcess {
     private static final String PROGRESS_FILE_PREFIX = "dragonbackup_progress_";
     private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[DragonBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
-    private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
+    private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups failed: /dragonbackup problems shows why.";
+
+    private static final String REPAIR_BACKUP_NAME = "Repair after damage";
+    private static final long REPAIR_AGAIN_AFTER_MS = 3_600_000L;
+    /** When a backup last started by itself because the store's check found damage. */
+    private static volatile long lastRepairStartedMs;
 
     private static long currentProcessIdStatic() {
         try {
@@ -1148,33 +1153,30 @@ public class BackupProcess {
             long environmentStoreRequired = firstEnvironmentBackup ? environmentSize : 0L;
             if (firstBackup || firstEnvironmentBackup) {
                 warnings.add(
-                    "First backup estimate: temporary world copy " + formatBytes(worldTempRequired)
-                        + " + temporary environment copy " + formatBytes(environmentTempRequired)
-                        + " + world backup storage up to " + formatBytes(worldStoreRequired)
-                        + " + environment backup storage up to " + formatBytes(environmentStoreRequired)
-                        + "; worst-case total about "
-                        + formatBytes(worldTempRequired + environmentTempRequired + worldStoreRequired + environmentStoreRequired) + "."
+                    "The first backup may add up to " + formatBytes(worldStoreRequired + environmentStoreRequired)
+                        + " to the backups, and needs " + formatBytes(worldTempRequired + environmentTempRequired)
+                        + " more for temporary copies while it runs."
                 );
             }
 
             List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
             requirements.add(new SpaceRequirement(tempBase, worldTempRequired, "temporary world copy"));
             requirements.add(new SpaceRequirement(tempBase, environmentTempRequired, "temporary environment copy"));
-            requirements.add(new SpaceRequirement(storeDir, worldStoreRequired, "world backup store"));
-            requirements.add(new SpaceRequirement(environmentStoreDir, environmentStoreRequired, "environment backup store"));
+            requirements.add(new SpaceRequirement(storeDir, worldStoreRequired, "world backups"));
+            requirements.add(new SpaceRequirement(environmentStoreDir, environmentStoreRequired, "environment backups"));
 
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
 
             if (!firstBackup) {
                 long storeFree = findUsableSpace(storeDir);
                 if (storeFree > 0L && storeFree < SPACE_WARNING_HEADROOM) {
-                    warnings.add("World backup store filesystem has low free space remaining: " + formatBytes(storeFree) + ".");
+                    warnings.add("Low disk space: " + formatBytes(storeFree) + " free where the world's backups are kept.");
                 }
             }
             if (!firstEnvironmentBackup) {
                 long environmentStoreFree = findUsableSpace(environmentStoreDir);
                 if (environmentStoreFree > 0L && environmentStoreFree < SPACE_WARNING_HEADROOM) {
-                    warnings.add("Environment backup store filesystem has low free space remaining: " + formatBytes(environmentStoreFree) + ".");
+                    warnings.add("Low disk space: " + formatBytes(environmentStoreFree) + " free where the environment backups are kept.");
                 }
             }
         } catch (Exception e) {
@@ -1219,7 +1221,7 @@ public class BackupProcess {
                 totalWorldSize += worldSize;
                 long storeRequired = Files.exists(storeDir.resolve("store.db")) ? 0L : worldSize;
                 totalStoreRequired += storeRequired;
-                requirements.add(new SpaceRequirement(storeDir, storeRequired, "backup store for world " + target.worldName));
+                requirements.add(new SpaceRequirement(storeDir, storeRequired, "backups of " + target.worldName));
             }
 
             if (totalWorldSize <= 0L) {
@@ -1227,9 +1229,8 @@ public class BackupProcess {
             }
 
             warnings.add(
-                "All-world backup estimate: temporary world copies " + formatBytes(totalWorldSize)
-                    + " + backup storage up to " + formatBytes(totalStoreRequired)
-                    + "; worst-case total about " + formatBytes(totalWorldSize + totalStoreRequired) + "."
+                "Backing up every world may add up to " + formatBytes(totalStoreRequired)
+                    + " to the backups, and needs up to " + formatBytes(totalWorldSize) + " more for temporary copies while it runs."
             );
 
             requirements.add(0, new SpaceRequirement(tempBase, totalWorldSize, "temporary world copies"));
@@ -1273,13 +1274,12 @@ public class BackupProcess {
 
             long storeRequired = Files.exists(environmentStoreDir.resolve("store.db")) ? 0L : environmentSize;
             warnings.add(
-                "Environment backup estimate: scanned environment data " + formatBytes(environmentSize)
-                    + " + backup storage up to " + formatBytes(storeRequired)
-                    + "; worst-case total about " + formatBytes(environmentSize + storeRequired) + "."
+                "The game folder holds " + formatBytes(environmentSize) + " to back up; this may add up to "
+                    + formatBytes(storeRequired) + " to the backups."
             );
 
             List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
-            requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "environment backup store"));
+            requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "environment backups"));
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
         } catch (Exception e) {
             Log.warn("Failed to estimate environment backup disk space: {}", e.getMessage());
@@ -1375,7 +1375,7 @@ public class BackupProcess {
 
             Process backupProcess = helper.spawnBackupProcess(snapshotName, forceValidate, includeEnvironment);
             if (backupProcess == null) {
-                return StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+                return StandaloneBackupResult.failed(target.worldName, "the backup engine could not start", false);
             }
 
             helper.activeBackupProcess = backupProcess;
@@ -1875,13 +1875,12 @@ public class BackupProcess {
             List<String> messages = new ArrayList<String>();
             String deletedCounts = formatCounts(deletedWorld, deletedEnvironment);
             if (deletedCounts != null) {
-                messages.add("Deleted " + deletedCounts + " from the temp copy prune queue.");
+                messages.add("Deleted " + deletedCounts + " left by an interrupted backup or restore.");
             }
 
             String queuedCounts = formatCounts(queuedWorld, queuedEnvironment);
             if (queuedCounts != null) {
-                messages.add("Queued " + queuedCounts + " for deletion at the next backup start.");
-                messages.add("Copy them to a safe location before the next backup start if you want to keep them.");
+                messages.add("An interrupted backup or restore left " + queuedCounts + ", deleted at the next backup start; move what you want to keep elsewhere.");
             }
             for (String path : queuedPreRestore) {
                 messages.add("What a restore replaced, kept at " + ChatPaths.show(path) + ", is deleted at the next backup start; move it elsewhere to keep it.");
@@ -1925,10 +1924,10 @@ public class BackupProcess {
         private static String formatCounts(int worldCount, int environmentCount) {
             List<String> parts = new ArrayList<String>();
             if (worldCount > 0) {
-                parts.add(worldCount + " world temp " + (worldCount == 1 ? "copy" : "copies"));
+                parts.add(worldCount + " temporary world " + (worldCount == 1 ? "copy" : "copies"));
             }
             if (environmentCount > 0) {
-                parts.add(environmentCount + " environment temp " + (environmentCount == 1 ? "copy" : "copies"));
+                parts.add(environmentCount + " temporary environment " + (environmentCount == 1 ? "copy" : "copies"));
             }
             if (parts.isEmpty()) {
                 return null;
@@ -2020,7 +2019,7 @@ public class BackupProcess {
             }
         }
         for (Path through : queueThroughLinkSessions(server, state, liveWorldRoot, "Replaced by a restore")) {
-            enqueueStartupNotification("What a link led to as it was before the restore is kept at " + through.toAbsolutePath() + " "
+            enqueueStartupNotification("What the restore replaced where a link leads is kept at " + through.toAbsolutePath() + " "
                 + (DragonBackupConfig.load().autoPruneTempCopies
                     ? "until the second backup from now, in case something went wrong. Move it elsewhere to keep it."
                     : "in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it."));
@@ -2029,8 +2028,8 @@ public class BackupProcess {
             : rollbackWorldRoot != null && Files.exists(rollbackWorldRoot) ? rollbackWorldRoot : null;
         if (oldCopy != null) {
             String what = oldCopy == rollbackEnvironmentRoot ? "What the restore replaced in the game folder"
-                : oldCopy.getFileName().toString().equals("rollback-chunks") ? "The restored chunks' region files" : "The world";
-            enqueueStartupNotification(what + " as it was before the restore is kept at " + oldCopy.toAbsolutePath() + " "
+                : oldCopy.getFileName().toString().equals("rollback-chunks") ? "What the restore replaced in the world's region files" : "What the restore replaced in the world";
+            enqueueStartupNotification(what + " is kept at " + oldCopy.toAbsolutePath() + " "
                 + (DragonBackupConfig.load().autoPruneTempCopies
                     ? "until the second backup from now, in case something went wrong. Move it elsewhere to keep it."
                     : "in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it."));
@@ -2620,7 +2619,7 @@ public class BackupProcess {
                 + " so it was undone: " + what + " is as it was before the restore. Run the restore again to restore it.");
             return;
         }
-        enqueueStartupNotification("DragonBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
+        enqueueStartupNotification("Dragon Backup could not finish the last restore, which failed: " + (reason != null ? reason : "unknown error."));
         Path session = pathFromJson(state, "restore_session_root");
         Path helperLog = session == null ? null : session.resolve("world-restore-helper.log");
         if (helperLog != null && Files.isRegularFile(helperLog)) {
@@ -2632,20 +2631,24 @@ public class BackupProcess {
         Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
 
         if (restoredEnvironmentRoot != null && Files.exists(restoredEnvironmentRoot)) {
-            enqueueStartupNotification("Prepared restored files remain at: " + restoredEnvironmentRoot.toAbsolutePath());
-            enqueueStartupNotification("You can manually finish the restore by swapping the current game files with that restored copy after Minecraft is closed.");
+            enqueueStartupNotification("The restored game folder is ready in " + restoredEnvironmentRoot.toAbsolutePath() + ".");
+            enqueueStartupNotification("Run the restore again, or close Minecraft and put those files in place of the current ones yourself.");
+        } else if (state.has("kept_files")) {
+            // The prepared copy lacks what the restore left in the world: no use in its place.
+            enqueueStartupNotification("Run the restore again to restore the world.");
         } else if (restoredWorldRoot != null && Files.exists(restoredWorldRoot)) {
-            enqueueStartupNotification("Prepared restored world remains at: " + restoredWorldRoot.toAbsolutePath());
-            enqueueStartupNotification("You can manually finish the restore by swapping the current save with that restored copy after Minecraft is closed.");
+            enqueueStartupNotification("The restored world is ready in " + restoredWorldRoot.toAbsolutePath() + ".");
+            enqueueStartupNotification("Run the restore again, or close Minecraft and put that folder in place of the world yourself.");
         }
 
         if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)) {
-            enqueueStartupNotification("The previous live world copy was preserved at: " + rollbackWorldRoot.toAbsolutePath());
+            enqueueStartupNotification("The world as it was before the restore is in " + rollbackWorldRoot.toAbsolutePath() + ".");
         }
 
         enqueueStartupNotification(session != null && holdsReplaced(session)
             ? "It is kept, since it may be the only copy of what you had: delete " + session.toAbsolutePath() + " once you no longer need it."
-            : "The failed restore session has been queued for deletion at the start of a future backup. Copy it somewhere safe first if you want to keep it.");
+            : state.has("kept_files") ? "What it had prepared is deleted by the second backup from now."
+            : "What it had prepared is deleted by the second backup from now; move it elsewhere to keep it.");
     }
 
     private static void queueFailedDeferredRestore(ServerPlatform server, JsonObject state) throws IOException {
@@ -3258,9 +3261,8 @@ public class BackupProcess {
                 continue;
             }
             warnings.add(
-                "Backup may use about " + formatBytes(requiredBytes)
-                    + " on the filesystem containing " + joinDescriptions(descriptionsByFilesystem.get(entry.getKey()))
-                    + "; available space is " + formatBytes(freeBytes) + "."
+                "Low disk space: the backup may need about " + formatBytes(requiredBytes) + " on the disk for the "
+                    + joinDescriptions(descriptionsByFilesystem.get(entry.getKey())) + ", which has " + formatBytes(freeBytes) + " free."
             );
         }
         return warnings;
@@ -3373,7 +3375,7 @@ public class BackupProcess {
 
                 Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
                 if (!helper.isWorldRoot(liveWorldRoot)) {
-                    helper.notifyOps("Restore aborted: could not resolve live world root.");
+                    helper.notifyOps("Restore aborted: the world's folder was not found.");
                     return;
                 }
                 progressFilePath = resolveProgressFilePath(liveWorldRoot);
@@ -3403,9 +3405,9 @@ public class BackupProcess {
                         StandaloneBackupResult result = runTrackedStandaloneWorldBackup(target);
                         if (!result.success) {
                             helper.notifyOps(
-                                "Restore aborted because the pre-restore backup for world "
+                                "Restore aborted: the backup of "
                                     + target.worldName
-                                    + " failed"
+                                    + " before it failed"
                                     + (result.reason != null ? ": " + result.reason : ".")
                             );
                             return;
@@ -3418,7 +3420,7 @@ public class BackupProcess {
 
                 if (!helper.createTempWorldCopy()) {
                     helper.enableWorldSaving();
-                    helper.notifyOps("Restore aborted: failed to create pre-restore world copy.");
+                    helper.notifyOps("Restore aborted: the world could not be copied for the backup before it.");
                     return;
                 }
                 tracker.copying(false);
@@ -3434,7 +3436,7 @@ public class BackupProcess {
                 );
                 if (preRestoreBackup == null) {
                     helper.enableWorldSaving();
-                    helper.notifyOps("Restore aborted: failed to start pre-restore backup.");
+                    helper.notifyOps("Restore aborted: the backup before it could not start.");
                     return;
                 }
 
@@ -3449,9 +3451,9 @@ public class BackupProcess {
 
                 helper.recordSuccessfulBackup();
                 if (snapshotVersion != null) {
-                    announceRestorePhase("Pre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
+                    announceRestorePhase("The backup before the restore is complete. Restoring snapshot #" + snapshotVersion + "...");
                 } else {
-                    announceRestorePhase("Pre-restore backup complete. Restoring environment snapshot #" + environmentSnapshotVersion + " now...");
+                    announceRestorePhase("The backup before the restore is complete. Restoring environment snapshot #" + environmentSnapshotVersion + "...");
                 }
 
                 boolean restoreEnvironment = environmentSnapshotVersion != null;
@@ -3461,7 +3463,7 @@ public class BackupProcess {
                         worldRelativePath = liveEnvironmentRoot.relativize(liveWorldRoot);
                     } catch (Exception e) {
                         helper.enableWorldSaving();
-                        helper.notifyOps("Restore aborted: world root is not inside the current environment root.");
+                        helper.notifyOps("Restore aborted: the world's folder is not inside the game folder; restore the two one at a time.");
                         return;
                     }
                     restoreSessionRoot = restoreFolder(liveEnvironmentRoot).resolve("dragonbackup_env_restore_" + startTime);
@@ -3528,7 +3530,7 @@ public class BackupProcess {
                         return;
                     }
                 } else {
-                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot, snapshotVersion.intValue())) {
+                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot, snapshotVersion.intValue(), keptFilesRecord())) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
@@ -3612,13 +3614,13 @@ public class BackupProcess {
             helper.enableWorldSaving();
             tracker.copying(false);
             if (!copied) {
-                helper.notifyOps("Restore aborted: could not copy the chunks for the pre-restore backup.");
+                helper.notifyOps("Restore aborted: the chunks could not be copied for the backup before it.");
                 return;
             }
             Process preRestoreBackup = helper.spawnBackupProcess(buildCurrentWorldPreRestoreBackupName(), true, false,
                 progressFilePath.toAbsolutePath().toString());
             if (preRestoreBackup == null) {
-                helper.notifyOps("Restore aborted: failed to start pre-restore backup.");
+                helper.notifyOps("Restore aborted: the backup before it could not start.");
                 return;
             }
             helper.activeBackupProcess = preRestoreBackup;
@@ -3693,7 +3695,7 @@ public class BackupProcess {
 
             if (exitCode == 2) {
                 helper.notifyOps(
-                    "Restore aborted because the pre-restore backup validation failed"
+                    "Restore aborted: the backup before it failed its check"
                         + (reason != null ? ": " + reason : ".")
                 );
                 return;
@@ -3703,7 +3705,7 @@ public class BackupProcess {
                 reason = reason + " " + restoreForceHint();
             }
             helper.notifyOps(
-                "Restore aborted because the pre-restore backup failed"
+                "Restore aborted: the backup before it failed"
                     + (reason != null ? ": " + reason : " (exit code " + exitCode + ").")
             );
         }
@@ -3738,7 +3740,7 @@ public class BackupProcess {
                     progressFilePath.toAbsolutePath().toString()
                 );
                 if (backupProcess == null) {
-                    return StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+                    return StandaloneBackupResult.failed(target.worldName, "the backup engine could not start", false);
                 }
 
                 trackedHelper.activeBackupProcess = backupProcess;
@@ -3773,7 +3775,7 @@ public class BackupProcess {
         }
 
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath) {
-            return runRestoreProcess(liveWorldRoot, outputPath, snapshotVersion.intValue());
+            return runRestoreProcess(liveWorldRoot, outputPath, snapshotVersion.intValue(), null);
         }
 
         /** Snapshot written by the pre-restore backup (from its notification file). */
@@ -3785,12 +3787,21 @@ public class BackupProcess {
             return Integer.valueOf(notify.get("latest_snapshot_version").getAsInt());
         }
 
-        private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version) {
+        /**
+         * Where the engine records the files it left in the world as they are, for the swap to
+         * move into the restored one: a restore of the world alone writes only what differs.
+         */
+        private Path keptFilesRecord() {
+            return restoreSessionRoot.resolve("kept-files.json");
+        }
+
+        /** keptFiles: see keptFilesRecord; null to restore every file. */
+        private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version, Path keptFiles) {
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.restoreEngineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: the backup engine is unavailable.");
+                    helper.notifyOps("Restore failed: the backup engine is missing.");
                     return false;
                 }
 
@@ -3811,6 +3822,9 @@ public class BackupProcess {
                     "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
                 Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
+                if (keptFiles != null) {
+                    Collections.addAll(command, "--keep-unchanged", keptFiles.toAbsolutePath().toString());
+                }
                 if (forced()) {
                     command.add("--keep-free=0");
                 }
@@ -3822,7 +3836,7 @@ public class BackupProcess {
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
-                    helper.notifyOps("Restore failed while rebuilding snapshot #" + version + " (" + restoreFailure(exitCode) + ").");
+                    helper.notifyOps("Restore of snapshot #" + version + " failed: " + restoreFailure(exitCode));
                     return false;
                 }
 
@@ -3839,7 +3853,7 @@ public class BackupProcess {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.restoreEngineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: the backup engine is unavailable.");
+                    helper.notifyOps("Restore failed: the backup engine is missing.");
                     return false;
                 }
 
@@ -3877,8 +3891,8 @@ public class BackupProcess {
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
-                    helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " ("
-                        + restoreFailure(exitCode) + ").");
+                    helper.notifyOps("Restore of environment snapshot #" + environmentSnapshotVersion + " failed: "
+                        + restoreFailure(exitCode));
                     return false;
                 }
 
@@ -4103,7 +4117,7 @@ public class BackupProcess {
                 // as it is (left out of the restore). A world's level.dat is always written.
                 try (java.util.stream.Stream<Path> children = Files.list(outputPath)) {
                     if (!environmentRestore && !children.findAny().isPresent()) {
-                        helper.notifyOps("Restore failed: the restored world directory is empty.");
+                        helper.notifyOps("Restore failed: the restored world folder is empty.");
                         return false;
                     }
                 }
@@ -4111,8 +4125,8 @@ public class BackupProcess {
                 return true;
             } catch (IOException e) {
                 helper.notifyOps((environmentRestore
-                    ? "Environment restore failed while verifying restored files: "
-                    : "Restore failed while verifying restored files: ") + e.getMessage());
+                    ? "Environment restore failed while checking the restored files: "
+                    : "Restore failed while checking the restored files: ") + e.getMessage());
                 return false;
             }
         }
@@ -4193,16 +4207,9 @@ public class BackupProcess {
                 if (!queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Restore preparation failed")) {
                     return;
                 }
-                Path preservedPath = restoredEnvironmentRoot != null ? restoredEnvironmentRoot : restoredWorldRoot;
-                if (preservedPath != null && Files.exists(preservedPath)) {
-                    helper.notifyOps((restoredEnvironmentRoot != null
-                        ? "Incomplete restored files were preserved at: "
-                        : "Incomplete restored world files were preserved at: ") + preservedPath.toAbsolutePath());
-                } else {
-                    helper.notifyOps("Incomplete restore artifacts were preserved at: " + restoreSessionRoot.toAbsolutePath());
-                }
-                helper.notifyOps("They have been queued for deletion at the start of the next backup. Copy them somewhere safe first if you want to inspect them.");
-                helper.notifyOps("Do not swap this incomplete restore into place manually.");
+                Path prepared = restoredEnvironmentRoot != null ? restoredEnvironmentRoot : restoredWorldRoot;
+                helper.notifyOps("What was restored so far is in " + (prepared != null && Files.exists(prepared) ? prepared : restoreSessionRoot).toAbsolutePath()
+                    + ", deleted by the second backup from now. It is not whole: do not put it in place yourself.");
             } catch (Exception e) {
                 Log.warn("Failed to queue restore temp directory {} for later cleanup: {}", restoreSessionRoot, e.getMessage());
             }
@@ -4210,26 +4217,26 @@ public class BackupProcess {
 
         private void notifyRestorePrepared() {
             final StringBuilder message = new StringBuilder();
-            if (snapshotVersion != null) {
-                message.append("Restore of world snapshot #").append(snapshotVersion).append(" is ready.");
+            if (snapshotVersion == null) {
+                message.append("Restore of environment snapshot #").append(environmentSnapshotVersion);
             } else {
-                message.append("Restore of environment snapshot #").append(environmentSnapshotVersion).append(" is ready.");
+                message.append("Restore of world snapshot #").append(snapshotVersion);
+                if (environmentSnapshotVersion != null) {
+                    message.append(" and environment snapshot #").append(environmentSnapshotVersion);
+                }
             }
-            if (environmentSnapshotVersion != null && snapshotVersion != null) {
-                message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is also prepared.");
-            }
-            message.append("\nA pre-restore backup has completed and the restored files have been prepared.");
+            message.append(" is ready.");
+            boolean singleplayer = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
             if (environmentSnapshotVersion != null) {
-                message.append("\nDragonBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
-                message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
-            } else if (DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient()) {
-                message.append("\nThe world will now close so DragonBackup can swap the restored world into place"
-                    + (DragonBackupConfig.load().reopenWorldAfterRestore ? ", then open again." : "."));
+                message.append(singleplayer
+                    ? "\nMinecraft closes now to finish it (if it stays open, close it yourself); start it again a minute later."
+                    : "\nThe server stops now to finish it; start it again a minute later.");
+            } else if (singleplayer) {
+                message.append("\nThe world closes now to put it in place" + (DragonBackupConfig.load().reopenWorldAfterRestore ? ", then opens again." : "."));
             } else {
-                message.append("\nThe world/server will now close automatically so DragonBackup can swap the restored world into place safely.");
+                message.append("\nThe server stops now to put it in place; start it again afterwards.");
             }
-            message.append("\nWhat the restore replaces is kept for a while, in case something went wrong: DragonBackup says where once the"
-                + " world/server starts again.");
+            message.append("\nWhat it replaces is kept for a while; chat says where at the next start.");
 
             helper.runServerTaskSafely(() -> {
                 helper.broadcastMultilineMessage("§a[DragonBackup] ✓ ", message.toString(), DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
@@ -4250,6 +4257,9 @@ public class BackupProcess {
             state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
             state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
             state.addProperty("store_path", worldStoreDir.toString());
+            if (Files.isRegularFile(keptFilesRecord())) {
+                state.addProperty("kept_files", keptFilesRecord().toAbsolutePath().toString());
+            }
             state.addProperty("world_backup_policy_file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
             state.addProperty("world_restore_policy_file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
@@ -4366,7 +4376,7 @@ public class BackupProcess {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: the backup engine is unavailable for the deferred environment swap.");
+                    helper.notifyOps("Restore failed: the backup engine is missing.");
                     return false;
                 }
 
@@ -4374,7 +4384,7 @@ public class BackupProcess {
                 final Process swapper = startDetachedWorldRestoreHelper(runFromCopy(enginePrefix, restoreSessionRoot),
                     getRestoreStatePath(server), restoreSessionRoot.resolve("environment-restore-helper.log").toFile(), stay);
                 if (swapper == null) {
-                    helper.notifyOps("Restore failed: could not start the deferred environment restore helper.");
+                    helper.notifyOps("Restore failed: the program that finishes it once the game has closed could not start.");
                     return false;
                 }
                 if (stay) {
@@ -4387,7 +4397,7 @@ public class BackupProcess {
                 return true;
             } catch (Exception e) {
                 Log.error("Failed to start deferred environment restore helper", e);
-                helper.notifyOps("Restore failed: could not start the deferred environment restore helper.");
+                helper.notifyOps("Restore failed: the program that finishes it once the game has closed could not start.");
                 return false;
             }
         }
@@ -4402,12 +4412,12 @@ public class BackupProcess {
                     if (requestServerStop()) {
                         Log.info("Requested process shutdown for deferred environment restore");
                         if (DragonBackupWorldSettings.isSingleplayerServer(server)) {
-                            helper.notifyOps("Environment restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
+                            helper.notifyOps("The restore finishes once Minecraft has closed. If it stays open, close it yourself.");
                         }
                         return;
                     }
                     Log.error("Could not find a compatible shutdown method for deferred environment restore");
-                    helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
+                    helper.notifyOps("Restore failed: the game could not be closed to finish it.");
                     helper.enableWorldSaving();
                     return;
                 }
@@ -4450,8 +4460,8 @@ public class BackupProcess {
                     }
                 }
                 Log.warn("Could not find a compatible server shutdown method for deferred restore; waiting for manual shutdown");
-                helper.notifyOps("Restore is still prepared, but DragonBackup could not close the server automatically.");
-                helper.notifyOps("Close the world/server manually without making further changes if possible, and the swap will run during shutdown.");
+                helper.notifyOps("The restore is ready, but Dragon Backup could not close the world.");
+                helper.notifyOps("Close the world (or stop the server) yourself to finish it; what is done in the world until then is lost.");
                 helper.enableWorldSaving();
             }, "request restore shutdown");
         }
@@ -4627,7 +4637,7 @@ public class BackupProcess {
                                 helper.enableWorldSaving();
                                 Process backupProcess = helper.spawnBackupProcess(snapshotName, false, false);
                                 if (backupProcess == null) {
-                                    result = StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+                                    result = StandaloneBackupResult.failed(target.worldName, "the backup engine could not start", false);
                                 } else {
                                     helper.activeBackupProcess = backupProcess;
                                     int exitCode = helper.waitForBackupProcess(backupProcess);
@@ -4695,7 +4705,7 @@ public class BackupProcess {
             try {
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(backupName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("§cAll-world backup aborted because the environment backup could not start.");
+                    helper.notifyOps("§cAll-world backup aborted: the environment backup could not start.");
                     return false;
                 }
 
@@ -4708,13 +4718,13 @@ public class BackupProcess {
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("§cAll-world backup aborted because the environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cAll-world backup aborted: the environment backup failed its check" + (reason != null ? ": " + reason : "."));
                 } else {
-                    helper.notifyOps("§cAll-world backup aborted because the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                    helper.notifyOps("§cAll-world backup aborted: the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
                 return false;
             } catch (Exception e) {
-                helper.notifyOps("§cAll-world backup aborted because the environment backup failed: " + e.getMessage());
+                helper.notifyOps("§cAll-world backup aborted: the environment backup failed: " + e.getMessage());
                 return false;
             } finally {
                 helper.activeBackupProcess = null;
@@ -4778,7 +4788,7 @@ public class BackupProcess {
                 helper.tellSpaceWarnings(true);
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("§cEnvironment backup failed: could not start backup process.");
+                    helper.notifyOps("§cEnvironment backup failed: the backup engine could not start.");
                     return;
                 }
 
@@ -4790,13 +4800,14 @@ public class BackupProcess {
                     JsonObject notify = helper.readNotificationFile();
                     helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
                     MirrorSyncs.start(null, notifyPath(notify, "environment_store_path"),
-                        problem -> helper.warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false));
+                        problem -> helper.warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false),
+                        (world, environment, versions) -> helper.storeDamaged(true, world, environment, versions));
                     return;
                 }
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("§cEnvironment backup validation failed" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cEnvironment backup failed its check" + (reason != null ? ": " + reason : "."));
                 } else {
                     helper.notifyOps("§cEnvironment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
@@ -5092,7 +5103,7 @@ public class BackupProcess {
                 lag.phase("engine");
                 Process backupProcess = spawnBackupProcess(defaultSnapshotName);
                 if (backupProcess == null) {
-                    notifyFailure("Failed to spawn backup process");
+                    notifyFailure("the backup engine could not start");
                     return;
                 }
                 activeBackupProcess = backupProcess;
@@ -5113,7 +5124,7 @@ public class BackupProcess {
                 Log.error("Backup task failed with exception", e);
                 // Ensure saving is re-enabled on error
                 enableWorldSaving();
-                notifyFailure("Backup error: " + e.getMessage());
+                notifyFailure(e.getMessage() != null ? e.getMessage() : e.toString());
             } finally {
                 if (canceller.cancelled() && !succeeded) {
                     String message = (chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup")
@@ -5501,7 +5512,7 @@ public class BackupProcess {
         }
 
         /** Why the last temp copy failed (shown to operators), set when it fails. */
-        String tempCopyFailure = "failed to create temp world copy";
+        String tempCopyFailure = "the world could not be copied";
 
         /** For a restore's pre-restore backup: how to restore anyway, in place of how to back up anyway. */
         String restoreForceHint;
@@ -5658,9 +5669,9 @@ public class BackupProcess {
             }
             tempCopyFailure = spaceStop != null ? withForceHint(spaceStop + " The partial copy was deleted.")
                 : free >= 0L && free < LOW_SPACE
-                ? "failed to create temp world copy: the disk holding " + base + " is full (" + formatBytes(free)
+                ? "the world could not be copied: the disk holding " + base + " is full (" + formatBytes(free)
                     + " free); the partial copy was deleted. Free some space there, or set tempCopyBase to a drive with more room"
-                : "failed to create temp world copy";
+                : "the world could not be copied";
             deleteTempCopy();
             return false;
         }
@@ -5985,7 +5996,7 @@ public class BackupProcess {
                 return canceller.track(pb.start());
 
             } catch (Exception e) {
-                Log.error("Failed to spawn backup process", e);
+                Log.error("the backup engine could not start", e);
                 return null;
             }
         }
@@ -6109,7 +6120,7 @@ public class BackupProcess {
                     // Backup error: why, as the engine recorded it (a full disk, say)
                     String reason = ranOutOfMemory ? null : readBackupFailureReason(this);
                     notifyFailure(ranOutOfMemory ? outOfMemoryMessage(DragonBackupConfig.load().engineMemoryMB)
-                        : reason != null ? reason : "Backup process exited with code: " + exitCode);
+                        : reason != null ? reason : "the backup engine stopped with exit code " + exitCode + " (the game's log may say why)");
             }
         }
 
@@ -6124,9 +6135,56 @@ public class BackupProcess {
             }
 
             Log.info("Backup succeeded in {} seconds: {}", durationSeconds, message.replace('\n', ' '));
-            // Mirrors (mirrorFolders), in the background: one that cannot be updated is a problem, shown even when quiet.
+            // Mirrors (mirrorFolders) and the check of the stores, in the background: a mirror that cannot be updated
+            // is a problem, shown even when quiet.
             MirrorSyncs.start(notifyPath(notify, "store_path"), notifyPath(notify, "environment_store_path"),
-                problem -> warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false));
+                problem -> warn(problem, DragonBackupWorldSettings.shouldNotifyOpsOnly(server), false),
+                (world, environment, versions) -> storeDamaged(false, world, environment, versions));
+        }
+
+        /**
+         * The check after this backup found damage in the store (a background thread): an error
+         * for operators, and a new backup starts at once, as the world still has most of what is
+         * damaged right after a backup. Not if one started for the same less than an hour ago
+         * (a disk that fails faster than backups repair it), nor while the world closes or
+         * something else runs: the next backup repairs it then.
+         */
+        private void storeDamaged(boolean environmentOnly, boolean world, boolean environment, long versions) {
+            String found = "Damage found in the stored backups of " + (world && environment ? "this world and the game folder"
+                : environment ? "the game folder" : "this world") + ": " + versions + " stored chunk or file version(s) no longer match what was saved. ";
+            String check = " The disk may be failing, so check it.";
+            String later = "§c" + found + "The next backup repairs what it can." + check;
+            long until = System.currentTimeMillis() + 60_000L;
+            while (isOperationRunning() && stopping.get() != server && System.currentTimeMillis() < until) {
+                try {
+                    Thread.sleep(200L);  // this backup itself is still tidying up
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (stopping.get() == server) {
+                notifyOps(later);
+                return;
+            }
+            try {
+                server.execute(() -> {
+                    long now = System.currentTimeMillis();
+                    if (isOperationRunning() || stopping.get() == server || now - lastRepairStartedMs < REPAIR_AGAIN_AFTER_MS) {
+                        notifyOps(later);
+                        return;
+                    }
+                    lastRepairStartedMs = now;
+                    notifyOps("§c" + found + "A new backup starts now and repairs what it can." + check);
+                    if (environmentOnly) {
+                        startEnvironmentBackup(server, REPAIR_BACKUP_NAME, BackupRequest.repair());
+                    } else {
+                        startBackup(server, REPAIR_BACKUP_NAME, BackupRequest.repair());
+                    }
+                });
+            } catch (RuntimeException e) {
+                notifyOps(later);  // the server closed meanwhile
+            }
         }
 
         /**
@@ -6169,7 +6227,7 @@ public class BackupProcess {
                 Log.warn("Could not read failure notification file: {}", e.getMessage());
             }
 
-            String message = "Backup validation FAILED";
+            String message = "Backup failed its check";
             if (reason != null) {
                 message += ": " + reason;
             }
@@ -6178,7 +6236,7 @@ public class BackupProcess {
             if (copyPath != null) {
                 final String path = copyPath;
                 Log.error("Backup copy preserved for troubleshooting at: {}", path);
-                notifyOps("Temp copy preserved at: " + path);
+                notifyOps("The copy it was made from is kept at " + path + ".");
             }
 
             recordScheduledBackupFailureIfNeeded();

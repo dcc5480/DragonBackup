@@ -20,7 +20,8 @@ import java.util.function.Consumer;
  * Work after a backup, apart from it, in one background thread per store pair: first the jar
  * entries the backup kept as they are in the jar are recompressed (the engine's
  * recompress-jars, at the lowest priority with one thread; it steps aside while a backup or edit
- * uses the store and goes on next time where it stopped), then the mirrors.
+ * uses the store and goes on next time where it stopped), then the mirrors, then a part of the
+ * stores' own data is checked (storeCheckEvery; {@link Damage}).
  *
  * <p>Mirrors (mirrorFolders) are brought up to date after a backup, apart from it: the engine's
  * mod-mirror in a process of its own, in the background and at the lowest priority (nice 19,
@@ -30,7 +31,8 @@ import java.util.function.Consumer;
  * without its write lock (MirrorSync), so the next backup goes on meanwhile. A mirror that cannot be updated is reported (problems); one
  * cut short (the game closed) is caught up by the next sync. After each sync the same process
  * checks a part of each mirror (mod-mirror --check-every: the rolling check, all of it once
- * every mirrorCheckEvery backups), and a damaged one is reported too.
+ * every mirrorCheckEvery backups), and a damaged one is reported too. The stores are checked
+ * in that process as well (--check-store-every), with or without mirrors.
  */
 final class MirrorSyncs {
     /** Store pair -> whether another sync was asked for while one runs. */
@@ -39,12 +41,19 @@ final class MirrorSyncs {
     private MirrorSyncs() {
     }
 
+    /** Told, on the background thread, that the check found damage in the stores. */
+    interface Damage {
+        /** world, environment: whose stores; versions: how many stored chunk and file versions. */
+        void found(boolean world, boolean environment, long versions);
+    }
+
     /**
      * After a backup, in the background: recompresses the jar entries it kept as they are in
      * the jar (recompress-jars, at low priority), then syncs the mirrors of store and
-     * environmentStore (either may be null), if there are any, so they copy the smaller groups.
+     * environmentStore (either may be null), if there are any, so they copy the smaller groups,
+     * and checks a part of both stores.
      */
-    static void start(Path store, Path environmentStore, Consumer<String> problems) {
+    static void start(Path store, Path environmentStore, Consumer<String> problems, Damage damage) {
         if (store == null && environmentStore == null) {
             return;
         }
@@ -60,9 +69,7 @@ final class MirrorSyncs {
             while (true) {
                 recompressJars(environmentStore, problems);
                 recompressJars(store, problems);
-                if (!DragonBackupConfig.load().mirrorArguments().isEmpty()) {
-                    runOnce(store, environmentStore, problems);
-                }
+                runOnce(store, environmentStore, problems, damage);
                 synchronized (RUNNING) {
                     if (Boolean.TRUE.equals(RUNNING.get(key))) {
                         RUNNING.put(key, Boolean.FALSE);
@@ -157,13 +164,17 @@ final class MirrorSyncs {
         }
     }
 
-    private static void runOnce(Path store, Path environmentStore, Consumer<String> problems) {
+    private static void runOnce(Path store, Path environmentStore, Consumer<String> problems, Damage damage) {
         Path result = null;
+        String failed = "Mirrors not updated";
         try {
             DragonBackupConfig cfg = DragonBackupConfig.load();
             List<String> mirrors = cfg.mirrorArguments();
             if (mirrors.isEmpty()) {
-                return;
+                if (cfg.storeCheckEvery <= 0) {
+                    return;
+                }
+                failed = "Stored backups not checked";
             }
             List<String> command = lowPriorityEngine(cfg);
             boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
@@ -179,6 +190,8 @@ final class MirrorSyncs {
             command.addAll(mirrors);
             command.add("--check-every");
             command.add(String.valueOf(Math.max(0, cfg.mirrorCheckEvery)));
+            command.add("--check-store-every");
+            command.add(String.valueOf(Math.max(0, cfg.storeCheckEvery)));
             result = Files.createTempFile("dragonbackup-mirror", ".json");
             command.add("--notify-failure-path");
             command.add(result.toString());
@@ -187,16 +200,19 @@ final class MirrorSyncs {
             int exit = process.waitFor();
             JsonObject notify = read(result);
             if (exit != 0 || notify == null) {
-                problems.accept("Mirrors not updated: the engine exited with code " + exit + " (see the store's log)");
+                problems.accept(failed + ": the engine exited with code " + exit + " (see the store's log)");
                 return;
             }
             for (String problem : BackupProcess.mirrorProblems(notify)) {
                 problems.accept(problem);
             }
-            Log.info("Mirrors synced: {}", notify.has("mirrors") ? notify.get("mirrors").toString() : "none");
+            if (!mirrors.isEmpty()) {
+                Log.info("Mirrors synced: {}", notify.has("mirrors") ? notify.get("mirrors").toString() : "none");
+            }
+            checked(notify, environmentStore, problems, damage);
         } catch (Exception e) {
-            Log.warn("Mirror sync failed: {}", e.toString());
-            problems.accept("Mirrors not updated: " + e.getMessage());
+            Log.warn("{}: {}", failed, e.toString());
+            problems.accept(failed + ": " + e.getMessage());
         } finally {
             if (result != null) {
                 try {
@@ -205,6 +221,32 @@ final class MirrorSyncs {
                     // a temporary file
                 }
             }
+        }
+    }
+
+    /** What the check of the stores found ("stores"). */
+    private static void checked(JsonObject notify, Path environmentStore, Consumer<String> problems, Damage damage) {
+        if (!notify.has("stores") || !notify.get("stores").isJsonArray()) {
+            return;
+        }
+        Log.info("Stores checked: {}", notify.get("stores").toString());
+        boolean world = false;
+        boolean environment = false;
+        long versions = 0;
+        for (JsonElement e : notify.getAsJsonArray("stores")) {
+            JsonObject s = e.getAsJsonObject();
+            if (s.has("failed")) {
+                problems.accept("Stored backups not checked: " + ChatPaths.redact(s.get("failed").getAsString()));
+            }
+            if (s.has("damaged")) {
+                boolean env = environmentStore != null && s.get("store").getAsString().equals(environmentStore.toString());
+                environment |= env;
+                world |= !env;
+                versions += s.get("damaged").getAsLong();
+            }
+        }
+        if (versions > 0) {
+            damage.found(world, environment, versions);
         }
     }
 

@@ -203,6 +203,16 @@ chat ("Mirror ... not updated: ..."), each damaged one ("Mirror ... is damaged: 
 of the others, also when scheduled backups are quiet. A damaged mirror is reported again at its next check,
 not at every sync.
 
+With `--check-store-every N` (`storeCheckEvery`, 24 by default; 0 never), the same process then
+checks an Nth of each store's own data, and the mod runs it for that even without mirrors (no
+`--mirror`). The notification file gets `"stores": [{"store", "checked", "damaged"?,
+"example"?, "failed"?}, ...]`: `checked`: what this time's part was; `damaged`: how many stored
+versions are damaged, only when some were not known yet, and `example` the first of them;
+`failed`: why the store could not be checked. On `damaged` the mod shows an error ("Damage found
+in the stored backups of ...") and starts a backup, `--initiated-by check`, at most once an hour;
+while something else runs or the world closes, it leaves the repair to the next backup
+(java-engine.md, "Damage in the store").
+
 ## Restores
 
 A restore never replaces files the running game has open:
@@ -232,6 +242,11 @@ A restore never replaces files the running game has open:
    out every path that persists, except inside a dropped folder, and the result after the
    swap is the same. Not for a snapshot of several world folders (Bukkit's), whose paths
    are not the live folder's.
+   A restore of the world alone also adds `--keep-unchanged RECORD` (`kept-files.json` in the
+   session folder): files the world has already as the snapshot has them are not written,
+   and RECORD lists them. The state file names it (`kept_files`), and the swap moves those files
+   from the old folder into the restored one
+   ([java-engine.md](java-engine.md#restores-that-write-only-what-differs)).
 3. The world is closed: singleplayer leaves to a screen saying it is being restored (no
    buttons; `SingleplayerRestoreFlow`), a dedicated server stops. The mod swaps the folders once the server has saved and closed its worlds
    (`BackupProcess.onServerShutdownComplete`; in singleplayer on a thread of its own, the

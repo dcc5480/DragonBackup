@@ -90,6 +90,10 @@ public final class Restorer {
      * only cost time and space.
      */
     public java.util.function.Predicate<String> leaveOut;
+    /** What the world being replaced has already, which stays there for the swap to move (a restore for a swap), or null. */
+    public KeptFiles keep;
+    /** This restores a snapshot's private section (restorePrivateSection). */
+    private boolean privateSection;
     /** What a full restore does with links that point outside the restored folder (see OutsideLinks). */
     public OutsideLinks outsideLinks = OutsideLinks.REFUSE;
 
@@ -243,7 +247,11 @@ public final class Restorer {
             for (Map.Entry<String, Object> e : regions.entrySet()) {
                 futures.add(pool.submit(() -> {
                     checkSpace();
-                    restoreRegion(e.getKey(), e.getValue(), output, result);
+                    KeptFiles.Look now = keep == null || writesNothing(e.getValue(), true) ? null
+                            : keep.look(reader(), privateSection, e.getKey(), e.getValue(), true);
+                    if (now == null || !now.keep) {
+                        restoreRegion(e.getKey(), e.getValue(), output, result, now);
+                    }
                     if (onRegionProcessed != null) {
                         onRegionProcessed.accept(entryBytes(null, e.getKey(), e.getValue(), true));
                     }
@@ -254,10 +262,15 @@ public final class Restorer {
                 futures.add(pool.submit(() -> {
                     checkSpace();
                     Object info = e.getValue();
-                    if (!(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
+                    KeptFiles.Look now = keep == null || writesNothing(info, false) ? null
+                            : keep.look(reader(), privateSection, e.getKey(), info, false);
+                    if (now == null && !(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
                         // a deleted file is resolved to no path: its name may not be one this system can hold
                         if (writesNothing(info, false) || restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result, sink)) {
                             result.filesRestored.incrementAndGet();
+                            if (keep != null && !writesNothing(info, false)) {
+                                keep.written(reader(), privateSection, e.getKey(), info, false, null);
+                            }
                         } else {
                             result.filesFailed.incrementAndGet();
                         }
@@ -541,6 +554,8 @@ public final class Restorer {
             part.onFileProcessed = onFileProcessed;
             part.spaceGuard = spaceGuard;
             part.leaveOut = leaveOut;
+            part.keep = keep;
+            part.privateSection = true;
             part.outsideLinks = outsideLinks;
             result.add(part.run(((Number) version).intValue(), output, onlyRegions, onlyFiles, sink, null));
         }
@@ -621,7 +636,8 @@ public final class Restorer {
     }
 
     @SuppressWarnings("unchecked")
-    private void restoreRegion(String key, Object entryObj, Path output, Result result) {
+    /** now: the file on the disk whose chunks can be used where they are the same (KeptFiles), or null. */
+    private void restoreRegion(String key, Object entryObj, Path output, Result result, KeptFiles.Look now) {
         if (!(entryObj instanceof Map)) {
             return;
         }
@@ -663,8 +679,16 @@ public final class Restorer {
                 }
                 byte[] blob;
                 try {
-                    blob = Chains.chunkBlob(reader, rows, x, z, ref.version);
-                    if (blob == null) {
+                    blob = now == null ? null : now.chunk(entry, coord, x, z);
+                    boolean reused = blob != null;
+                    if (reused) {
+                        keep.chunksReused.incrementAndGet();
+                    } else {
+                        blob = Chains.chunkBlob(reader, rows, x, z, ref.version);
+                    }
+                    if (reused) {
+                        // As it is in the world: neither rebuilt nor compressed again.
+                    } else if (blob == null) {
                         result.errors.add("chunk " + key + ":" + coord + " v" + ref.version + ": missing from the store or its diff chain is broken");
                     } else {
                         ChunkFinisher.Finished finished = finisher.finish(coord, blob);
@@ -707,7 +731,13 @@ public final class Restorer {
             if (table != null) {
                 writer.setTimestampTable(table);
             }
-            put(regionPath, writer);
+            if (keep != null) {
+                byte[] bytes = writer.toBytes();
+                put(regionPath, bytes);
+                keep.written(reader, privateSection, key, entry, true, bytes);
+            } else {
+                put(regionPath, writer);
+            }
             applyMeta(regionPath, entry, true);
         } catch (Exception e) {
             result.chunksFailed.addAndGet(Math.max(1, entry.size()));
@@ -789,7 +819,7 @@ public final class Restorer {
                 applyMode(dest, ref.mode);
                 return true;
             }
-            byte[] data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row == null ? null : row.data;
+            byte[] data = row != null && !row.isDiff ? Chains.wholeFile(row, ref.version) : Chains.fileData(reader, key, ref.version);
             if (data == null) {
                 if (result != null) {
                     result.errors.add("file " + key + " v" + ref.version + ": missing from the store or its diff chain is broken");

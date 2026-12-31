@@ -1322,6 +1322,81 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /**
+     * Writes a damaged full chunk version's bytes again, as they were stored (the caller has
+     * compared their hash with the recorded one). Not a change of the store: its mirrors have
+     * these bytes.
+     */
+    public void repairChunk(String region, int cx, int cz, int version, byte[] data) {
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE chunks SET data = ? WHERE region_id = ? AND cx = ? AND cz = ? AND version = ? "
+                + "AND is_diff = 0")) {
+            ps.setBytes(1, data);
+            ps.setInt(2, regionId(region, false));
+            ps.setInt(3, cx);
+            ps.setInt(4, cz);
+            ps.setInt(5, version);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot repair chunk " + region + ":" + cx + "," + cz, e);
+        }
+    }
+
+    /** As repairChunk, for a full file version that is not a jar stored by entries, a large file or a reference to another: false if it is. */
+    public boolean repairFile(String path, int version, FileEncoding.Encoded data) {
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE files SET data = ?, encoding = ? WHERE path = ? AND version = ? "
+                + "AND is_diff = 0 AND parts = 0 AND encoding < " + FileEncoding.SAME_AS)) {
+            ps.setBytes(1, data.data);
+            ps.setInt(2, data.encoding);
+            ps.setString(3, path);
+            ps.setInt(4, version);
+            boolean repaired = ps.executeUpdate() > 0;
+            afterWrite();
+            return repaired;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot repair file " + path, e);
+        }
+    }
+
+    /**
+     * Makes a damaged full file version as one stored after it, if that has the same content (its
+     * recorded hash): a jar stored by entries, a large file's list of parts, a reference to another.
+     */
+    public boolean repairFileFrom(String path, int version, int sound) {
+        String same = " WHERE path = ? AND version = ? AND is_diff = 0";
+        try (PreparedStatement check = conn.prepareStatement("SELECT 1 FROM files" + same
+                + " AND content_hash = (SELECT content_hash FROM files" + same + ")");
+             PreparedStatement ps = conn.prepareStatement("UPDATE files SET (data, encoding, parts, size) = "
+                     + "(SELECT data, encoding, parts, size FROM files WHERE path = ? AND version = ?)" + same)) {
+            check.setString(1, path);
+            check.setInt(2, version);
+            check.setString(3, path);
+            check.setInt(4, sound);
+            try (ResultSet rs = check.executeQuery()) {
+                if (!rs.next()) {
+                    return false;
+                }
+            }
+            markChanged();  // other bytes than before, perhaps: the mirrors compare every row
+            ps.setString(1, path);
+            ps.setInt(2, sound);
+            ps.setString(3, path);
+            ps.setInt(4, version);
+            ps.executeUpdate();
+            afterWrite();
+            return true;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot repair file " + path, e);
+        }
+    }
+
+    /** With it, putPart checks a part it finds stored already, and writes it again if it is damaged. */
+    public void repairParts(boolean on) {
+        repairParts = on;
+    }
+
+    private boolean repairParts;
+
     /** Replaces a stored row's data as it is (a SAME_AS reference or a diff naming a renamed file). */
     public void setRawFileData(String storedKey, int version, byte[] data) {
         markChanged();
@@ -2293,13 +2368,25 @@ public final class BackupStore implements AutoCloseable {
                 insertPart = conn.prepareStatement("INSERT INTO file_parts (key, data, encoding) VALUES (?, ?, ?)");
             }
             selectPartExists.setBytes(1, key);
+            boolean there;
             try (ResultSet rs = selectPartExists.executeQuery()) {
-                if (rs.next()) {
-                    return null;
-                }
+                there = rs.next();
+            }
+            if (there && !(repairParts && !soundPart(key, data, length))) {
+                return null;
             }
             byte[] part = length == data.length ? data : Arrays.copyOf(data, length);
             FileEncoding.Encoded stored = compress ? FileEncoding.compressPart(part) : null;
+            if (there) {
+                try (PreparedStatement ps = conn.prepareStatement("UPDATE file_parts SET data = ?, encoding = ? WHERE key = ?")) {
+                    ps.setBytes(1, stored != null ? stored.data : part);
+                    ps.setInt(2, stored != null ? stored.encoding : FileEncoding.RAW);
+                    ps.setBytes(3, key);
+                    ps.executeUpdate();
+                }
+                afterWrite();
+                return null;
+            }
             insertPart.setBytes(1, key);
             insertPart.setBytes(2, stored != null ? stored.data : part);
             insertPart.setInt(3, stored != null ? stored.encoding : FileEncoding.RAW);
@@ -2308,6 +2395,16 @@ public final class BackupStore implements AutoCloseable {
             return stored != null && stored.encoding == FileEncoding.DEFLATE;
         } catch (SQLException e) {
             throw new StoreException("Cannot store a file part", e);
+        }
+    }
+
+    /** Whether the part stored under key is the length bytes of data. */
+    private boolean soundPart(byte[] key, byte[] data, int length) {
+        try {
+            byte[] stored = getPart(key);
+            return stored != null && stored.length == length && Arrays.equals(stored, length == data.length ? data : Arrays.copyOf(data, length));
+        } catch (StoreException e) {
+            return false;  // it does not read
         }
     }
 

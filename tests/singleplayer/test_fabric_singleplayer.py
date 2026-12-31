@@ -14,6 +14,7 @@ from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for
                             held_lock, restore_state_file, wait_for_restore_state)
 from harness.world import block_at, day_time
 from files_doc import assert_documented
+from java_cli import cli
 
 # Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
 FABRIC_TARGETS = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
@@ -78,6 +79,20 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'restore did not swap in snapshot 0'
         ticks = day_time(world)
         assert 1234 <= ticks < 1234 + 20 * 120, ticks
+        # The restore left what the world had already, and the next backup goes on from the
+        # snapshot restored: its copy leaves out what the restore wrote or left.
+        store = client.root / 'dragon_backups' / WORLD
+        log = ''.join(p.read_text(errors='replace') for p in (store / 'private' / 'logs').glob('*.log'))
+        kept = re.findall(r'Left as they are, for the swap to move: (\d+) file', log)
+        assert len(kept) == 1 and int(kept[0]) > 0, kept
+        mark = client.command('dragonbackup start')
+        result = client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+        assert 'succeeded' in result, result
+        client.wait_log(r'Left [1-9]\d* file\(s\) .* out of the world copy', timeout=1, start=mark)
+        log = ''.join(p.read_text(errors='replace') for p in (store / 'private' / 'logs').glob('*.log'))
+        assert 'The world was restored from snapshot 0: this backup goes on from it' in log
+        proc = cli('--store', str(store), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
         client.leave_world()
     finally:
         client.quit()

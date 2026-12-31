@@ -33,7 +33,7 @@ The sections below describe what they do together.
 | Package | Classes |
 |---|---|
 | `cli` | `Main` parses the command line and runs each command; `Help` prints the help pages (`cli-help.txt`); `ModCommands` holds the commands the mods run (`mod-backup`, `restore` for a swap, `complete-restore-swap`, ...); `ImportCommand`, `ImportSources` and `SourceTimes` are `import` (sources, downloads and archives, ordering by save time); `Orphans` is the queue of temporary copies to delete (`orphaned-data.json`); `ProgressReporter` writes the progress file the mods read; `TerminalProgress` draws the progress line in a terminal. |
-| `snapshot` | `SnapshotCreator` makes a snapshot; `SourceScan` lists what a backup reads; `ScanPolicy` compiles the rules; `CopyIndex` is the copy index; `Chains` rebuilds versions through their diffs; `ChunkFinisher` turns stored chunks back into region-file entries; `VolatileFields` handles re-saved chunks; `LargeFiles` stores files of 64 MiB or more in parts; `JarWriter` stores jars by entries; `ChunkRange` is a chunk range; `CutOffBackups` settles backups cut off; `Manifests` reads and writes snapshot manifests; `Validator` checks a snapshot against its source; `Verifier` checks a store on its own; `Restorer` restores a snapshot; `ChunkRestorer` restores chunks into a live world; `Preserve` carries what persists into a restored folder. |
+| `snapshot` | `SnapshotCreator` makes a snapshot; `SourceScan` lists what a backup reads; `ScanPolicy` compiles the rules; `CopyIndex` is the copy index; `Chains` rebuilds versions through their diffs; `ChunkFinisher` turns stored chunks back into region-file entries; `VolatileFields` handles re-saved chunks; `LargeFiles` stores files of 64 MiB or more in parts; `JarWriter` stores jars by entries; `ChunkRange` is a chunk range; `CutOffBackups` settles backups cut off; `Manifests` reads and writes snapshot manifests; `Validator` checks a snapshot against its source; `Verifier` checks a store on its own; `Restorer` restores a snapshot; `KeptFiles` finds what a world restore need not write and moves it at the swap; `ChunkRestorer` restores chunks into a live world; `Preserve` carries what persists into a restored folder. |
 | `store` | `BackupStore` is the database; `FileEncoding` the ways a file version is kept; `ByteDiff`, `JarLayout` and `JarGroups` are jars by entries; `PrivateData` is the private section; `PortableNames` checks names for Windows; `MirrorSync` syncs mirrors; `StoreRecovery` is `recover`; `StoreSize` measures a store. |
 | `diff` | `DiffEngine` computes NBT diffs and `DiffApply` applies them; `ChunkDiffs` makes chunk and NBT file diffs and checks each by replaying it; `Diff` and `Op` are a diff and one operation; `Level2` is the block palette canonicalization; `DiffCodec`, `DiffDictionaries` and `MsgPack` encode diffs; `PyRepr` gives a float the text form the diff engine matches values by (see [chunk_diff.md](chunk_diff.md)). |
 | `edit` | `StoreEditor` is `remove`; `SnapshotDeleter` is `delete`; `StoreRewriter` is `rewrite`; `StoreSearch` and `ZipEntries` are `find` (and `rewrite`'s search); `Replacement` is what `rewrite` replaces a UUID with; `SectionMover` moves paths between the sections; `PayloadEdits` rewrites payloads in a safe order; `Collector` deletes versions no snapshot names; `LongSet` is its compact set; `EditFinish` erases and compacts at the end of an edit; `EditProgress` is an edit's progress. |
@@ -301,7 +301,8 @@ locations, a 4 KiB table of save times, then the chunks, each a length, a compre
   Such a chunk is read by that size and written back the same way (`RegionWriter`).
 - **A region file that reads but is not valid** (a chunk that runs past the end of the file, or
   has no length, as zeros left by a crash) is backed up whole as an ordinary file, with a
-  warning, so its exact bytes come back. `restore-chunks` cannot take single chunks from such a
+  warning, so its exact bytes come back. Chat names it too, unless the snapshot before had it
+  damaged already. `restore-chunks` cannot take single chunks from such a
   file: it says so and changes nothing.
 - **Timestamps.** Each region file's timestamp table is stored per version in
   `region_timestamps`, so a restored region file has its save times back.
@@ -668,7 +669,8 @@ read again stay out of those copies too (`CopyIndex`):
   file that matches stays out. The world's copy (in the game) lists those files in a
   carried file passed as `--carried`; the game folder's copy, made by the engine, keeps
   them in memory. Nothing stays out with `readAllFiles`, or when the index is for another
-  snapshot than the newest (a command-line backup since, a snapshot deleted).
+  snapshot than the newest (a command-line backup since, a snapshot deleted). An edit that
+  changes what snapshots list (`remove`, `rewrite`, a move between the sections) deletes it.
 - The backup lists the files left out with the rest (`SourceScan.addCarried`) and takes
   their entries from the snapshot before, checking each against it as it checks a file it
   does not read again; those of the private section go to the private snapshot, which
@@ -678,6 +680,9 @@ read again stay out of those copies too (`CopyIndex`):
   new default) is copied, as it has to be read into the other section. The check after counts
   those left out as not read again (`Validator.copySkipped`), and its log line says how many
   files and bytes it did read (`validation PASSED: chunks a/b, files c/d; read N file(s), X`).
+
+After a world restore the index is of the snapshot restored
+([Restores that write only what differs](#restores-that-write-only-what-differs)).
 
 Snapshots are as they would be from a full copy. Files under links a rule backs up
 through, `.mcc` files and region files with chunks stored outside them are always copied.
@@ -972,7 +977,8 @@ and checks on write: [validation.md](validation.md#how-the-checks-relate).
 ## Restores
 
 `Restorer` rebuilds a snapshot into a new folder, one region file or file per thread, and
-checks each rebuilt chunk and file against its recorded hash. The mods then swap it in
+checks each chunk and file, stored whole or rebuilt, against its recorded hash. One that does
+not match is an error that names it, and the restore fails. The mods then swap it in
 ([mod-interface.md](mod-interface.md#restores)).
 
 - **Paths.** Every restore checks the paths a snapshot names before writing anything, and
@@ -989,6 +995,58 @@ checks each rebuilt chunk and file against its recorded hash. The mods then swap
   (re-saved values written back, oversized chunks split into the entry and the `.mcc`
   file), and `RegionWriter` lays the chunks out in 4 KiB sectors after the location and
   timestamp tables.
+
+### Restores that write only what differs
+
+Most of a world is the same in the snapshot restored and in the one before the restore (the
+mods back the world up first), so a world restore for a swap writes only the rest
+(`KeptFiles`, with `restore --swap-into LIVE --keep-unchanged RECORD`):
+
+- **What stays.** The copy index names the snapshot the world on the disk is as, and each
+  file's size and time there. A file still so stays if its entry in that snapshot and in the
+  one restored name the same version: for a region file, the same version of every chunk,
+  the same re-saved values and the same timestamps. No other list is needed, as each
+  snapshot's payload lists every file and chunk with the version that holds it. Reading two
+  payloads takes about 0.1 s however far apart the snapshots are.
+- **Checked by its hash.** Each file that would stay is read whole and compared with its
+  recorded hash, so a file damaged (or changed keeping its size and time) is restored. A
+  restore is often run because something is damaged.
+- **Chunks.** In a region file with other chunks, those both snapshots name alike are copied
+  from the file on the disk, compressed as they are. Compressing chunks again takes about
+  70% of the time of a restore, so this saves most where few chunks changed.
+- **The record.** The restore writes the kept files (size, time, sample) and the next copy
+  index to RECORD, which the state file names (`kept_files`). `level.dat` is always written, as it
+  tells a world's folder from others.
+- **The swap.** With the world closed, the kept files are looked at again. Those that
+  changed are restored after all: the game saves loaded chunks as it closes, though saving
+  is off. Then the folders are renamed as in any swap, and the step `keep` moves the kept
+  files from the old folder into the restored one. A file is in one folder or the other, so
+  a swap cut short in this step is finished by running it again. If a file cannot be moved,
+  the kept files go back and so do the folders. The prepared copy is then not a whole
+  world, so chat asks for the restore to be run again and does not suggest using the copy.
+- **After it** the old folder holds only what the restore replaced or removed.
+
+Everything is written when there is no copy index or it is not of the newest snapshot, or
+when the world is on another drive than the restore is prepared on; RECORD then only holds
+the next copy index. Environment restores and `restore` on the command line write
+everything, without a record.
+
+**The next backup.** The swap writes the copy index of the snapshot restored (`version`),
+beside the newest one (`newest`). The next backup goes on from the snapshot restored
+(`SnapshotCreator.Options.restoredFrom`), so what the restore wrote or left stays out of its
+copy too. A restored region file has no gaps between its chunks, so its size, sample and
+hash on the disk are often not the recorded ones: its index entry has both. What only the newest
+snapshot has is listed as removed (`alsoKnow`), so a chunk that comes back is stored as a
+change to its last version, not whole, and a chunk that is again as in the newest snapshot
+is named, not stored.
+
+Measured on a world of 9.1 GB (3,426 files, 1.15 million chunks, 178 hourly backups; 6
+threads, other programs running): one backup back, 13 s and 177 MB written instead of 155 s;
+24 back, 31 s and 1.3 GB instead of 147 s; 47 back, 42 s instead of 80 s. The time follows the
+number of chunks that differ, not the number of snapshots between. The backup after the
+first of these copied 47 MB instead of 9.1 GB. After going 24 back, backing up, then having
+the newer world again, the store grew by 95 MB; it was 107 MB with a full restore, and
+1,143 MB when what only the newest snapshot has was not listed.
 
 ### Exact rebuilds
 
@@ -1034,7 +1092,9 @@ flushed to disk first (`ModCommands.SwapJournal`): status `swapping`, the folder
 (`swap_entries`), which one (`swap_entry`) and the step (`swap_step`): delete a rollback
 copy left from before, move the live folder to the rollback place, move the restored
 folder into place, then carry over what persists. A world of several folders (Bukkit's)
-moves every folder before carrying any over (`swap_order`: `moves_first`).
+moves every folder before carrying any over (`swap_order`: `moves_first`). Between the two,
+the step `keep` moves in the files the restore left in the old folder
+([Restores that write only what differs](#restores-that-write-only-what-differs)).
 
 - **Linked worlds.** A world folder that is a link or junction to a folder elsewhere is
   swapped where it leads, the link staying, only if the state says `swap_through_link`
@@ -1431,9 +1491,62 @@ damaged region files and files again first, once, so a repair is confirmed at on
 the store shares is not reported at every sync. On a 2.6 GB mirror (an M3 Pro) a sync with
 a whole pass took about 5.5 s, against 4.2 s for `verify all --deep` and 0.4 s for the sync
 alone; a sync with a 24th took about 0.8 s. Nothing here writes the
-store: a store damaged where its mirror is sound is reported, and is restored from the
-mirror, or replaced by it, by hand ([future-work.md](future-work.md)). Tests:
+store: one found damaged is checked all through at once (next section) and repaired from the
+world by the next backup; what the world no longer has is restored from the mirror by hand
+([future-work.md](future-work.md)). Tests:
 `test_mirrors.py`.
+
+## Damage in the store
+
+A disk can change stored bytes without SQLite noticing. A backup does not notice either: it
+compares the world with recorded hashes and never reads the data they were taken from, so nothing but a check
+of the stored data finds it, and versions stored as changes against a damaged one are lost with
+it.
+
+**The check** (`mod-mirror --check-store-every N`, `storeCheckEvery`, 24 by default;
+`StoreCheck`) runs in the background after each backup, after the mirrors' and in the same
+process, and with `RollingCheck` as they do: an Nth of the store's data and of its private
+section's, by region file and file, every version rebuilt and compared with its recorded hash.
+Where it is, is in `private/store-check.json`, written once this time's part, and the full
+check after damage, have ended: cut short (the game's launcher or the computer closed), the same
+part is checked again after the next backup. It cannot be one with the mirror's: a mirror is a
+copy on another disk, and reading it says nothing about the store's. Nor with the rolling read
+of the world's files, which compares the world with the hashes the store recorded and reads none of the stored data
+they belong to. It takes no lock, and as it
+starts once the backup has ended, it adds nothing to a backup's time. On a 6.8 GB store (an M3
+Pro) a 24th took one thread about 8 to 12 s, and the first, with most of the small files, 25 s; all
+of it at once, after damage, took about 4.5 minutes. A
+backup of its unchanged 8.5 GB world started during a check took about 2.3 s instead of 1.7 s.
+
+**Damage not known yet** makes it check everything at once (`StoreCheck.all`), also when a
+mirror's sync was what met it. This reads without the lock as well; then the region files and
+files that failed are checked once more under the write lock, with whatever a backup stored on
+top of them meanwhile, and their damaged versions are listed in the section's `store_meta`
+(`damaged_versions`, `StoreDamage`). Because the check rebuilds each version, the list has what
+is damaged and everything stored as a change against it, but not the versions on other branches
+of the tree of changes. `read_all_next` is set and the copy index deleted, so the next backup
+reads the whole world.
+
+**The next backup** (`SnapshotCreator`), which the mods start at once, treats a listed version
+as if it were not there: it is not taken over as unchanged, no change is stored against it, and
+nothing refers to it as the same content. For each it has two ways:
+
+- The world still has exactly what was stored whole (its hash is the recorded one): the row's
+  data is written again in place (`BackupStore.repairChunk`, `repairFile`, and a large file's
+  part likewise), or, for a jar stored by entries, a large file's list of parts or a reference
+  to another file, the content is stored as a new version and the damaged row made the same
+  (`repairFileFrom`). That repairs every version built on it, in earlier snapshots too.
+- Otherwise the chunk or file is stored whole once, as a new version. It starts a new tree of
+  changes, so nothing after it leads back to the damage.
+
+What fails still stays in the list (`StoreDamage.remaining`), so that the check does not tell of
+it again, and restoring a snapshot that needs it says which chunk or file is damaged. Snapshots
+are not marked or failed: the new one is sound, and the older ones hold everything else. A
+mirror needs no new comparison after a repair in place, as it has the same bytes already, but
+does after `repairFileFrom`, which may store other bytes for the same content.
+
+Tests: `test_store_check.py`; in game `test_damage_in_the_store_is_an_error_and_a_backup_repairs_it`
+(`test_fabric_server.py`).
 
 ## Damaged and crafted stores
 

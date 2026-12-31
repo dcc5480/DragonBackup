@@ -363,8 +363,9 @@ What a restore replaced (the world, or the game folder) is kept in case somethin
 wrong: chat names the folder once the restored world has started, and it is deleted at the
 second backup after that (the first says so; with `autoPruneTempCopies` off, it stays until
 `/dragonbackup prune orphaned all`). Move it elsewhere to keep it;
-`/dragonbackup prune orphaned all` deletes it at once. It takes as much space as what it
-replaced. What backups leave out on purpose, such as a mod's own `backups/` folder, is
+`/dragonbackup prune orphaned all` deletes it at once. After a restore of the world it holds
+only the files the restore changed or removed, not a whole world: files that were already
+right are moved into the restored world. To go back, restore the pre-restore backup. What backups leave out on purpose, such as a mod's own `backups/` folder, is
 carried over from it; see [what restores keep](what-is-backed-up.md#what-restores-keep).
 
 A restore of the game folder does not put back files or folders that were at the top of the
