@@ -18,6 +18,7 @@ lz4-java (https://github.com/lz4/lz4-java)
     written as one method over byte arrays, and able to reproduce lz4-java's native
     library as well (one comparison differs). The LZ4Block stream format follows
     lz4-java's LZ4BlockOutputStream.
+    The repository's test library has the same port in Python (tools/mcdata/lz4block.py).
 
 LZ4 (https://github.com/lz4/lz4)
     Copyright (c) 2011-2023, Yann Collet.
