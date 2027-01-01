@@ -27,6 +27,10 @@ chunk is stored whole, and so can mods that change the world on their own. Treat
 numbers as a rough estimate, not a guarantee
 ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
+> **AI disclosure:** AI tools were used to generate the code and docs of this mod. The code has
+> not undergone human review, but it has been tested very thoroughly. See
+> [how AI was used](#how-ai-was-used).
+
 ## Features
 
 - **A backup every hour of play.** Backups start on their own once the mod is installed;
@@ -63,6 +67,9 @@ numbers as a rough estimate, not a guarantee
   own Java.
 
 ## Getting started
+
+The first release, 0.9.0, is not out yet, so there is nothing to download so far. Until then,
+you can [build the jars yourself](docs/building.md).
 
 1. [Install](docs/install.md) the jar for your loader and Minecraft version in `mods/`
    (Bukkit: `plugins/`). Fabric also needs Fabric API.

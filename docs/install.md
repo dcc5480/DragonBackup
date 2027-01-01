@@ -22,6 +22,9 @@ modpack, it already has a loader.
 
 ## 2. Download the jar for them
 
+The first release, 0.9.0, is not out yet, so there is nothing to download so far. Until then,
+you can [build the jars yourself](building.md).
+
 | Loader | Minecraft versions |
 |---|---|
 | Fabric (with Fabric API) | every release from 1.14.1 to 26.4.1 |
