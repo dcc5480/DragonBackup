@@ -96,6 +96,18 @@ To report a problem, suggest something or help with the code, see
 [CONTRIBUTING.md](CONTRIBUTING.md). [CHANGELOG.md](CHANGELOG.md) lists what changed in each
 version, and [SECURITY.md](SECURITY.md) says how to report a security problem privately.
 
+## How AI was used
+
+AI tools were used to generate code, docs, commit messages, and ideas for this mod. No images
+used are AI generated. I chose to use AI coding tools in order to make the project tractable for
+me, as this started as a project for personal use. I have carefully thought out and guided the
+design and testing of every major feature, placing a particular emphasis on avoiding data loss,
+privacy and security, and efficient implementation.
+
+The code has not undergone human review, but it has been tested very thoroughly, as described in
+[testing.md](docs/testing.md), and each backup comes with a validation step that checks that it
+can be restored exactly.
+
 ## Repository
 
 ```
