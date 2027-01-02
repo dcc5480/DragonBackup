@@ -15,9 +15,15 @@ for each group of versions whose screens differ.
 starts. Two steps, in this order:
 
 1. A command, such as `/dragonbackup settings [name] [value]`, would work on every version, on
-   servers and on Bukkit. It lists the settings with their values, says what each one does,
-   and checks a value before saving it. Settings that could harm a server in the wrong hands (where
-   backups are kept, who may use the commands) would be for the console and singleplayer only.
+   servers and on Bukkit. Alone, it lists the settings with their values, a page at a time
+   (`settings 2` shows the second page, as in `list` and `help`). With a name it says what the
+   setting does, and with a value it checks the value and saves it. Backups and restores look
+   settings up as they start, so most changes would apply from the next one. The reply
+   would name the few that need a restart, such as the folder backups are kept in. Changing a setting
+   would need level 4, and those that could harm a server in the wrong hands (folders, who
+   may use the commands, links that lead outside the world) the console or singleplayer.
+   Players below level 4 would not see the values that are folders, which can name the
+   computer's user.
 2. A settings screen, opened by the Config button of NeoForge's and Forge's mod list and by Mod
    Menu on Fabric. It would be made from the same list of settings as the command. Screens
    differ between Minecraft versions, so this is the larger part of the work.

@@ -368,6 +368,9 @@ right are still checked, so a damaged one is replaced. Then:
   a progress bar and a Cancel button. (From Minecraft 1.14 the game is paused meanwhile;
   before, it keeps running behind the screen.) The world then closes, the restored world is
   put in place, and it opens again.
+
+  ![The restore screen: "Checking the backup: 44%, a few seconds left", a progress bar and a Cancel button](images/restore-screen.jpg)
+
 - **Server:** players without a Dragon Backup level are disconnected, and anyone without one
   who joins is turned away until it is done ("This server is restoring a backup"), since
   what they did would not be kept. Players with a level stay to follow it, and are told that
