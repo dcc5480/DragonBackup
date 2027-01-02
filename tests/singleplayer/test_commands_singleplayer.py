@@ -116,7 +116,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command(f'dragonbackup help {pages}')
         wait_chat(client, mark, rf'Commands \({pages}/{pages}\)')
         mark = client.command('dragonbackup help mark')
-        wait_chat(client, mark, r'/dragonbackup mark: marks a corner where you stand')
+        wait_chat(client, mark, r'/dragonbackup mark: marks the second corner where you stand')
         mark = client.command('dragonbackup cancel help')
         wait_chat(client, mark, r'/dragonbackup cancel: stops the running backup or restore')
         time.sleep(1)
@@ -190,9 +190,9 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         # creative mode, and teleported from above, so the player neither suffocates in a
         # hill nor dies falling.
         client.command('gamemode creative')
-        mark = client.command('dragonbackup start chunks mark marked area')
-        wait_chat(client, mark, r'Stand at one corner')
         mark = client.command('dragonbackup mark')
+        wait_chat(client, mark, r'No first corner is marked')
+        mark = client.command('dragonbackup start chunks mark marked area')
         wait_chat(client, mark, r'First corner: -?\d+, -?\d+ in overworld')
         client.command('tp ~40 ~20 ~40' if loader == 'fabric' or mc_version != '1.7.10' else 'tp Tester ~40 ~20 ~40')
         time.sleep(1)

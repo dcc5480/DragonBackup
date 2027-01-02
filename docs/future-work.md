@@ -34,7 +34,7 @@ starts. Two steps, in this order:
   does not declare Folia support, so Folia refuses to load it. Supporting it means
   replacing the main-thread scheduling with Folia's region and global schedulers and
   reworking how saving is paused while a backup copies the worlds.
-- **Minecraft versions without a jar yet**: Forge 1.9.4, 1.11.2 and 1.13-1.14.3, and
+- **Minecraft versions without a jar yet**: Forge 1.9.4, 1.11.2 and 1.13.2-1.14.3, and
   NeoForge 1.20.2 (ModDevGradle cannot set up NeoForge 20.2); see
   [version coverage](versions.md).
 - **A smaller mod jar.** SQLite's native libraries are 7.1 of the CLI's 8.1 MB (13
@@ -255,8 +255,14 @@ Never on by default. Removing chosen files from snapshots and deleting whole sna
 done: the command-line tool's `remove` and `delete` ([command line](command-line.md#removing-files-from-backups),
 [how](java-engine.md#removing-files-and-deleting-snapshots)). Still to do:
 
-- **Retention schedules** (keep hourly backups for a day, daily for a month, ...), opt-in,
-  built on `delete`.
+- **Retention schedules**, opt-in, built on `delete`. The settings would follow the convention of other
+  backup programs: how many of the newest hourly, daily, weekly, monthly and yearly backups to keep,
+  each counting only the hours, days and so on that have a backup, so that a world nobody plays
+  loses nothing. A suggested schedule: hourly for a day, daily for a month, monthly without limit.
+  Only scheduled backups would be deleted: manual ones, those with a note and those made before
+  a restore stay. To keep it cheap, it would run once a day for everything due, since a delete reads
+  the whole store's lists however few snapshots go, and leave out the compaction: later
+  backups use the freed space. It should show what it would delete before it is turned on.
 - **Rebasing**: where a deleted full version keeps its place holding the first version
   built on it, that version is stored whole; a later pass could turn it back into a diff
   of a kept neighbour where that is smaller (rarely: the version was full because its

@@ -195,18 +195,16 @@ is a chunk backup of your base, made an hour later:
 
 ### Marking corners
 
-Instead of typing coordinates, you can mark the two corners by standing at them. This takes three
-commands:
+Instead of typing coordinates, you can mark the two corners by standing at them:
 
 ```text
-/dragonbackup start chunks mark            1. begin (or: /dragonbackup restore chunks 42 mark)
-/dragonbackup mark                         2. stand at one corner
-/dragonbackup mark                         3. stand at the opposite corner; the command runs
+/dragonbackup start chunks mark            1. stand at one corner (or: /dragonbackup restore chunks 42 mark)
+/dragonbackup mark                         2. stand at the opposite corner; the command runs
 ```
 
-The first command does not mark a corner yet. It only says what to do with the area, so you can
-enter it anywhere and then walk to the first corner. When you mark the second corner, the backup
-starts (or, for a restore, Dragon Backup shows what it would change and asks you to confirm it).
+The first command marks the corner where you stand. To move that corner, enter the same command
+again in the right place. When you mark the second corner, the backup starts (or, for a restore,
+Dragon Backup shows what it would change and asks you to confirm it).
 
 Both corners must be in the same dimension. Words after `start chunks mark` are the note (`force`
 may come first). Marks are kept only for that one command: starting another chunk command with

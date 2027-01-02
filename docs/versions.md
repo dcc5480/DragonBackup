@@ -70,8 +70,12 @@ ever had beta builds; the 1.21.1 jar is tested on the last one.
 | `dragonbackup-<version>-mc.1.6.4-forge.jar` | 1.6.4 | 9.11.1.1345 | |
 | `dragonbackup-<version>-mc.1.5.2-forge.jar` | 1.5.2 | 7.8.1.738 | |
 
-Not covered: Forge 1.9.4, 1.11.2, 1.13-1.14.3 and before 1.5.2 (the engine's command line still
-backs up their worlds).
+Forge itself was never made for Minecraft 1.16, 1.17, 1.20.5 and 1.21.2, so the ranges above start
+or skip there.
+
+Not covered: Forge for Minecraft 1.13.2-1.14.3, 1.11-1.11.2, 1.9-1.9.4 and before 1.5.2, and for the
+earlier releases beside a covered one (1.12 and 1.12.1, 1.10, 1.8 and 1.8.8, 1.7.2, 1.6.1-1.6.3). The
+engine's command line still backs up their worlds.
 
 ## Bukkit (Spigot, Paper and forks)
 

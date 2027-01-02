@@ -169,12 +169,11 @@ also come before later backups.
 | --- | --- | --- |
 | `Ranges are whole chunks: the corners {x},{z} and {x},{z} round out to the chunk borders around them.` | gray | Corners that are not on chunk borders. |
 | `At your permission level a chunk range {backup or restore} may be at most {n} chunks on a side; this one is {n} by {n}.` | red | An area over the limit for the level (`chunkRangeBackupLimit`, `chunkRangeRestoreLimit`). |
-| `Stand at one corner of the area and run /dragonbackup mark, then at the opposite corner and run it again.` | gold | A command with `mark` in place of the corners. |
-| `Ranges are whole chunks: every chunk the area touches is included.` | gray | The line after it. |
-| `First corner: {x}, {z} in {dimension}. Now stand at the opposite corner and run /dragonbackup mark.` | green | The first `mark`. |
-| `Second corner: {x}, {z}.` | green | The second `mark`; the command then runs. |
+| `First corner: {x}, {z} in {dimension}. Now stand at the opposite corner and run /dragonbackup mark.` | green | A command with `mark` in place of the corners. |
+| `To move the first corner, run the same command again there. Every chunk the area touches is included whole.` | gray | The line after it. |
+| `Second corner: {x}, {z}.` | green | `mark`; the command then runs. |
 | `The first corner is in {dimension} and you are in {dimension}; mark the second corner in {dimension}.` | red | The corners are in two dimensions. |
-| `No chunk range command is waiting for corners; start one with /dragonbackup start chunks mark [force] [note] or /dragonbackup restore chunks <snapshot> mark [force] [note].` | yellow | `mark` on its own. |
+| `No first corner is marked. Stand at it and run /dragonbackup start chunks mark [force] [note] or /dragonbackup restore chunks <snapshot> mark [force] [note].` | yellow | `mark` on its own. |
 | `Only a player can mark corners.` | yellow | `mark` from the console. |
 | `Only a player can mark corners; give the corners' coordinates instead.` | yellow | A command with `mark` from the console. |
 
@@ -564,7 +563,7 @@ allows it:
 /dragonbackup restore chunks <snapshot> mark [force] [note]
 /dragonbackup restore confirm | cancel
 /dragonbackup restore help [page]
-/dragonbackup mark (a corner, for the two commands with mark)
+/dragonbackup mark (the second corner, after a command with mark)
 /dragonbackup cancel (a running backup or restore)
 /dragonbackup schedule
 /dragonbackup quiet
@@ -636,12 +635,14 @@ With nothing running, it drops a restore or start all waiting for confirmation, 
     marked.
 A restore can no longer be cancelled once it is prepared and the world is closing.
 
-/dragonbackup mark: marks a corner where you stand, for /dragonbackup start chunks mark [force]
-    [note] or /dragonbackup restore chunks <snapshot> mark [force] [note].
-Run one of those, stand at one corner and mark, then at the opposite corner and mark again: the
-    second mark runs the command. Both corners must be in the same dimension.
-Every chunk the area touches is included whole. Marks are forgotten when another such command
-    starts, on /dragonbackup cancel, and when the world closes.
+/dragonbackup mark: marks the second corner where you stand, after /dragonbackup start chunks
+    mark [force] [note] or /dragonbackup restore chunks <snapshot> mark [force] [note].
+Stand at one corner and run one of those, which marks it. Then stand at the opposite corner and
+    run /dragonbackup mark: the backup or restore goes ahead with that area. Both corners must
+    be in the same dimension.
+To move the first corner, run the first command again there. Every chunk the area touches is
+    included whole. Marks are forgotten when another such command starts, on /dragonbackup
+    cancel, and when the world closes.
 
 /dragonbackup prune orphaned tempcopies: deletes temp copies left by interrupted backups. Needs
     level 4.

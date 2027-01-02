@@ -266,12 +266,15 @@ class DragonBackupCommandsTest {
         host.host = true;
         server.singleplayer = true;
         assertEquals(0, DragonBackupCommands.execute(server, host, new String[] {"mark"}));
-        assertTrue(host.last().contains("No chunk range command is waiting"), host.last());
+        assertTrue(host.last().contains("No first corner is marked"), host.last());
 
-        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"restore", "chunks", "4", "mark", "the", "note"}));
+        // The command marks the first corner; run again elsewhere, it moves it.
+        host.position = new Position(900, 70, 900, "minecraft:the_nether");
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"start", "chunks", "mark"}));
         host.position = new Position(40, 70, 30, "minecraft:overworld");
-        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"mark"}));
-        assertTrue(host.last().contains("First corner: 40, 30 in overworld"), host.last());
+        host.messages.clear();
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"restore", "chunks", "4", "mark", "the", "note"}));
+        assertTrue(host.messages.get(0).contains("First corner: 40, 30 in overworld"), host.messages.toString());
         host.position = new Position(-3, 64, -20, "minecraft:the_nether");
         assertEquals(0, DragonBackupCommands.execute(server, host, new String[] {"mark"}));
         assertTrue(host.last().contains("mark the second corner in overworld"), host.last());

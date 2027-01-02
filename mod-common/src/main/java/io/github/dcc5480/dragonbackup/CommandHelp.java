@@ -69,11 +69,11 @@ final class CommandHelp {
             "With nothing running, it drops a restore or start all waiting for confirmation, or corners being marked.",
             "A restore can no longer be cancelled once it is prepared and the world is closing.");
         topic("mark",
-            "/dragonbackup mark: marks a corner where you stand, for " + DragonBackupCommands.MARK_BACKUP_USAGE + " or "
+            "/dragonbackup mark: marks the second corner where you stand, after " + DragonBackupCommands.MARK_BACKUP_USAGE + " or "
                 + DragonBackupCommands.MARK_RESTORE_USAGE + ".",
-            "Run one of those, stand at one corner and mark, then at the opposite corner and mark again: the second mark runs "
-                + "the command. Both corners must be in the same dimension.",
-            "Every chunk the area touches is included whole. Marks are forgotten when another such command starts, on "
+            "Stand at one corner and run one of those, which marks it. Then stand at the opposite corner and run /dragonbackup "
+                + "mark: the backup or restore goes ahead with that area. Both corners must be in the same dimension.",
+            "To move the first corner, run the first command again there. Every chunk the area touches is included whole. Marks are forgotten when another such command starts, on "
                 + "/dragonbackup cancel, and when the world closes.");
         topic("prune",
             "/dragonbackup prune orphaned tempcopies: deletes temp copies left by interrupted backups. Needs level 4.",

@@ -25,7 +25,7 @@ public final class DragonBackupCommands {
     private static final long START_ALL_CONFIRM_WINDOW_MS = 60000L;
     private static volatile long startAllConfirmUntilMs = 0L;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
-    /** Chunk range commands waiting for their player to mark the corners, by player. */
+    /** Chunk range commands waiting for their player to mark the second corner, by player. */
     private static final Map<String, MarkSession> markSessions = new ConcurrentHashMap<String, MarkSession>();
 
     private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "problems", "progress", "list", "info", "note", "restore",
@@ -471,7 +471,7 @@ public final class DragonBackupCommands {
             lines.add("/dragonbackup restore help [page]");
         }
         if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
-            lines.add("/dragonbackup mark (a corner, for the two commands with mark)");
+            lines.add("/dragonbackup mark (the second corner, after a command with mark)");
             lines.add("/dragonbackup cancel (a running backup or restore)");
         }
         lines.add(level >= DragonBackupPermissions.CHUNK_RESTORE ? "/dragonbackup schedule [off | <hours> [minutes]]" : "/dragonbackup schedule");
@@ -1393,19 +1393,21 @@ public final class DragonBackupCommands {
 
     /**
      * A chunk range command with "mark" in place of its corners (start chunks mark, restore
-     * chunks N mark): the player then stands at each corner and runs /dragonbackup mark,
-     * and the second mark runs the command with those corners and their dimension. A new
-     * such command replaces one still waiting, so corners never carry over to another.
+     * chunks N mark): the first corner is where the player stands now; the opposite one is
+     * where they run /dragonbackup mark, which runs the command with both corners and their
+     * dimension. A new such command replaces one still waiting, so corners never carry over
+     * to another, and running it again elsewhere moves the first corner.
      */
     private static int beginMarking(CommandSender source, String[] args, int markIndex) {
-        if (source.position() == null) {
+        Position here = source.position();
+        if (here == null) {
             source.sendMessage("§eOnly a player can mark corners; give the corners' coordinates instead.");
             return 0;
         }
-        markSessions.put(markKey(source), new MarkSession(args, markIndex));
-        source.sendMessage("§6[DragonBackup] Stand at one corner of the area and run /dragonbackup mark, then at the opposite corner "
-            + "and run it again.");
-        source.sendMessage("§7Ranges are whole chunks: every chunk the area touches is included.");
+        markSessions.put(markKey(source), new MarkSession(args, markIndex, here));
+        source.sendMessage("§a[DragonBackup] First corner: " + here.x + ", " + here.z + " in " + here.dimensionName()
+            + ". Now stand at the opposite corner and run /dragonbackup mark.");
+        source.sendMessage("§7To move the first corner, run the same command again there. Every chunk the area touches is included whole.");
         return 1;
     }
 
@@ -1418,17 +1420,11 @@ public final class DragonBackupCommands {
         String key = markKey(source);
         MarkSession session = markSessions.get(key);
         if (session == null) {
-            source.sendMessage("§eNo chunk range command is waiting for corners; start one with " + MARK_BACKUP_USAGE + " or "
+            source.sendMessage("§eNo first corner is marked. Stand at it and run " + MARK_BACKUP_USAGE + " or "
                 + MARK_RESTORE_USAGE + ".");
             return 0;
         }
         Position first = session.first;
-        if (first == null) {
-            session.first = here;
-            source.sendMessage("§a[DragonBackup] First corner: " + here.x + ", " + here.z + " in " + here.dimensionName()
-                + ". Now stand at the opposite corner and run /dragonbackup mark.");
-            return 1;
-        }
         if (!first.dimension.equals(here.dimension)) {
             source.sendMessage("§cThe first corner is in " + first.dimensionName() + " and you are in " + here.dimensionName()
                 + "; mark the second corner in " + first.dimensionName() + ".");
@@ -1451,11 +1447,12 @@ public final class DragonBackupCommands {
         /** The command's words, with "mark" (at {@code at}) where the corners and dimension go. */
         final String[] words;
         final int at;
-        Position first;
+        final Position first;
 
-        MarkSession(String[] words, int at) {
+        MarkSession(String[] words, int at, Position first) {
             this.words = words.clone();
             this.at = at;
+            this.first = first;
         }
     }
 

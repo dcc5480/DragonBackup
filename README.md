@@ -68,7 +68,7 @@ numbers as a rough estimate, not a guarantee
   release), NeoForge 1.20.3-26.4.1, Forge 1.5.2-26.4.1 (most releases), Bukkit (Spigot, Paper) 1.8.8 and
   later ([version coverage](docs/versions.md)). Modded worlds included.
 - **Nothing else to install.** The backup engine is inside the jar and runs on the game's
-  own Java.
+  own Java. On a server, only the server needs the mod: players can join without it.
 
 ## Restoring part of a world
 

@@ -1,4 +1,5 @@
-"""Multiplayer permission test: a real client joins a dedicated server as a normal player.
+"""Multiplayer tests: a real client joins a dedicated server as a normal player, with Dragon
+Backup and without it.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_fabric_multiplayer.py -v -s
 """
@@ -9,9 +10,9 @@ import uuid
 import pytest
 
 from harness import fetch
-from harness.client import TestClient, built_autopilot_jar
-from harness.server import (TestServer, built_fabric_mod_jar, built_forge_modern_mod_jar, built_neoforge_mod_jar,
-                            fabric_api_jar_for, held_lock)
+from harness.client import TestClient, built_autopilot_jar, kill_process_group
+from harness.server import (TestServer, built_fabric_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
+                            built_forge_modern_mod_jar, built_neoforge_mod_jar, fabric_api_jar_for, held_lock)
 
 VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3', '26.4.1']  # 1.21.2-1.21.10: the operator check's calls differ
 # The server's loader: from 26.4 each has its own kind of requirement (a Fabric client joins them all).
@@ -69,6 +70,48 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, loader, mc_version):
                 assert client.request('offered', 'dragonbackup').endswith('true')
         finally:
             client.quit()
+
+
+OLD_FORGE = {'1.7.10': ('1.7.10-10.13.4.1614-1.7.10', built_forge_1710_mod_jar), '1.12.2': ('1.12.2-14.23.5.2860', built_forge_1122_mod_jar)}
+
+
+# Forge and NeoForge compare the server's mods with the client's as it joins, each generation its own way.
+@pytest.mark.parametrize('loader,mc_version', [('fabric', '1.20.1'), ('fabric', '26.4.1'), ('forge', '1.7.10'), ('forge', '1.12.2'),
+                                               ('forge', '1.20.1'), ('forge', '26.4.1'), ('neoforge', '1.21.1'), ('neoforge', '26.4.1')])
+def test_players_do_not_need_the_mod(tmp_path, loader, mc_version):
+    """A client with its loader and no mods at all joins a server that has Dragon Backup. It
+    stays once it is an operator, which has the server send it the commands, and sees in chat
+    what a backup says."""
+    forge_version = None
+    if loader == 'fabric':
+        mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)]
+    elif loader == 'neoforge':
+        mods = [built_neoforge_mod_jar(mc_version)]
+    elif mc_version in OLD_FORGE:
+        forge_version, build = OLD_FORGE[mc_version]
+        mods = [build()]
+    else:
+        mods = [built_forge_modern_mod_jar(mc_version)]
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, forge_version=forge_version, mods=mods,
+                        dragonbackup_config=TestServer.engine_config())
+    client = TestClient(tmp_path / 'client', mc_version, [], loader=loader, loader_version=forge_version)
+    client.prepare()
+    with server:
+        try:
+            client.start(server=('127.0.0.1', int(server.properties['server-port'])), until=r'Connecting to', timeout=600)
+            server.wait_for_log(rf'{client.username} joined the game', timeout=120)
+            time.sleep(5)
+            server.command(f'op {client.username}')
+            time.sleep(3)
+            mark = client.line_count()
+            server.command('dragonbackup start')
+            client.wait_log(r'\[CHAT\].*Backup #0 complete', timeout=600, start=mark)
+            time.sleep(3)
+            assert client.process.poll() is None
+            assert not server.lines_since(0, rf'{client.username}.* lost connection|{client.username} left the game')
+        finally:
+            if client.process is not None:  # without the autopilot it cannot be asked to quit
+                kill_process_group(client.process)
 
 
 # 1.20.2: the 1.20.1 jar disconnects through the method 1.20.2 moved; 26.x: Mojang's names.
