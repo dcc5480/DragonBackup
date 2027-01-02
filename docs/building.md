@@ -146,6 +146,11 @@ The first public release is 0.9.0, published on the beta channel: feature-comple
 well tested, but not yet used widely. Fixes follow as 0.9.1, 0.9.2 and so on; 1.0.0 comes
 once commands, settings and the upgrade path have held up in real use for a while.
 
+Every change that people who use the mod would notice gets a line in
+[CHANGELOG.md](../CHANGELOG.md), in the same commit as the change, under **Unreleased** at the
+top. At a release, that heading becomes the version and its date, and its text becomes the
+release notes on GitHub and CurseForge. Changes to tests, tools and docs are left out.
+
 The store format has its own number (`BackupStore.STORE_FORMAT_VERSION`), recorded in each
 store; `dragonbackup --version` (or `java -jar <mod jar> --version`) prints both. Rule files
 name the version that wrote them.

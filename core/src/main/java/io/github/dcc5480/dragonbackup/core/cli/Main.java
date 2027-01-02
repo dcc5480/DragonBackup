@@ -1347,14 +1347,14 @@ public final class Main {
 
     @SuppressWarnings("unchecked")
     private int list(Args a) throws IOException {
+        Map<String, BackupStore> privateSection = new HashMap<>();
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             for (int v : snapshotSelection(a.one("--snapshots"), store.snapshotVersions())) {
                 try {
                     Map<String, Object> m = Manifests.loadMain(store, v);
                     Object stats = m.get("stats");
                     Map<String, Object> s = stats instanceof Map ? (Map<String, Object>) stats : new HashMap<>();
-                    long added = num(s, "added_chunks_size") + num(s, "updated_chunks_size") + num(s, "diff_chunks_size")
-                            + num(s, "added_files_size") + num(s, "updated_files_size") + num(s, "diff_files_size") + num(s, "manifest_size");
+                    long added = AddedSize.inSection(s) + AddedSize.inSection(AddedSize.privateStats(store, m, privateSection));
                     out.println(String.format("%4d  %s  %-12s %8d chunks %6d files  +%s%s", v, m.get("created_at"),
                             m.get("minecraft_version") == null ? "" : m.get("minecraft_version"), num(s, "total_chunks"), num(s, "total_files"),
                             human(added), m.get("name") == null ? "" : "  " + m.get("name")));
@@ -1363,6 +1363,8 @@ public final class Main {
                 }
             }
             return 0;
+        } finally {
+            AddedSize.close(privateSection);
         }
     }
 

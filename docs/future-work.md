@@ -11,6 +11,17 @@ the selected world's backups, with the choice to restore the game folder as well
 restore itself is the one that runs now once a world is left; the work is one more screen
 for each group of versions whose screens differ.
 
+**Changing settings in the game.** The [settings](settings.md) are in a file, read when the game
+starts. Two steps, in this order:
+
+1. A command, such as `/dragonbackup settings [name] [value]`, would work on every version, on
+   servers and on Bukkit. It lists the settings with their values, says what each one does,
+   and checks a value before saving it. Settings that could harm a server in the wrong hands (where
+   backups are kept, who may use the commands) would be for the console and singleplayer only.
+2. A settings screen, opened by the Config button of NeoForge's and Forge's mod list and by Mod
+   Menu on Fabric. It would be made from the same list of settings as the command. Screens
+   differ between Minecraft versions, so this is the larger part of the work.
+
 ## Platforms
 
 - **Folia** (Paper's multithreaded fork, about 0.7% of Bukkit-family servers): the plugin

@@ -573,19 +573,10 @@ final class ImportCommand {
                         Log.info(prefix + ": snapshot " + s.version + " exists but was not validated; validating it");
                     }
                     Map<String, Object> manifest = Manifests.loadMain(backupStore, s.version);
-                    Map<?, ?> stats = manifest.get("stats") instanceof Map ? (Map<?, ?>) manifest.get("stats") : Collections.emptyMap();
-                    long added = 0;
-                    for (String k : new String[]{"added_chunks_size", "updated_chunks_size", "diff_chunks_size",
-                            "added_files_size", "updated_files_size", "diff_files_size", "manifest_size"}) {
-                        added += stats.get(k) instanceof Number ? ((Number) stats.get(k)).longValue() : 0;
-                    }
-                    // With diffs off: its diffs as stored whole (as the snapshot recorded them).
-                    long withoutDiffs = added;
-                    for (String k : new String[]{"diff_chunks", "diff_files"}) {
-                        withoutDiffs += (stats.get(k + "_whole_size") instanceof Number ? ((Number) stats.get(k + "_whole_size")).longValue() : 0)
-                                - (stats.get(k + "_size") instanceof Number && stats.containsKey(k + "_whole_size")
-                                    ? ((Number) stats.get(k + "_size")).longValue() : 0);
-                    }
+                    Map<?, ?> stats = AddedSize.stats(manifest);
+                    Map<?, ?> privateStats = AddedSize.privateStats(backupStore, manifest, null);
+                    long added = AddedSize.inSection(stats) + AddedSize.inSection(privateStats);
+                    long withoutDiffs = added + AddedSize.savedByDiffs(stats) + AddedSize.savedByDiffs(privateStats);
 
                     long t2 = System.nanoTime();
                     Validator.Result r = validator(backupStore, backup).validate(s.version, world, 20);
@@ -892,11 +883,7 @@ final class ImportCommand {
         int version = s.version;
         env.version = version;
         env.backupSeconds = seconds(t0);
-        Object stats = Manifests.loadMain(envStore, version).get("stats");
-        for (String k : new String[]{"added_files_size", "updated_files_size", "diff_files_size", "manifest_size"}) {
-            Object n = stats instanceof Map ? ((Map<?, ?>) stats).get(k) : null;
-            env.added += n instanceof Number ? ((Number) n).longValue() : 0;
-        }
+        env.added += AddedSize.total(envStore, Manifests.loadMain(envStore, version));
         long t1 = System.nanoTime();
         Validator.Result r = validator(envStore, backup).validate(version, envDir, 20);
         env.validateSeconds = seconds(t1);

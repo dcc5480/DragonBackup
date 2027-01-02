@@ -31,6 +31,10 @@ numbers as a rough estimate, not a guarantee
 > not undergone human review, but it has been tested very thoroughly. See
 > [how AI was used](#how-ai-was-used).
 
+![A village, with chat showing that a backup of the 130.1 MiB world took 2 seconds and added 290.0 KiB](docs/images/backup-done.jpg)
+
+*A backup during play. This one took 2 seconds and added 290 KiB for a world of 130 MiB.*
+
 ## Features
 
 - **A backup every hour of play.** Backups start on their own once the mod is installed;
@@ -65,6 +69,16 @@ numbers as a rough estimate, not a guarantee
   later ([version coverage](docs/versions.md)). Modded worlds included.
 - **Nothing else to install.** The backup engine is inside the jar and runs on the game's
   own Java.
+
+## Restoring part of a world
+
+Did a creeper, a griefer or a mod's machine destroy something? You can restore only the chunks
+around it, and keep everything that was done elsewhere since.
+
+| | |
+|---|---|
+| ![A village](docs/images/village-before.jpg) 1. The village when it was backed up. | ![A crater where the village was](docs/images/village-destroyed.jpg) 2. After the explosion. |
+| ![Most of the village stands again, with straight edges against the crater](docs/images/village-part-restored.jpg) 3. Only the chunks you choose are restored. Here, that is part of the village. | ![The whole village stands again inside the crater](docs/images/village-restored.jpg) 4. A second restore brings back the rest of the village. |
 
 ## Getting started
 

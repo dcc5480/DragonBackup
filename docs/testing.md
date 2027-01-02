@@ -41,8 +41,8 @@ session at a time: the game tests share ports and caches.
 python3 -m pytest                             # tests/ci: the command-line tool on test worlds
 ```
 
-CI runs both on Linux and Windows (`engine-tests` job in `.github/workflows/build.yml`), and
-on macOS when started by hand (see [CI](#ci)). The Python tests build their worlds from
+CI runs both on Linux, Windows and macOS (the `engine-tests` and `macos` jobs in
+`.github/workflows/build.yml`; see [CI](#ci)). The Python tests build their worlds from
 `tests/fixtures/corpus` with a small library for world files (`tools/mcdata`: NBT, region
 files, chunk compression, block palettes) and read manifests with `tools/storeinfo.py`.
 
@@ -172,9 +172,8 @@ so the first diff-on-a-diff is its 3rd diff (4th stored version), and three laye
 
 ## CI
 
-`.github/workflows/build.yml` runs the engine tests (Linux, Windows) and every jar's build.
-GitHub bills this repository's runs by the minute (macOS at ten times Linux, Windows at
-twice), so a run does only what a push needs:
+`.github/workflows/build.yml` runs the engine tests (Linux, Windows, macOS) and every jar's
+build. A run does only what a push needs, so that results come back sooner:
 
 - A push that changes only Markdown, `docs/`, `LICENSE`, `.gitignore` or the issue templates starts no run.
 - The `changes` job (`tools/ci_areas.py`) compares the push with the last successful
@@ -184,15 +183,14 @@ twice), so a run does only what a push needs:
   the workflow, or a path no rule knows, starts everything. Since the comparison is with
   the last successful run, a failed or cancelled run's changes are tested again.
 - A newer push to the same branch cancels the run in progress.
-- macOS runs only in a run started by hand, which runs every job:
-  `gh workflow run build.yml`. The full suite runs locally on macOS before a push.
+- A run started by hand (`gh workflow run build.yml`) runs every job.
 - The mod and plugin builds run Gradle through `tools/ci_gradle.py`. When a build fails and
   its output names a failed download, it is tried again after 1 minute, then after 3 more,
   because a mod loader's download server can be down for a few minutes. Any other failure
   ends the job at once.
 
 If a server is down for longer, run only the failed jobs again once it is back
-(`gh run rerun RUN --failed`). This costs less than a new push: the jobs that passed are
+(`gh run rerun RUN --failed`). This is quicker than a new push: the jobs that passed are
 kept, and the run then counts as successful.
 
 Push several commits at once rather than one at a time, and run the local suite first.

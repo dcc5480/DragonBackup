@@ -3,8 +3,7 @@
 
 The files compared are those changed since the newest successful run of the workflow on
 the branch, not just since the previous push: a run that failed or was cancelled leaves its
-changes to be tested by the next one. Prints `name=true|false` lines for $GITHUB_OUTPUT;
-`macos` (the macOS jobs) is true only for a run started by hand (workflow_dispatch).
+changes to be tested by the next one. Prints `name=true|false` lines for $GITHUB_OUTPUT.
 
     python3 tools/ci_areas.py                 # in CI (reads GITHUB_* variables, uses gh)
     python3 tools/ci_areas.py FILE [FILE..]   # what these changed files would run
@@ -90,7 +89,6 @@ def main():
         files = changed_files()
         need = dict.fromkeys(AREAS, True) if files is None else areas(files)
         print(f'{len(files) if files is not None else "all"} changed files', file=sys.stderr)
-    need['macos'] = os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
     for name, value in need.items():
         print(f'{name}={str(value).lower()}')
 

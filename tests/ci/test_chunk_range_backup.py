@@ -2,6 +2,7 @@
 and lists the rest of the world as in the snapshot before it. Also notes and who made a
 backup, which list --json shows."""
 import json
+import os
 import shutil
 import struct
 
@@ -110,6 +111,26 @@ def test_chunk_range_backup(tmp_path):
     proc = cli('--store', str(store), 'backup', str(world), '--blocks', '--from', '0,0', '--to', '15,15')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert listing(store)[3]['chunk_range'] == {'region_dir': 'region', 'from': [0, 0], 'to': [0, 0], 'base_snapshot': 2}
+
+
+def test_a_chunk_range_backup_does_not_count_earlier_private_files(tmp_path):
+    """It names the private section of the snapshot before it, which added nothing now."""
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    (world / 'playerdata').mkdir()
+    (world / 'playerdata' / 'player.dat').write_bytes(os.urandom(500_000))
+    private = ('--no-game-folder', '--private', 'playerdata/')
+    proc = cli('--store', str(store), 'backup', str(world), *private)
+    assert proc.returncode == 0, proc.stderr
+    chunks, notify = tmp_path / 'chunks', tmp_path / 'notify.json'
+    copy_range(world, chunks, 0, 0, 0, 0)
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(chunks), '--from=0,0', '--to=0,0',
+               '--dimension', 'region', '--validate', '--notify-failure-path', str(notify))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    first, second = (listing(store)[v] for v in (0, 1))
+    assert first['private_new_size'] >= 500_000 and first['total_new_size'] > first['private_new_size']
+    assert second['private_new_size'] == 0 and second['total_new_size'] < 100_000, second
+    assert json.loads(notify.read_text())['snapshot_added_size'] == second['total_new_size']
 
 
 def shifted_world(source, dest):

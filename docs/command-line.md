@@ -113,7 +113,7 @@ dragonbackup --store dragon_backups/world note 42 before the raid    # set a sna
 
 Snapshots are named by number, and `latest` names the newest. `list` shows each snapshot's
 number, when it was made, the Minecraft version, the number of chunks and files, how much the
-snapshot added to the store, and its name. For an imported snapshot, the time is when its
+snapshot added to the store (with its private section), and its name. For an imported snapshot, the time is when its
 world was saved. `list --snapshots 100-120,latest` shows only those. `list --json` adds each
 snapshot's note, who made it (for backups made in game), the
 size of what it backed up and, for a chunk range backup, its chunks.

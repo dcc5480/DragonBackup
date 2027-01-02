@@ -9,6 +9,7 @@ version = "${version}"
 displayName = "Dragon Backup"
 logoFile = "dragonbackup.png"
 logoBlur = false
+displayURL = "https://github.com/dcc5480/DragonBackup"
 # The mod may be on the server only, or on the client only, in any version.
 displayTest = "IGNORE_ALL_VERSION"
 authors = "David C. Chew (dcc5480)"

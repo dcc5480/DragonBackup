@@ -3,6 +3,7 @@ the licenses its jar carries."""
 import json
 import os
 import re
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -140,6 +141,40 @@ def test_list_shows_chosen_snapshots(tmp_path):
     damaged.write_text('{"version": 2,')
     after = listed()
     assert 'damaged' in after[2]['error'] and after[:2] + after[3:] == everything[:2] + everything[3:]
+
+
+def test_added_size_counts_the_private_section(tmp_path):
+    """What a backup added includes its private files (screenshots, logs), in the message after
+    it, in list and in info: a game folder backup that only gained a screenshot adds its size."""
+    game, store = tmp_path / 'game', tmp_path / 'store'
+    (game / 'config').mkdir(parents=True)
+    (game / 'config' / 'mod.cfg').write_text('as backed up')
+    shot = 300_000
+
+    def back_up():
+        notify = tmp_path / 'notify.json'
+        proc = cli('mod-backup-game-folder', '--game-folder-path', str(game), '--store-path', str(store), '--game-folder-name', 'g',
+                   '--validate', '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return json.loads(notify.read_text())['environment_snapshot_added_size']
+
+    first = back_up()
+    (game / 'screenshots').mkdir()
+    (game / 'screenshots' / 'one.png').write_bytes(os.urandom(shot))
+    second = back_up()
+    third = back_up()
+    assert first < 50_000 and shot <= second < shot + 50_000 and third < 50_000, (first, second, third)
+    proc = cli('--store', str(store), 'list', '--json')
+    assert proc.returncode == 0, proc.stderr
+    listed = json.loads(proc.stdout)
+    assert [s['total_new_size'] for s in listed] == [first, second, third]
+    assert listed[1]['private_new_size'] >= shot
+    lines = cli('--store', str(store), 'list').stdout.splitlines()
+    assert '+29' in lines[1] or '+30' in lines[1], lines  # KiB
+    # A copy to share has no private section: list shows what is there.
+    shutil.rmtree(store / 'private')
+    proc = cli('--store', str(store), 'list', '--json')
+    assert proc.returncode == 0 and json.loads(proc.stdout)[1]['total_new_size'] < 50_000, proc.stderr
 
 
 def test_restore_accepts_latest(tmp_path):

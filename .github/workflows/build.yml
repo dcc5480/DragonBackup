@@ -8,7 +8,7 @@ on:
   pull_request:
     branches: [ main ]
     paths-ignore: [ '**.md', 'docs/**', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '.gitignore', '.github/dependabot.yml', '.github/ISSUE_TEMPLATE/**' ]
-  # Run by hand (gh workflow run build.yml): every job, including the macOS one.
+  # Run by hand (gh workflow run build.yml): every job.
   workflow_dispatch:
 
 # A newer push to the same branch cancels the run in progress; its changes are tested by
@@ -46,7 +46,6 @@ jobs:
       fabric: ${{ steps.areas.outputs.fabric }}
       neoforge: ${{ steps.areas.outputs.neoforge }}
       forge: ${{ steps.areas.outputs.forge }}
-      macos: ${{ steps.areas.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,8 +57,7 @@ jobs:
         run: python3 tools/ci_areas.py | tee -a "$GITHUB_OUTPUT"
 
   # ─── Engine (core/): Java unit tests and the CLI tests (tests/ci) ──
-  # macOS (billed at ten times Linux) runs in the macos job, on a run started by hand;
-  # the full suite also runs locally on macOS before a push.
+  # macOS has its own job below (no Java 8 for its ARM machines, so no Java 8 check).
   engine-tests:
     name: "Engine (Java ${{ matrix.java }}, Python ${{ matrix.python }}, ${{ matrix.os }})"
     needs: changes
@@ -103,11 +101,11 @@ jobs:
       - name: CLI tests
         run: python -m pytest -q
 
-  # ─── Engine on macOS (runs started by hand) ──────────────────────
+  # ─── Engine on macOS ─────────────────────────────────────────────
   macos:
     name: "Engine (macos-latest)"
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: needs.changes.outputs.engine == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

@@ -284,6 +284,8 @@ During a restore, players who see backup messages also see a progress bar above 
 in singleplayer the restore screen shows the progress instead. Backups show no bar by
 default, since the world stays in use. Each player can change that for themselves:
 
+![The progress bar above the hotbar during a backup, at 26%](images/backup-progress.jpg)
+
 ```text
 /dragonbackup progress on         a progress bar during backups and restores
 /dragonbackup progress off        no progress bars

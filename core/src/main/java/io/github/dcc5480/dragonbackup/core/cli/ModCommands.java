@@ -140,28 +140,6 @@ final class ModCommands {
         return m;
     }
 
-    private static long snapshotTotalNewSize(Map<String, Object> manifest) {
-        Object s = manifest.get("stats");
-        if (!(s instanceof Map)) {
-            return 0;
-        }
-        long total = 0;
-        for (String k : new String[]{"added_chunks_size", "updated_chunks_size", "diff_chunks_size", "added_files_size",
-                "updated_files_size", "new_files_size", "diff_files_size", "manifest_size"}) {
-            Object v = ((Map<?, ?>) s).get(k);
-            if (v instanceof Number) {
-                total += ((Number) v).longValue();
-            }
-        }
-        return total;
-    }
-
-    /** What a snapshot's private section added (0 if it has none). */
-    private static long privateSectionNewSize(BackupStore store, Map<String, Object> manifest) throws IOException {
-        Map<String, Object> privateManifest = Restorer.privateManifest(store, manifest);
-        return privateManifest == null ? 0 : snapshotTotalNewSize(privateManifest);
-    }
-
     private static long storeTotalSize(BackupStore store) throws IOException {
         store.flush();
         return io.github.dcc5480.dragonbackup.core.store.StoreSize.total(store);
@@ -777,11 +755,11 @@ final class ModCommands {
             }
 
             long srcSize = worldSourceSize;
-            long added = snapshotTotalNewSize(manifest) + privateSectionNewSize(store, manifest);
+            long added = AddedSize.total(store, manifest);
             long storeTotal = storeTotalSize(store);
             Long envSourceSize = environmentSourceSize;
             Long envAdded = environmentManifest != null
-                    ? snapshotTotalNewSize(environmentManifest) + privateSectionNewSize(environmentStore, environmentManifest) : null;
+                    ? AddedSize.total(environmentStore, environmentManifest) : null;
             Long envStoreTotal = environmentStore != null ? storeTotalSize(environmentStore) : null;
 
             Path cleanup = tempCopyRoot != null ? tempCopyRoot : restorePath;
@@ -1197,7 +1175,7 @@ final class ModCommands {
             n.put("environment_name", environmentName);
             n.put("environment_source_path", source.toString());
             n.put("environment_source_size", environmentSize);
-            n.put("environment_snapshot_added_size", snapshotTotalNewSize(manifest));
+            n.put("environment_snapshot_added_size", AddedSize.total(store, manifest));
             n.put("environment_store_path", storePath.toString());
             n.put("environment_store_total_size", storeTotalSize(store));
             writeNotification(notifyPath, n);
@@ -1654,16 +1632,13 @@ final class ModCommands {
             "linked_world_snapshot_version", Manifests.PARTIAL_KEY};
 
     static List<Object> listSnapshots(BackupStore store, java.util.Collection<Integer> versions) {
-        // The game folder stores the snapshots are linked to (nearly always one), each opened once.
-        Map<String, BackupStore> environments = new HashMap<>();
+        // The game folder stores the snapshots are linked to (nearly always one) and the private
+        // sections, each opened once.
+        Map<String, BackupStore> opened = new HashMap<>();
         try {
-            return listSnapshots(store, versions, environments);
+            return listSnapshots(store, versions, opened);
         } finally {
-            for (BackupStore env : environments.values()) {
-                if (env != null) {
-                    env.close();
-                }
-            }
+            AddedSize.close(opened);
         }
     }
 
@@ -1685,7 +1660,7 @@ final class ModCommands {
 
     @SuppressWarnings("unchecked")
     private static List<Object> listSnapshots(BackupStore store, java.util.Collection<Integer> versions,
-                                              Map<String, BackupStore> environments) {
+                                              Map<String, BackupStore> opened) {
         List<Object> out = new ArrayList<>();
         for (int version : versions) {
             try {
@@ -1720,7 +1695,9 @@ final class ModCommands {
                 info.put("new_files_size", newFiles);
                 info.put("diff_files_size", diffFiles);
                 info.put("manifest_size", manifestSize);
-                info.put("total_new_size", newChunks + diffChunks + newFiles + diffFiles + manifestSize);
+                long privateSize = AddedSize.inSection(AddedSize.privateStats(store, m, opened));
+                info.put("private_new_size", privateSize);
+                info.put("total_new_size", newChunks + diffChunks + newFiles + diffFiles + manifestSize + privateSize);
                 info.put("store_total_size", s.get(io.github.dcc5480.dragonbackup.core.store.StoreSize.KEY));
                 info.put("environment_files", null);
                 info.put("environment_total_new_size", null);
@@ -1735,14 +1712,14 @@ final class ModCommands {
                     Object envStore = ((Map<?, ?>) meta).get("linked_environment_store");
                     Object envVersion = ((Map<?, ?>) meta).get("linked_environment_snapshot_version");
                     BackupStore env = envStore instanceof String && !((String) envStore).isEmpty() && envVersion instanceof Number
-                            ? openOnce(environments, (String) envStore) : null;
+                            ? openOnce(opened, (String) envStore) : null;
                     if (env != null) {
                         try {
                             Map<String, Object> em = Manifests.loadMain(env, ((Number) envVersion).intValue());
                             Map<String, Object> es = em.get("stats") instanceof Map ? (Map<String, Object>) em.get("stats") : new LinkedHashMap<>();
                             info.put("environment_files", num(es, "total_files"));
-                            info.put("environment_total_new_size", num(es, "added_files_size") + num(es, "updated_files_size")
-                                    + num(es, "diff_files_size") + num(es, "manifest_size"));
+                            info.put("environment_total_new_size", AddedSize.inSection(es)
+                                    + AddedSize.inSection(AddedSize.privateStats(env, em, opened)));
                             info.put("environment_store_total_size", es.get(io.github.dcc5480.dragonbackup.core.store.StoreSize.KEY));
                         } catch (IOException | RuntimeException ignored) {
                             // game folder store unavailable
